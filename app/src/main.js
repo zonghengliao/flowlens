@@ -1,4 +1,5 @@
 import './styles.css';
+import { startConstellation } from './stars.js';
 import { invoke } from '@tauri-apps/api/core';
 
 /* ---------- tiny dom helpers ---------- */
@@ -723,6 +724,7 @@ async function boot() {
   setTheme(saved.theme === 'dark' ? 'dark' : 'light');
   if (Array.isArray(saved.hidden)) st.hidden = new Set(saved.hidden);
   bind();
+  startConstellation(document.querySelector('.stage'));
 
   if (!isTauri) {
     showFatal('这个页面要跑在 Hermes Flow 桌面应用里（Tauri 运行时不可用）。');
