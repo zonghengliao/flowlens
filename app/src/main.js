@@ -6,6 +6,7 @@ import { liveCounts, liveGroupsHtml } from './live-ui.js';
 import { exportDiagram, exportSvg, exportMarkdown, exportMermaid, exportCsv } from './export.js';
 import { computeInsights, fmtDur as fmtDurMs } from './insights.js';
 import { diffAlerts, mergeAlerts, fmtAgo } from './alerts.js';
+import { VIEWS_KEY, WATCH_KEY, parseViews, cleanView, viewSummary, watchKey, parseWatch, cleanWatch, flattenRows, searchRows, upsertWatch, removeWatch } from './views.js';
 
 /* ---------- tiny dom helpers ---------- */
 const $ = (s, r) => (r || document).querySelector(s);
@@ -29,6 +30,10 @@ const st = {
   tab: 'overview', k: 1, tx: 0, ty: 0, theme: 'light', mode: 'window'
 };
 let LIVE = null, liveSig = '', livePolling = false;
+/* ---------- 保存视图 / 关注任务 / 跨项目搜索（全在本机，不写 Hermes） ---------- */
+let VIEWS = [], WATCH = [], GS_ROWS = [], GS_HITS = [], gsLoading = false, gsCache = null, gsToken = 0;
+try { VIEWS = parseViews(localStorage.getItem(VIEWS_KEY) || '[]'); } catch (e) { VIEWS = []; }
+try { WATCH = parseWatch(localStorage.getItem(WATCH_KEY) || '[]'); } catch (e) { WATCH = []; }
 let L = { w: 0, h: 0, pos: {}, mode: 'chain' };
 const els = new Map();
 const edgeEls = new Map();
@@ -657,7 +662,8 @@ function renderDrawer() {
 
   const html = '<div class="dhead">' +
     '<div class="drow"><span class="pill" style="--sc:var(--st-' + cls + ');--si:var(--st-' + cls + '-ink)"><i class="pdot"></i>' + esc(lbl) + '</span>' +
-    '<span class="nid">' + esc(n.id) + '</span><button class="dcopy" id="dCopy" title="复制任务摘要（编号 / 标题 / 状态 / 责任人）">复制</button>' + (n.boundary ? '<span class="nmeta" style="margin:0"><span class="bdg" style="margin:0">项目外</span></span>' : '') +
+    '<span class="nid">' + esc(n.id) + '</span><button class="dcopy" id="dCopy" title="复制任务摘要（编号 / 标题 / 状态 / 责任人）">复制</button>' +
+    '<button class="dcopy' + (isWatched(st.board, st.project, n.id) ? ' on' : '') + '" id="dWatch" title="' + (isWatched(st.board, st.project, n.id) ? '取消关注这个任务' : '关注这个任务（在关注列表里跨项目查看）') + '">' + (isWatched(st.board, st.project, n.id) ? '★ 已关注' : '☆ 关注') + '</button>' + (n.boundary ? '<span class="nmeta" style="margin:0"><span class="bdg" style="margin:0">项目外</span></span>' : '') +
     '<button class="x" id="dClose" title="关闭 (Esc)">✕</button></div>' +
     '<div class="dtitle">' + esc(n.title) + '</div>' +
     '<div class="dsub"><span><b>' + esc(n.assignee || '—') + '</b></span><span>·</span><span>创建 ' + rel(n.createdAt) + '</span></div>' +
@@ -666,6 +672,8 @@ function renderDrawer() {
     '<div class="dbody" id="dBody"></div>';
   dr.innerHTML = html;
   $('#dClose').addEventListener('click', closeDrawer);
+  const dw = $('#dWatch');
+  if (dw) dw.addEventListener('click', () => { toggleWatch(n); });
   const dc = $('#dCopy');
   if (dc) dc.addEventListener('click', () => {
     copyText(n.id + ' ' + n.title + '（' + lbl + ' · ' + (n.assignee || '未分配') + '）')
@@ -791,6 +799,208 @@ function tabEvents(n) {
 }
 
 /* ---------- interactions ---------- */
+/* ---------- 保存视图（搜索词 + 状态筛选，按看板存本机） ---------- */
+function saveViews() { try { localStorage.setItem(VIEWS_KEY, JSON.stringify(VIEWS)); } catch (e) { /* ignore */ } }
+function saveWatch() { try { localStorage.setItem(WATCH_KEY, JSON.stringify(WATCH)); } catch (e) { /* ignore */ } }
+function boardViews() { return VIEWS.filter(v => v.board === st.board); }
+function sameView(v) {
+  if ((v.q || '') !== st.q) return false;
+  const a = Array.from(new Set(v.hidden || [])).sort().join(','), b = Array.from(st.hidden).sort().join(',');
+  return a === b;
+}
+function viewMenu(anchor) {
+  const list = boardViews();
+  const items = list.map(v => ({
+    html: '<b>' + esc(v.name) + '</b><span class="sub">' + esc(viewSummary(v)) + '</span>',
+    on: sameView(v), view: v
+  }));
+  items.push({ html: '<b>＋ 保存当前视图…</b><span class="sub">搜索 + 状态</span>', save: true });
+  if (list.length) items.push({ html: '<b>管理视图…</b><span class="sub">删除</span>', manage: true });
+  openMenu(anchor, '视图（当前看板）', items, it => {
+    if (it.save) openSaveView();
+    else if (it.manage) openViewManage(anchor);
+    else if (it.view) applySavedView(it.view);
+  });
+}
+function openViewManage(anchor) {
+  const list = boardViews();
+  if (!list.length) { toast('还没有保存的视图'); return; }
+  openMenu(anchor, '删除视图', list.map(v => ({
+    html: '<b>' + esc(v.name) + '</b><span class="sub">删除</span>', view: v
+  })), it => {
+    VIEWS = VIEWS.filter(x => !(x.board === it.view.board && x.name === it.view.name));
+    saveViews(); toast('已删除视图「' + it.view.name + '」');
+  });
+}
+function openSaveView() {
+  closeMenu();
+  const input = $('#viewName');
+  if (!input) return;
+  input.value = st.q ? ('搜索 ' + st.q).slice(0, 24) : ('视图 ' + (boardViews().length + 1));
+  $('#viewMask').hidden = false;
+  setTimeout(() => { input.focus(); input.select(); }, 30);
+}
+function closeSaveView() { const m = $('#viewMask'); if (m) m.hidden = true; }
+function confirmSaveView() {
+  const input = $('#viewName');
+  const v = cleanView({ name: input ? input.value : '', board: st.board, q: st.q, hidden: Array.from(st.hidden), collapseDone: st.collapseDone });
+  if (!v) { toast('先给视图起个名字'); if (input) input.focus(); return; }
+  VIEWS = VIEWS.filter(x => !(x.board === v.board && x.name === v.name));
+  VIEWS.unshift(v);
+  VIEWS = parseViews(VIEWS);
+  saveViews(); closeSaveView();
+  toast('已保存视图「' + v.name + '」（本机，只含当前看板）');
+}
+function applySavedView(v) {
+  st.q = v.q || '';
+  const q = $('#q'); if (q) q.value = st.q;
+  st.hidden = new Set(v.hidden || []);
+  st.collapseDone = v.collapseDone !== false;
+  saveState();
+  buildChips(); relayout(true); applySearch();
+  toast('已应用视图「' + v.name + '」');
+}
+
+/* ---------- 关注任务（本机记录，跨项目跳转） ---------- */
+function isWatched(board, project, id) { return WATCH.some(w => watchKey(w.board, w.project, w.id) === watchKey(board, project, id)); }
+function updateWatchBtn() {
+  const c = $('#watchCnt');
+  if (c) { c.textContent = String(WATCH.length); c.hidden = !WATCH.length; }
+  const b = $('#watchBtn');
+  if (b) b.classList.toggle('has-watch', WATCH.length > 0);
+  const dw = $('#dWatch');
+  if (dw && D && st.selected) {
+    const on = isWatched(st.board, st.project, st.selected);
+    dw.textContent = on ? '★ 已关注' : '☆ 关注';
+    dw.classList.toggle('on', on);
+    dw.title = on ? '取消关注这个任务' : '关注这个任务（在关注列表里跨项目查看）';
+  }
+}
+function refreshWatchFromFlow() {
+  if (!D || !st.board || !st.project) return;
+  let changed = false;
+  const pname = (D.project && D.project.name) || ((projects.find(p => p.id === st.project) || {}).name) || st.project;
+  for (const w of WATCH) {
+    if (w.board !== st.board || w.project !== st.project) continue;
+    const n = NM.get(w.id);
+    if (!n) continue;
+    if (w.title !== n.title || w.status !== n.status || w.assignee !== (n.assignee || '') || w.projectName !== pname) {
+      w.title = n.title; w.status = n.status; w.assignee = n.assignee || ''; w.projectName = pname; changed = true;
+    }
+  }
+  if (changed) saveWatch();
+}
+function toggleWatch(n) {
+  if (!n) return;
+  const k = watchKey(st.board, st.project, n.id);
+  const exists = WATCH.some(w => watchKey(w.board, w.project, w.id) === k);
+  if (exists) { WATCH = removeWatch(WATCH, st.board, st.project, n.id); toast('已取消关注 ' + n.id); }
+  else {
+    const pname = (D && D.project && D.project.name) || ((projects.find(p => p.id === st.project) || {}).name) || st.project;
+    WATCH = upsertWatch(WATCH, { board: st.board, project: st.project, projectName: pname, id: n.id, title: n.title, status: n.status, assignee: n.assignee || '' });
+    toast('已关注 ' + n.id + '（顶部「关注」里查看）');
+  }
+  saveWatch(); updateWatchBtn();
+}
+function watchStatusText(w) {
+  let n = null;
+  if (D && st.board === w.board && st.project === w.project) n = NM.get(w.id);
+  if (n) return { s: n.orphan ? 'archived' : n.status, t: statusLabel(n) };
+  const s = STATUS[w.status] ? w.status : 'todo';
+  return { s: s, t: STATUS[s][0] };
+}
+function openWatch() {
+  closeMenu();
+  renderWatch();
+  $('#watchMask').hidden = false;
+}
+function closeWatch() { const m = $('#watchMask'); if (m) m.hidden = true; }
+function renderWatch() {
+  const body = $('#watchBody'), sub = $('#watchSub');
+  if (sub) sub.textContent = '本机保存 ' + WATCH.length + ' 个 · 点击跳到对应项目的任务';
+  if (!body) return;
+  if (!WATCH.length) {
+    body.innerHTML = '<div class="iempty">还没有关注任务。打开任意任务详情，点右上角「☆ 关注」，就能在这里跨项目追踪。</div>';
+    return;
+  }
+  body.innerHTML = WATCH.map((w, i) => {
+    const stt = watchStatusText(w);
+    return '<div class="wrow">' +
+      '<button class="irow" data-i="' + i + '" title="跳转到 ' + esc(w.projectName || w.project) + ' 的这个任务">' +
+      '<span class="idot" style="--ic:var(--st-' + stt.s + ')"></span><span class="iid">' + esc(w.id) + '</span>' +
+      '<span class="ititle">' + esc(w.title || '（任务已不在当前流程图）') + '</span>' +
+      '<span class="imeta">' + esc(stt.t) + ' · ' + esc(w.projectName || w.project) + (w.assignee ? ' · ' + esc(w.assignee) : '') + '</span></button>' +
+      '<button class="wx" data-del="' + i + '" title="取消关注">×</button></div>';
+  }).join('');
+}
+
+/* ---------- 跨项目全局搜索（当前看板内所有项目） ---------- */
+function openGlobalSearch() {
+  closeMenu();
+  $('#gsMask').hidden = false;
+  const inp = $('#gsQ');
+  if (inp) { if (!inp.value && st.q) inp.value = st.q; setTimeout(() => { inp.focus(); inp.select(); }, 30); }
+  ensureGlobalRows(false);
+}
+function closeGlobalSearch() {
+  const m = $('#gsMask'); if (m) m.hidden = true;
+  gsToken++; gsLoading = false;
+}
+async function ensureGlobalRows(force) {
+  const now = Date.now();
+  if (!force && gsCache && gsCache.board === st.board && now - gsCache.at < 15000 && !gsLoading) { renderGlobalResults(); return; }
+  if (gsLoading) return;
+  gsLoading = true;
+  const token = ++gsToken, board = st.board, ps = (projects || []).slice();
+  renderGlobalResults();
+  const flows = {};
+  await Promise.all(ps.map(async p => {
+    try { flows[p.id] = await invoke('get_flow', { board: board, project: p.id }); } catch (e) { /* 单个项目读取失败不拖死全局搜索 */ }
+  }));
+  if (token !== gsToken) return;
+  GS_ROWS = flattenRows(board, ps, flows);
+  gsCache = { board: board, at: Date.now() };
+  gsLoading = false;
+  renderGlobalResults();
+}
+function renderGlobalResults() {
+  const body = $('#gsBody'); if (!body) return;
+  const q = (($('#gsQ') && $('#gsQ').value) || '').trim();
+  if (gsLoading) { body.innerHTML = '<div class="iempty">正在读取当前看板的项目任务…</div>'; return; }
+  if (!q) {
+    body.innerHTML = '<div class="iempty">输入关键词搜索当前看板 ' + (projects || []).length + ' 个项目的任务（标题 / 编号 / 责任人）。共索引 ' + GS_ROWS.length + ' 个任务。</div>';
+    GS_HITS = [];
+    return;
+  }
+  GS_HITS = searchRows(GS_ROWS, q, 80);
+  if (!GS_HITS.length) { body.innerHTML = '<div class="iempty">没有匹配「' + esc(q) + '」的任务。</div>'; return; }
+  body.innerHTML = GS_HITS.map((r, i) => {
+    const n = r.node;
+    const s = n.orphan ? 'archived' : (STATUS[n.status] ? n.status : 'todo');
+    return '<button class="irow" data-i="' + i + '" title="跳转到 ' + esc(r.projectName) + '">' +
+      '<span class="idot" style="--ic:var(--st-' + s + ')"></span><span class="iid">' + esc(n.id) + '</span>' +
+      '<span class="ititle">' + esc(n.title) + '</span>' +
+      '<span class="imeta">' + esc(STATUS[s] ? STATUS[s][0] : s) + ' · ' + esc(r.projectName) + (n.assignee ? ' · ' + esc(n.assignee) : '') + '</span></button>';
+  }).join('');
+}
+async function jumpToRef(ref) {
+  if (!ref) return;
+  closeWatch(); closeGlobalSearch(); closeMenu();
+  if (ref.board === st.board && ref.project === st.project) {
+    if (NM.has(ref.id)) jumpToNode(ref.id); else toast('当前流程图里没有这个任务');
+    return;
+  }
+  try {
+    st.board = ref.board;
+    projects = await invoke('list_projects', { board: st.board });
+    if (!projects.some(p => p.id === ref.project)) { toast('找不到项目 ' + (ref.projectName || ref.project)); return; }
+    st.project = ref.project; st.selected = null; closeDrawer(); saveState();
+    await loadFlow(true);
+    if (NM.has(ref.id)) jumpToNode(ref.id); else toast('这个任务已不在项目流程图里');
+  } catch (e) { toast('跳转失败：' + msgOf(e)); }
+}
+
+/* ---------- 快捷键帮助 / 弹窗 ---------- */
 function bind() {
   const canvas = $('#canvas');
   let drag = null;
@@ -871,6 +1081,39 @@ function bind() {
   $('#helpBtn').addEventListener('click', openHelp);
   $('#helpX').addEventListener('click', closeHelp);
   $('#helpMask').addEventListener('pointerdown', e => { if (e.target === $('#helpMask')) closeHelp(); });
+  $('#viewBtn').addEventListener('click', e => { e.stopPropagation(); viewMenu($('#viewBtn')); });
+  $('#viewX').addEventListener('click', closeSaveView);
+  $('#viewCancel').addEventListener('click', closeSaveView);
+  $('#viewSave').addEventListener('click', confirmSaveView);
+  $('#viewMask').addEventListener('pointerdown', e => { if (e.target === $('#viewMask')) closeSaveView(); });
+  $('#viewName').addEventListener('keydown', e => {
+    if (e.key === 'Enter') { e.preventDefault(); confirmSaveView(); }
+    else if (e.key === 'Escape') { e.stopPropagation(); closeSaveView(); }
+  });
+  $('#watchBtn').addEventListener('click', openWatch);
+  $('#watchX').addEventListener('click', closeWatch);
+  $('#watchMask').addEventListener('pointerdown', e => { if (e.target === $('#watchMask')) closeWatch(); });
+  $('#watchBody').addEventListener('click', e => {
+    const del = e.target.closest('[data-del]');
+    if (del) { const w = WATCH[+del.dataset.del]; if (w) { WATCH = removeWatch(WATCH, w.board, w.project, w.id); saveWatch(); updateWatchBtn(); renderWatch(); toast('已取消关注 ' + w.id); } return; }
+    const row = e.target.closest('.irow[data-i]');
+    if (row) { const w = WATCH[+row.dataset.i]; if (w) jumpToRef(w); }
+  });
+  $('#globalBtn').addEventListener('click', openGlobalSearch);
+  $('#gsX').addEventListener('click', closeGlobalSearch);
+  $('#gsMask').addEventListener('pointerdown', e => { if (e.target === $('#gsMask')) closeGlobalSearch(); });
+  $('#gsQ').addEventListener('input', renderGlobalResults);
+  $('#gsQ').addEventListener('keydown', e => {
+    if (e.key === 'Enter') { e.preventDefault(); if (GS_HITS.length) { const r = GS_HITS[0].node; jumpToRef({ board: GS_HITS[0].board, project: GS_HITS[0].project, projectName: GS_HITS[0].projectName, id: r.id, title: r.title, status: r.status, assignee: r.assignee || '' }); } }
+    else if (e.key === 'Escape') { e.stopPropagation(); closeGlobalSearch(); }
+  });
+  $('#gsBody').addEventListener('click', e => {
+    const row = e.target.closest('.irow[data-i]');
+    if (!row) return;
+    const hit = GS_HITS[+row.dataset.i];
+    if (hit) jumpToRef({ board: hit.board, project: hit.project, projectName: hit.projectName, id: hit.node.id, title: hit.node.title, status: hit.node.status, assignee: hit.node.assignee || '' });
+  });
+  updateWatchBtn();
   const icp = $('#insightCopy');
   if (icp) icp.addEventListener('click', () => {
     if (!lastInsights) return;
@@ -889,8 +1132,10 @@ function bind() {
     const tag = (e.target.tagName || '').toLowerCase();
     if (tag === 'input' || tag === 'textarea') { if (e.key === 'Escape') { e.target.blur(); } return; }
     if (e.metaKey || e.ctrlKey || e.altKey) return;
-    if (e.key === 'Escape') { if (!$('#insightMask').hidden) closeInsights(); else if (!$('#alertMask').hidden) closeAlerts(); else if (!$('#portMask').hidden) closePortfolio(); else if (!$('#helpMask').hidden) closeHelp(); else if (!$('#connMask').hidden) closeConn(); else if (menuEl) closeMenu(); else closeDrawer(); }
+    if (e.key === 'Escape') { if (!$('#insightMask').hidden) closeInsights(); else if (!$('#alertMask').hidden) closeAlerts(); else if (!$('#portMask').hidden) closePortfolio(); else if (!$('#gsMask').hidden) closeGlobalSearch(); else if (!$('#watchMask').hidden) closeWatch(); else if (!$('#viewMask').hidden) closeSaveView(); else if (!$('#helpMask').hidden) closeHelp(); else if (!$('#connMask').hidden) closeConn(); else if (menuEl) closeMenu(); else closeDrawer(); }
     else if (e.key === '?') { openHelp(); }
+    else if (e.key === 'g' || e.key === 'G') { openGlobalSearch(); }
+    else if (e.key === 'w' || e.key === 'W') { openWatch(); }
     else if (e.key === 'o' || e.key === 'O') { openPortfolio(); }
     else if (e.key === 'n' || e.key === 'N') { openAlerts(); }
     else if (e.key === 'f' || e.key === 'F') { fit(); }
@@ -997,6 +1242,7 @@ function apply(d, refit) {
   D = d;
   NM = new Map(D.nodes.map(n => [n.id, n]));
   D.counts = recount();
+  refreshWatchFromFlow();
   ACT = D.activity;
   buildTop(); buildChips(); buildNodes(); buildLegend();
   relayout(refit);

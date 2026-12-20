@@ -5,6 +5,7 @@ import { computeInsights, fmtDur } from '../src/insights.js';
 import { buildMarkdown, buildDiagramSvg, buildMermaid, buildCsv } from '../src/export.js';
 import { diffAlerts, mergeAlerts, fmtAgo } from '../src/alerts.js';
 import { liveGroupsHtml } from '../src/live-ui.js';
+import { parseViews, cleanView, viewSummary, parseWatch, flattenRows, searchRows, upsertWatch, removeWatch, watchKey, WATCH_KEY } from '../src/views.js';
 
 const NOW = 1_800_000_000_000;
 const H = 3600_000;
@@ -282,4 +283,62 @@ test('远程模式活动会话带报错口径说明', () => {
   const html = liveGroupsHtml({ running: [{ state: 'running', profile: 'dev', title: '跑任务', startedAt: 1, detail: '执行中' }], errors: [], errorsNote: '远程接口不提供失败回合明细', generatedAt: 1 }, { showEmptyErr: true });
   assert.match(html, /远程接口不提供失败回合明细/);
   assert.doesNotMatch(html, /没有报错的会话/);
+});
+
+test('保存视图：清洗、去重、摘要，坏 JSON 不崩', () => {
+  assert.deepEqual(parseViews('not json'), []);
+  const list = parseViews([
+    { name: '  看阻塞 ', board: 'dev', q: ' API ', hidden: ['done', 'done', 3], collapseDone: false },
+    { name: '看阻塞', board: 'dev', q: 'dup', hidden: [] },
+    { name: '', board: 'dev' },
+    { name: '坏隐藏', board: 'dev', hidden: 'x' }
+  ]);
+  assert.equal(list.length, 2);
+  assert.equal(list[0].name, '看阻塞');
+  assert.equal(list[0].q, 'API');
+  assert.deepEqual(list[0].hidden, ['done']);
+  assert.equal(list[0].collapseDone, false);
+  assert.deepEqual(list[1].hidden, []);
+  assert.equal(viewSummary(list[0]), '搜索「API」 · 隐藏 1 种状态');
+  assert.equal(viewSummary({ q: '', hidden: [] }), '全部状态');
+  assert.equal(cleanView(null), null);
+});
+
+test('关注任务：upsert 置顶去重 / 删除 / 坏数据清洗', () => {
+  assert.deepEqual(parseWatch('{'), []);
+  const item = { board: 'dev', project: 'p1', projectName: '项目一', id: 't_1', title: '旧标题', status: 'todo' };
+  let list = upsertWatch([], item);
+  assert.equal(list.length, 1);
+  list = upsertWatch(list, { board: 'dev', project: 'p2', projectName: '项目二', id: 't_2', title: 'B', status: 'running' });
+  assert.equal(list.length, 2);
+  assert.equal(list[0].id, 't_2');
+  list = upsertWatch(list, { ...item, title: '新标题', status: 'blocked' });
+  assert.equal(list.length, 2);
+  assert.equal(list[0].id, 't_2');
+  assert.equal(list[1].id, 't_1');
+  assert.equal(list[1].title, '新标题');
+  assert.equal(watchKey('dev', 'p1', 't_1'), 'dev|p1|t_1');
+  list = removeWatch(list, 'dev', 'p1', 't_1');
+  assert.equal(list.length, 1);
+  assert.equal(list[0].id, 't_2');
+  assert.equal(WATCH_KEY, 'fl.watch.v1');
+});
+
+test('跨项目全局搜索：拍平排除归档/边界，匹配标题/编号/责任人并截断', () => {
+  const projects = [{ id: 'p1', name: '项目一' }, { id: 'p2', name: '项目二' }];
+  const flows = {
+    p1: { nodes: [
+      { id: 't_a', title: '支付回调修复', status: 'running', assignee: 'manong' },
+      { id: 't_x', title: '支付归档', status: 'archived', assignee: 'manong' },
+      { id: 't_b', title: '边界支付', status: 'running', boundary: true, assignee: 'manong' }
+    ] },
+    p2: { nodes: [{ id: 't_c', title: '报表导出', status: 'blocked', assignee: 'pay-dev' }] }
+  };
+  const rows = flattenRows('dev', projects, flows);
+  assert.equal(rows.length, 2);
+  assert.deepEqual(searchRows(rows, '支付').map(r => r.node.id), ['t_a']);
+  assert.deepEqual(searchRows(rows, 'PAY-DEV').map(r => r.node.id), ['t_c']);
+  assert.deepEqual(searchRows(rows, 't_c').map(r => r.node.id), ['t_c']);
+  assert.equal(searchRows(rows, '   ').length, 0);
+  assert.equal(searchRows(rows, '支付', 1).length, 1);
 });

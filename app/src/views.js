@@ -1,0 +1,121 @@
+// 保存视图 / 关注任务 / 跨项目搜索的纯数据处理（只操作本机 localStorage 数据，不写 Hermes）
+export const VIEWS_KEY = 'fl.views.v1';
+export const WATCH_KEY = 'fl.watch.v1';
+const MAX_VIEWS = 24;
+const MAX_WATCH = 120;
+
+function str(v) { return typeof v === 'string' ? v : ''; }
+function cleanHidden(v) {
+  if (!Array.isArray(v)) return [];
+  return Array.from(new Set(v.filter(x => typeof x === 'string' && x)));
+}
+
+export function cleanView(v) {
+  if (!v || typeof v !== 'object' || !str(v.name).trim()) return null;
+  return {
+    name: str(v.name).trim().slice(0, 40),
+    board: str(v.board),
+    q: str(v.q).trim(),
+    hidden: cleanHidden(v.hidden),
+    collapseDone: v.collapseDone !== false,
+  };
+}
+
+export function parseViews(raw) {
+  let arr;
+  try { arr = typeof raw === 'string' ? JSON.parse(raw || '[]') : raw; } catch (e) { return []; }
+  if (!Array.isArray(arr)) return [];
+  const out = [], seen = new Set();
+  for (const it of arr) {
+    const v = cleanView(it);
+    if (!v || seen.has(v.name)) continue;
+    seen.add(v.name);
+    out.push(v);
+    if (out.length >= MAX_VIEWS) break;
+  }
+  return out;
+}
+
+export function viewSummary(v) {
+  const parts = [];
+  if (v && v.q) parts.push('搜索「' + v.q + '」');
+  const hidden = cleanHidden(v && v.hidden);
+  if (hidden.length) parts.push('隐藏 ' + hidden.length + ' 种状态');
+  else parts.push('全部状态');
+  return parts.join(' · ');
+}
+
+export function watchKey(board, project, id) {
+  return str(board) + '|' + str(project) + '|' + str(id);
+}
+
+export function cleanWatch(v) {
+  if (!v || typeof v !== 'object' || !str(v.id)) return null;
+  return {
+    board: str(v.board), project: str(v.project), projectName: str(v.projectName),
+    id: str(v.id), title: str(v.title), status: str(v.status), assignee: str(v.assignee),
+  };
+}
+
+export function parseWatch(raw) {
+  let arr;
+  try { arr = typeof raw === 'string' ? JSON.parse(raw || '[]') : raw; } catch (e) { return []; }
+  if (!Array.isArray(arr)) return [];
+  const out = [], seen = new Set();
+  for (const it of arr) {
+    const w = cleanWatch(it);
+    if (!w) continue;
+    const k = watchKey(w.board, w.project, w.id);
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push(w);
+    if (out.length >= MAX_WATCH) break;
+  }
+  return out;
+}
+
+// 把各项目流程图里的任务拍平成可搜索行，排除归档与边界节点
+export function flattenRows(board, projects, flows) {
+  const rows = [];
+  (projects || []).forEach(p => {
+    const f = flows && flows[p.id];
+    if (!f || !Array.isArray(f.nodes)) return;
+    for (const n of f.nodes) {
+      if (!n || n.boundary || n.status === 'archived') continue;
+      rows.push({ board: board, project: p.id, projectName: p.name || p.id, node: n });
+    }
+  });
+  return rows;
+}
+
+export function searchRows(rows, q, limit) {
+  const needle = str(q).trim().toLowerCase();
+  const cap = limit || 80;
+  if (!needle) return [];
+  const hits = [];
+  for (const r of (rows || [])) {
+    const n = r && r.node;
+    if (!n) continue;
+    const hay = [n.title, n.id, n.assignee].map(x => String(x == null ? '' : x).toLowerCase());
+    if (hay.some(x => x.includes(needle))) {
+      hits.push(r);
+      if (hits.length >= cap) break;
+    }
+  }
+  return hits;
+}
+
+export function upsertWatch(list, item) {
+  const w = cleanWatch(item);
+  const cur = parseWatch(list);
+  if (!w) return cur;
+  const k = watchKey(w.board, w.project, w.id);
+  const i = cur.findIndex(x => watchKey(x.board, x.project, x.id) === k);
+  if (i >= 0) cur[i] = w; else cur.unshift(w);
+  return cur.slice(0, MAX_WATCH);
+}
+
+export function removeWatch(list, board, project, id) {
+  const k = watchKey(board, project, id);
+  return parseWatch(list).filter(x => watchKey(x.board, x.project, x.id) !== k);
+}

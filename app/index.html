@@ -25,6 +25,9 @@
       <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 8-3 8h18s-3-1-3-8"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg>
       <b id="alertCnt" hidden>0</b><span>动态</span>
     </button>
+    <button class="livebtn" id="watchBtn" title="关注任务列表：跨项目查看已关注任务（W）">
+      <span>★ 关注</span><b id="watchCnt" hidden>0</b>
+    </button>
     <button class="livebtn" id="liveBtn" title="活动会话：正在运行 / 报错（L）">
       <i class="ld run"></i><b id="lvRun">0</b><span>运行中</span>
       <i class="ld err"></i><b id="lvErr">0</b><span>报错</span>
@@ -45,6 +48,8 @@
     <div class="chips" id="chips"></div>
       <button class="chip collapse" id="collapseChip" hidden></button>
     <div class="spacer"></div>
+    <button class="btn ibtn" id="globalBtn" title="跨项目全局搜索：当前看板内所有项目（G）">⌕</button>
+    <button class="btn ibtn" id="viewBtn" title="视图：保存 / 应用搜索词与状态筛选（本机）">▤</button>
     <label class="search">
       <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
       <input id="q" placeholder="搜索标题 / 编号 / 责任人（回车定位）" autocomplete="off" spellcheck="false">
@@ -179,6 +184,8 @@
         <div class="krow"><kbd>R</kbd><span>聚焦执行中任务</span></div>
         <div class="krow"><kbd>L</kbd><span>活动会话面板</span></div>
         <div class="krow"><kbd>I</kbd><span>项目体检</span></div>
+        <div class="krow"><kbd>G</kbd><span>跨项目全局搜索</span></div>
+        <div class="krow"><kbd>W</kbd><span>关注任务列表</span></div>
         <div class="krow"><kbd>O</kbd><span>项目总览（跨项目）</span></div>
         <div class="krow"><kbd>N</kbd><span>动态与提醒</span></div>
         <div class="krow"><kbd>M</kbd><span>缩略图开关</span></div>
@@ -197,6 +204,7 @@
       <div class="hgroup"><h4>搜索与导出</h4>
         <div class="krow"><kbd>/</kbd><span>聚焦搜索框（标题 / 编号 / 责任人）</span></div>
         <div class="krow"><kbd>Enter</kbd><span>跳到首个匹配的可见任务</span></div>
+        <div class="krow"><kbd>▤</kbd><span>保存 / 应用「搜索词 + 状态筛选」视图（按看板存本机）</span></div>
         <div class="krow"><kbd>E</kbd><span>导出 PNG 图片</span></div>
         <div class="krow"><kbd>⇧</kbd><kbd>E</kbd><span>导出 SVG 矢量图</span></div>
         <div class="krow"><kbd>⇧</kbd><kbd>M</kbd><span>导出 Markdown 项目快照</span></div>
@@ -224,6 +232,63 @@
     </div>
     <div class="mb" id="insightBody"></div>
     <div class="mf"><span class="ihint">只读 · 点击条目定位到流程图 · 按 I 或 Esc 关闭</span><button class="btn idesc" id="insightCopy" title="复制纯文本摘要，方便贴到日报 / 群聊">复制摘要</button></div>
+  </div>
+</div>
+<div class="modal-mask" id="viewMask" hidden>
+  <div class="modal views" role="dialog" aria-modal="true" aria-labelledby="viewTitle">
+    <div class="mh">
+      <div>
+        <div class="mt" id="viewTitle">保存当前视图</div>
+        <div class="ms">保存搜索词与状态筛选，按看板存在本机</div>
+      </div>
+      <button class="mx" id="viewX" title="关闭 (Esc)">×</button>
+    </div>
+    <div class="mb">
+      <div class="fields">
+        <label>视图名称
+          <input id="viewName" maxlength="40" placeholder="例如：阻塞 + 执行中" autocomplete="off" spellcheck="false">
+        </label>
+      </div>
+    </div>
+    <div class="mf">
+      <span class="ihint">只读 · 仅保存在本机浏览器存储 · 同名视图会覆盖</span>
+      <div class="spacer"></div>
+      <button class="btn" id="viewCancel">取消</button>
+      <button class="btn primary" id="viewSave">保存</button>
+    </div>
+  </div>
+</div>
+<div class="modal-mask" id="watchMask" hidden>
+  <div class="modal watch" role="dialog" aria-modal="true" aria-labelledby="watchTitle">
+    <div class="mh">
+      <div>
+        <div class="mt" id="watchTitle">关注任务</div>
+        <div class="ms" id="watchSub">本机保存 · 点击跳到对应项目的任务</div>
+      </div>
+      <button class="mx" id="watchX" title="关闭 (Esc)">×</button>
+    </div>
+    <div class="mb" id="watchBody"></div>
+    <div class="mf"><span class="ihint">只读 · 不写任何 Hermes 数据 · 点击任务切换项目并定位 · 按 W 或 Esc 关闭</span></div>
+  </div>
+</div>
+<div class="modal-mask" id="gsMask" hidden>
+  <div class="modal gsearch" role="dialog" aria-modal="true" aria-labelledby="gsTitle">
+    <div class="mh">
+      <div>
+        <div class="mt" id="gsTitle">跨项目全局搜索</div>
+        <div class="ms">当前看板内所有项目 · 匹配标题 / 任务编号 / 责任人</div>
+      </div>
+      <button class="mx" id="gsX" title="关闭 (Esc)">×</button>
+    </div>
+    <div class="mb">
+      <div class="fields">
+        <label>关键词
+          <input id="gsQ" placeholder="输入标题、任务编号或责任人，回车跳到第一条" autocomplete="off" spellcheck="false">
+        </label>
+      </div>
+      <div class="gsres" id="gsBody"></div>
+    </div>
+    <div class="mf"><span class="ihint">只读 · 点击结果切换项目并定位 · 按 G 或 Esc 关闭</span></div>
   </div>
 </div>
 <div class="toast" id="toast"></div>
