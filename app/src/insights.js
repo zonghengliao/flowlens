@@ -107,15 +107,103 @@ export function computeInsights(flow, now = Date.now()) {
   const retryRuns = retries.reduce((s, n) => s + n.failures, 0);
 
   const incoming = new Map();
+  const outgoing = new Map();
   for (const e of edges || []) {
-    if (!e || !e.target) continue;
+    if (!e || !e.target || !e.source) continue;
     if (!incoming.has(e.target)) incoming.set(e.target, []);
     incoming.get(e.target).push(e.source);
+    if (!outgoing.has(e.source)) outgoing.set(e.source, []);
+    outgoing.get(e.source).push(e.target);
   }
   const pendingOf = n => (incoming.get(n.id) || [])
     .map(id => byId.get(id))
     .filter(Boolean)
     .filter(x => x.status !== 'done' && x.status !== 'archived');
+  const isClosed = n => n.status === 'done' || n.status === 'archived';
+  const reachable = id => {
+    const seen = new Set(), stack = [id];
+    while (stack.length) {
+      const cur = stack.pop();
+      for (const nx of outgoing.get(cur) || []) {
+        if (seen.has(nx)) continue;
+        seen.add(nx); stack.push(nx);
+      }
+    }
+    seen.delete(id);
+    return Array.from(seen);
+  };
+  // 阻塞影响面：这个卡点连带卡住了多少个未完成任务（传递闭包）
+  for (const b of blocked) {
+    const ids = reachable(b.id).filter(id => { const x = byId.get(id); return x && !isClosed(x) && !x.boundary; });
+    b.impact = ids.length;
+    b.impactIds = ids;
+  }
+  blocked.sort((a, b) => (b.impact || 0) - (a.impact || 0) || (b.since || 0) - (a.since || 0));
+
+  // 关键路径：剩余未完成任务里最长的一条依赖链
+  const live = new Map(scope.filter(n => !isClosed(n)).map(n => [n.id, n]));
+  const memo = new Map(), visiting = new Set();
+  const longest = id => {
+    if (memo.has(id)) return memo.get(id);
+    if (visiting.has(id)) return { len: 0, ids: [] };
+    visiting.add(id);
+    let best = { len: 0, ids: [] };
+    for (const nid of outgoing.get(id) || []) {
+      if (!live.has(nid)) continue;
+      const r = longest(nid);
+      if (r.len > best.len) best = r;
+    }
+    visiting.delete(id);
+    const res = { len: 1 + best.len, ids: [id].concat(best.ids) };
+    memo.set(id, res);
+    return res;
+  };
+  let crit = null;
+  for (const n of live.values()) {
+    const r = longest(n.id);
+    if (!crit || r.len > crit.len) crit = r;
+  }
+  const critical = crit && crit.len > 0 ? { length: crit.len, ids: crit.ids } : { length: 0, ids: [] };
+
+  // 数据自检：循环依赖 / 就绪却等上游 / 时间倒挂 / 悬空边
+  const anomalies = [];
+  const cyc = [];
+  {
+    const indeg = new Map();
+    for (const n of scope) indeg.set(n.id, 0);
+    for (const e of edges || []) {
+      if (e && indeg.has(e.source) && indeg.has(e.target)) indeg.set(e.target, indeg.get(e.target) + 1);
+    }
+    const q = [];
+    for (const [id, d] of indeg) if (d === 0) q.push(id);
+    let seenCount = 0;
+    while (q.length) {
+      const id = q.pop(); seenCount++;
+      for (const nx of outgoing.get(id) || []) {
+        if (!indeg.has(nx)) continue;
+        indeg.set(nx, indeg.get(nx) - 1);
+        if (indeg.get(nx) === 0) q.push(nx);
+      }
+    }
+    if (seenCount < indeg.size) {
+      for (const [id, d] of indeg) if (d > 0) cyc.push(id);
+      anomalies.push({ kind: 'cycle', text: '依赖图存在循环，' + cyc.length + ' 个任务无法拓扑排序', ids: cyc });
+    }
+  }
+  for (const n of scope) {
+    if (n.status === 'ready') {
+      const pend = pendingOf(n);
+      if (pend.length) anomalies.push({ kind: 'ready-waiting', text: '标记就绪但上游未完成', ids: [n.id].concat(pend.map(x => x.id)) });
+    }
+    const a = toMs(n.startedAt), b = toMs(n.completedAt);
+    if (n.status === 'done' && a && b && b < a) anomalies.push({ kind: 'time-reversal', text: '完成时间早于开始时间', ids: [n.id] });
+  }
+  let dangling = 0;
+  for (const e of edges || []) {
+    if (!e) continue;
+    if (!byId.has(e.source) || !byId.has(e.target)) dangling++;
+  }
+  if (dangling) anomalies.push({ kind: 'dangling-edge', text: '依赖引用了不存在的任务（' + dangling + ' 条）', ids: [] });
 
   const next = scope
     .filter(n => ['ready', 'todo', 'scheduled'].includes(n.status))
@@ -138,5 +226,6 @@ export function computeInsights(flow, now = Date.now()) {
     pct, avgDur, maxRun,
     retryCount: retries.length, retryRuns,
     running, blocked, retries, next,
+    critical, anomalies,
   };
 }

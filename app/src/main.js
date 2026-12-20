@@ -5,6 +5,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { liveCounts, liveGroupsHtml } from './live-ui.js';
 import { exportDiagram, exportSvg, exportMarkdown } from './export.js';
 import { computeInsights, fmtDur as fmtDurMs } from './insights.js';
+import { diffAlerts, mergeAlerts, fmtAgo } from './alerts.js';
 
 /* ---------- tiny dom helpers ---------- */
 const $ = (s, r) => (r || document).querySelector(s);
@@ -32,6 +33,120 @@ let L = { w: 0, h: 0, pos: {}, mode: 'chain' };
 const els = new Map();
 const edgeEls = new Map();
 let menuEl = null;
+
+/* ---------- 动态提醒（纯本地存储，不写 Hermes） ---------- */
+let ALERTS = [], alertUnread = 0, alertsEnabled = true, alertStaleMin = 60;
+try {
+  const a = JSON.parse(localStorage.getItem('fl.alerts.v1') || '{}');
+  if (Array.isArray(a.items)) ALERTS = a.items.filter(x => x && x.key).slice(0, 80);
+  alertUnread = Math.max(0, +a.unread || 0);
+  alertsEnabled = a.enabled !== false;
+  alertStaleMin = [30, 60, 120, 240].includes(+a.staleMin) ? +a.staleMin : 60;
+} catch (_) {}
+function saveAlerts() {
+  try { localStorage.setItem('fl.alerts.v1', JSON.stringify({ items: ALERTS.slice(0, 80), unread: alertUnread, enabled: alertsEnabled, staleMin: alertStaleMin })); } catch (_) {}
+}
+const ALERT_KINDS = { running: '开始执行', blocked: '阻塞', zombie: '僵尸认领', done: '已完成', retry: '返工', stale: '运行超时' };
+function updateBell() {
+  const b = $('#alertCnt'); if (!b) return;
+  b.textContent = alertUnread > 99 ? '99+' : String(alertUnread);
+  b.hidden = alertUnread <= 0;
+  const btn = $('#alertBtn'); if (btn) btn.classList.toggle('hasunread', alertUnread > 0);
+}
+function processAlerts(prevNodes, nextNodes, prevAtMs, nowMs) {
+  const fresh = diffAlerts(prevNodes, nextNodes, { now: nowMs, prevNow: prevAtMs || nowMs, staleMinutes: alertStaleMin });
+  if (!fresh.length) return;
+  const known = new Set(ALERTS.map(a => a.key));
+  const newOnes = fresh.filter(a => !known.has(a.key));
+  ALERTS = mergeAlerts(ALERTS, fresh, 80);
+  if (!newOnes.length) { saveAlerts(); return; }
+  alertUnread += newOnes.length;
+  saveAlerts(); updateBell();
+  if (!alertsEnabled) return;
+  if (document.hasFocus()) {
+    const first = newOnes[0];
+    toast(newOnes.length > 1 ? '新动态 ' + newOnes.length + ' 条：' + first.text + ' 等' : first.text);
+  } else {
+    newOnes.slice(0, 3).forEach(a => invoke('system_notify', { title: 'FlowLens · ' + (ALERT_KINDS[a.kind] || '动态'), body: a.text }).catch(() => {}));
+    if (newOnes.length > 3) invoke('system_notify', { title: 'FlowLens', body: '另有 ' + (newOnes.length - 3) + ' 条新动态' }).catch(() => {});
+  }
+}
+function renderAlerts() {
+  const body = $('#alertBody'); if (!body) return;
+  if (!ALERTS.length) { body.innerHTML = '<div class="iempty">还没有动态。任务开始、阻塞、完成或运行超时时会记录在这里。</div>'; return; }
+  body.innerHTML = ALERTS.map((a, i) =>
+    '<button class="arow tone-' + esc(a.tone || '') + '" data-i="' + i + '" title="定位到任务 ' + esc(a.id || '') + '">' +
+    '<i></i><div><div class="atxt">' + esc(a.text || '') + '</div><div class="ameta">' + esc(ALERT_KINDS[a.kind] || a.kind || '动态') + (a.id ? ' · ' + esc(a.id) : '') + ' · ' + fmtAgo(a.ts, Date.now()) + '</div></div></button>'
+  ).join('');
+  $$('#alertBody .arow').forEach(b => b.addEventListener('click', () => {
+    const a = ALERTS[+b.dataset.i]; if (!a) return;
+    closeAlerts();
+    if (a.id && NM.has(a.id)) jumpToNode(a.id); else toast('该任务不在当前项目中');
+  }));
+}
+function openAlerts() {
+  closeMenu();
+  alertUnread = 0; saveAlerts(); updateBell();
+  const cb = $('#alertSys'); if (cb) cb.checked = alertsEnabled;
+  const sel = $('#alertStale'); if (sel) sel.value = String(alertStaleMin);
+  const sub = $('#alertSub');
+  if (sub) sub.textContent = '最近的任务状态变化（保存在本机） · 共 ' + ALERTS.length + ' 条';
+  renderAlerts();
+  $('#alertMask').hidden = false;
+}
+function closeAlerts() { const m = $('#alertMask'); if (m) m.hidden = true; }
+
+/* ---------- 项目总览（跨项目） ---------- */
+let portLoading = false;
+function closePortfolio() { const m = $('#portMask'); if (m) m.hidden = true; }
+async function openPortfolio() {
+  closeMenu();
+  $('#portSub').textContent = '看板 ' + st.board + ' · ' + projects.length + ' 个项目';
+  $('#portMask').hidden = false;
+  await loadPortfolio();
+}
+async function loadPortfolio() {
+  if (portLoading) return;
+  portLoading = true;
+  const body = $('#portBody');
+  body.innerHTML = '<div class="iempty">正在读取 ' + projects.length + ' 个项目…</div>';
+  try {
+    const rows = await Promise.all(projects.map(async p => {
+      try { return { p, d: await invoke('get_flow', { board: st.board, project: p.id }) }; }
+      catch (e) { return { p, err: String(e && e.message ? e.message : e) }; }
+    }));
+    body.innerHTML = rows.map(({ p, d, err }) => {
+      if (err) return '<div class="prow"><div class="pname"><b>' + esc(p.name) + '</b><span>' + esc(p.slug || p.id) + '</span></div><span class="perr">读取失败：' + esc(err) + '</span></div>';
+      const ns = (d.nodes || []).filter(n => !n.boundary);
+      const c = {};
+      for (const n of ns) c[n.status] = (c[n.status] || 0) + 1;
+      const arch = c.archived || 0;
+      const total = ns.length - arch;
+      const done = c.done || 0, run = c.running || 0, blk = c.blocked || 0, rev = c.review || 0;
+      const pend = (c.ready || 0) + (c.todo || 0) + (c.scheduled || 0) + (c.triage || 0);
+      const pct = v => (total ? (v / total * 100) : 0).toFixed(1) + '%';
+      const segs = ['done', 'running', 'blocked', 'review', 'ready', 'todo', 'scheduled', 'triage'].filter(k => c[k]).map(k => '<i class="' + k + '" style="width:' + pct(c[k]) + '"></i>').join('');
+      const tags = [];
+      if (run) tags.push(run + ' 执行中');
+      if (blk) tags.push(blk + ' 阻塞');
+      if (rev) tags.push(rev + ' 待审');
+      if (pend) tags.push(pend + ' 待办');
+      const cur = p.id === st.project;
+      return '<button class="prow' + (cur ? ' cur' : '') + '" data-pid="' + esc(p.id) + '">' +
+        '<div class="pname"><b>' + esc(p.name) + '</b><span>' + esc(p.slug || p.id) + '</span></div>' +
+        '<div class="pprog"><div class="obar">' + segs + '</div><span class="pmeta">' + done + '/' + total + ' · ' + Math.round(total ? done / total * 100 : 0) + '%</span></div>' +
+        '<span class="pmeta">' + esc(tags.join(' · ') || '—') + '</span>' +
+        (cur ? '<span class="ptag">当前</span>' : '') + '</button>';
+    }).join('') || '<div class="iempty">这个看板下没有注册项目</div>';
+    $$('#portBody .prow[data-pid]').forEach(b => b.addEventListener('click', () => {
+      const id = b.dataset.pid;
+      closePortfolio();
+      if (id !== st.project) switchProject(id);
+    }));
+  } catch (e) {
+    body.innerHTML = '<div class="iempty">读取失败：' + esc(String(e && e.message ? e.message : e)) + '</div>';
+  } finally { portLoading = false; }
+}
 
 const nowS = () => Date.now() / 1000;
 
@@ -152,10 +267,11 @@ function openBoardMenu(anchor) {
 function openProjectMenu(anchor) {
   const list = projects.length ? projects : [];
   if (!list.length) { toast('这个看板下没有注册项目'); return; }
-  openMenu(anchor, '切换项目', list.map(p => ({
+  const items = [{ html: '<b>项目总览</b><span class="sub">O</span>', all: true }].concat(list.map(p => ({
     html: '<b>' + esc(p.name) + '</b><span class="sub">' + esc(p.slug) + '</span>',
     on: p.id === st.project, id: p.id
-  })), it => { if (it.id !== st.project) switchProject(it.id); });
+  })));
+  openMenu(anchor, '切换项目', items, it => { if (it.all) openPortfolio(); else if (it.id !== st.project) switchProject(it.id); });
 }
 
 /* ---------- chips ---------- */
@@ -541,7 +657,7 @@ function renderDrawer() {
 
   const html = '<div class="dhead">' +
     '<div class="drow"><span class="pill" style="--sc:var(--st-' + cls + ');--si:var(--st-' + cls + '-ink)"><i class="pdot"></i>' + esc(lbl) + '</span>' +
-    '<span class="nid">' + esc(n.id) + '</span>' + (n.boundary ? '<span class="nmeta" style="margin:0"><span class="bdg" style="margin:0">项目外</span></span>' : '') +
+    '<span class="nid">' + esc(n.id) + '</span><button class="dcopy" id="dCopy" title="复制任务摘要（编号 / 标题 / 状态 / 责任人）">复制</button>' + (n.boundary ? '<span class="nmeta" style="margin:0"><span class="bdg" style="margin:0">项目外</span></span>' : '') +
     '<button class="x" id="dClose" title="关闭 (Esc)">✕</button></div>' +
     '<div class="dtitle">' + esc(n.title) + '</div>' +
     '<div class="dsub"><span><b>' + esc(n.assignee || '—') + '</b></span><span>·</span><span>创建 ' + rel(n.createdAt) + '</span></div>' +
@@ -550,6 +666,11 @@ function renderDrawer() {
     '<div class="dbody" id="dBody"></div>';
   dr.innerHTML = html;
   $('#dClose').addEventListener('click', closeDrawer);
+  const dc = $('#dCopy');
+  if (dc) dc.addEventListener('click', () => {
+    copyText(n.id + ' ' + n.title + '（' + lbl + ' · ' + (n.assignee || '未分配') + '）')
+      .then(() => toast('任务摘要已复制')).catch(e => toast('复制失败：' + msgOf(e)));
+  });
   $$('#dTabs .tab').forEach(b => b.addEventListener('click', () => { st.tab = b.dataset.k; renderDrawer(); }));
   $('#dBody').innerHTML = st.tab === 'overview' ? tabOverview(n) : (st.tab === 'commands' ? tabCommands() : (st.tab === 'runs' ? tabRuns(n) : tabEvents(n)));
   $$('#dBody .depchip').forEach(b => b.addEventListener('click', () => jumpToNode(b.dataset.dep)));
@@ -711,6 +832,16 @@ function bind() {
   $('#zOut').addEventListener('click', () => { const c = canvas.getBoundingClientRect(); zoomAt(c.width / 2, c.height / 2, 1 / 1.18); });
   $('#zFit').addEventListener('click', fit);
   $('#themeBtn').addEventListener('click', () => { setTheme(st.theme === 'light' ? 'dark' : 'light'); saveState(); });
+  $('#alertBtn').addEventListener('click', openAlerts);
+  $('#alertX').addEventListener('click', closeAlerts);
+  $('#alertMask').addEventListener('pointerdown', e => { if (e.target === $('#alertMask')) closeAlerts(); });
+  $('#alertSys').addEventListener('change', e => { alertsEnabled = !!e.target.checked; saveAlerts(); });
+  $('#alertStale').addEventListener('change', e => { alertStaleMin = +e.target.value || 60; saveAlerts(); });
+  $('#alertClear').addEventListener('click', () => { ALERTS = []; alertUnread = 0; saveAlerts(); updateBell(); renderAlerts(); toast('动态记录已清空'); });
+  $('#portX').addEventListener('click', closePortfolio);
+  $('#portReload').addEventListener('click', loadPortfolio);
+  $('#portMask').addEventListener('pointerdown', e => { if (e.target === $('#portMask')) closePortfolio(); });
+  updateBell();
   $('#connBtn').addEventListener('click', openConn);
   $('#connX').addEventListener('click', closeConn);
   $('#connCancel').addEventListener('click', closeConn);
@@ -737,6 +868,14 @@ function bind() {
   $('#overview').addEventListener('click', openInsights);
   $('#overview').addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openInsights(); } });
   $('#insightX').addEventListener('click', closeInsights);
+  $('#helpBtn').addEventListener('click', openHelp);
+  $('#helpX').addEventListener('click', closeHelp);
+  $('#helpMask').addEventListener('pointerdown', e => { if (e.target === $('#helpMask')) closeHelp(); });
+  const icp = $('#insightCopy');
+  if (icp) icp.addEventListener('click', () => {
+    if (!lastInsights) return;
+    copyText(insightsSummaryText(lastInsights)).then(() => toast('摘要已复制到剪贴板')).catch(e => toast('复制失败：' + msgOf(e)));
+  });
   $('#insightMask').addEventListener('pointerdown', e => { if (e.target === $('#insightMask')) closeInsights(); });
   $('#q').addEventListener('input', e => {
     st.q = e.target.value.trim().toLowerCase();
@@ -750,7 +889,10 @@ function bind() {
     const tag = (e.target.tagName || '').toLowerCase();
     if (tag === 'input' || tag === 'textarea') { if (e.key === 'Escape') { e.target.blur(); } return; }
     if (e.metaKey || e.ctrlKey || e.altKey) return;
-    if (e.key === 'Escape') { if (!$('#insightMask').hidden) closeInsights(); else if (!$('#connMask').hidden) closeConn(); else if (menuEl) closeMenu(); else closeDrawer(); }
+    if (e.key === 'Escape') { if (!$('#insightMask').hidden) closeInsights(); else if (!$('#alertMask').hidden) closeAlerts(); else if (!$('#portMask').hidden) closePortfolio(); else if (!$('#helpMask').hidden) closeHelp(); else if (!$('#connMask').hidden) closeConn(); else if (menuEl) closeMenu(); else closeDrawer(); }
+    else if (e.key === '?') { openHelp(); }
+    else if (e.key === 'o' || e.key === 'O') { openPortfolio(); }
+    else if (e.key === 'n' || e.key === 'N') { openAlerts(); }
     else if (e.key === 'f' || e.key === 'F') { fit(); }
     else if (e.key === 'r' || e.key === 'R') { focusRunning(); }
     else if (e.key === 'l' || e.key === 'L') { toggleLive(); }
@@ -851,6 +993,7 @@ async function switchProject(id) {
   await loadFlow(true);
 }
 function apply(d, refit) {
+  const prev = D, prevAt = lastSyncAt;
   D = d;
   NM = new Map(D.nodes.map(n => [n.id, n]));
   D.counts = recount();
@@ -868,6 +1011,9 @@ function apply(d, refit) {
   applySearch();
   lastSyncAt = nowS();
   $('#syncTxt').textContent = '刚刚同步';
+  if (prev && prev.project && d.project && prev.project.id != null && prev.project.id === d.project.id && prev.board === d.board) {
+    processAlerts(prev.nodes, d.nodes, prevAt * 1000, lastSyncAt * 1000);
+  }
 }
 async function loadFlow(refit) {
   if (!st.board || !st.project) return;
@@ -1340,7 +1486,12 @@ function moveSelection(key) {
   if (el && el.focus) el.focus({ preventScroll: true });
 }
 
+/* ---------- 帮助 ---------- */
+function openHelp() { closeMenu(); const m = $('#helpMask'); if (m) m.hidden = false; }
+function closeHelp() { const m = $('#helpMask'); if (m) m.hidden = true; }
+
 /* ---------- 项目体检 ---------- */
+let lastInsights = null;
 function closeInsights() { const m = $('#insightMask'); if (m) m.hidden = true; }
 function fsDur(ms) { return fmtDurMs(ms) || '0s'; }
 function openInsights() {
@@ -1360,17 +1511,65 @@ function openInsights() {
   h += '<div class="isec"><h4>正在执行 <em>' + I.running.length + '</em></h4>' + rows(I.running.slice(0, 5), n =>
     '<button class="irow" data-jump="' + esc(n.id) + '"><span class="idot" style="--ic:var(--st-running)"></span><span class="iid">' + esc(n.id) + '</span><span class="ititle">' + esc(n.title) + '</span><span class="imeta">已运行 ' + fsDur(n.elapsed) + (n.assignee ? ' · ' + esc(n.assignee) : '') + '</span></button>', '没有任务在执行') + '</div>';
   h += '<div class="isec"><h4>阻塞 / 卡点 <em>' + I.blocked.length + '</em></h4>' + rows(I.blocked.slice(0, 5), n =>
-    '<button class="irow" data-jump="' + esc(n.id) + '" title="' + esc(n.reason || '') + '"><span class="idot" style="--ic:var(--st-blocked)"></span><span class="iid">' + esc(n.id) + '</span><span class="ititle">' + esc(n.title) + '</span><span class="ierr">' + esc(n.reason || '') + '</span><span class="imeta">' + (n.since != null ? '已卡 ' + fsDur(n.since) : '') + '</span></button>', '没有阻塞任务 ✓') + '</div>';
+    '<button class="irow" data-jump="' + esc(n.id) + '" title="' + esc(n.reason || '') + '"><span class="idot" style="--ic:var(--st-blocked)"></span><span class="iid">' + esc(n.id) + '</span><span class="ititle">' + esc(n.title) + '</span><span class="ierr">' + esc(n.reason || '') + '</span><span class="imeta">' + [(n.since != null ? '已卡 ' + fsDur(n.since) : ''), (n.impact ? '影响 ' + n.impact + ' 下游' : '')].filter(Boolean).join(' · ') + '</span></button>', '没有阻塞任务 ✓') + '</div>';
   h += '<div class="isec"><h4>返工热点 <em>' + I.retryCount + '</em></h4>' + rows(I.retries.slice(0, 5), n =>
     '<button class="irow" data-jump="' + esc(n.id) + '" title="' + esc(n.error || '') + '"><span class="idot" style="--ic:var(--st-blocked)"></span><span class="iid">' + esc(n.id) + '</span><span class="ititle">' + esc(n.title) + '</span><span class="ierr">' + esc(n.error || '—') + '</span><span class="imeta">⚠ ' + n.failures + ' 次失败</span></button>', '没有失败记录') + '</div>';
+  if (I.critical.length > 0) {
+    h += '<div class="isec"><h4>关键路径 · 剩余最长链 <em>' + I.critical.length + ' 步</em></h4><div class="cpath">';
+    I.critical.ids.forEach((id, i) => {
+      const n = NM.get(id);
+      if (i) h += '<span class="carrow">→</span>';
+      h += '<button class="cstep" data-jump="' + esc(id) + '" style="--cc:var(--st-' + (n && n.status ? n.status : 'archived') + ')" title="' + esc(n ? n.title : '') + '"><i></i><b>' + esc(id) + '</b>' + (n ? esc(statusLabel(n)) : '') + '</button>';
+    });
+    h += '</div></div>';
+  }
+  if (I.anomalies.length) {
+    h += '<div class="isec"><h4>数据检查 <em>' + I.anomalies.length + '</em></h4>' + I.anomalies.map(a => {
+      const first = a.ids && a.ids.length ? a.ids[0] : '';
+      const extra = a.ids && a.ids.length > 1 ? ' — ' + a.ids.slice(1, 4).join('、') + (a.ids.length > 4 ? ' 等' + a.ids.length + '个' : '') : '';
+      return '<button class="irow warn" ' + (first ? 'data-jump="' + esc(first) + '"' : 'disabled') + '><span class="idot" style="--ic:var(--st-blocked)"></span><span class="ititle">' + esc(a.text) + '</span><span class="ierr">' + esc(first ? first + extra : '') + '</span><span class="imeta">检查</span></button>';
+    }).join('') + '</div>';
+  } else {
+    h += '<div class="isec"><h4>数据检查 <em>0</em></h4><div class="iempty">依赖图无循环、无悬空引用、无异常状态 ✓</div></div>';
+  }
   h += '<div class="isec"><h4>下一步可开工 <em>' + I.next.length + '</em></h4>' + rows(I.next, n =>
     '<button class="irow" data-jump="' + esc(n.id) + '"><span class="idot" style="--ic:var(--st-' + n.status + ')"></span><span class="iid">' + esc(n.id) + '</span><span class="ititle">' + esc(n.title) + '</span><span class="imeta">' + esc(statusLabel(n)) + ' · ' + (n.pending.length ? ('等 ' + n.pending.length + ' 个上游') : '上游已满足') + '</span></button>', '没有待办任务') + '</div>';
   $('#insightBody').innerHTML = h;
-  $$('#insightBody .irow').forEach(b => b.addEventListener('click', () => { closeInsights(); jumpToNode(b.dataset.jump); }));
+  lastInsights = I;
+  $$('#insightBody [data-jump]').forEach(b => b.addEventListener('click', () => { closeInsights(); jumpToNode(b.dataset.jump); }));
   $('#insightMask').hidden = false;
 }
+function insightsSummaryText(I) {
+  const lines = [];
+  lines.push('FlowLens 项目体检 · ' + (D.board || st.board || '') + ' / ' + ((D.project && D.project.name) || st.project || ''));
+  lines.push('完成率 ' + I.pct + '%（' + I.done + '/' + I.total + '）' + (I.avgDur != null ? ' · 平均交付 ' + fsDur(I.avgDur) : '') + (I.runningCount ? ' · ' + I.runningCount + ' 个执行中' : ''));
+  if (I.running.length) lines.push('正在执行：' + I.running.map(n => n.id + ' ' + n.title + '（已运行 ' + fsDur(n.elapsed) + '）').join('；'));
+  if (I.blocked.length) lines.push('阻塞卡点：' + I.blocked.map(n => n.id + ' ' + n.title + '（' + (n.reason || '等待处理') + (n.impact ? '，影响 ' + n.impact + ' 个下游' : '') + '）').join('；'));
+  if (I.retries.length) lines.push('返工热点：' + I.retries.map(n => n.id + ' 失败 ' + n.failures + ' 次').join('；'));
+  if (I.critical.length > 1) lines.push('关键路径：' + I.critical.ids.join(' → '));
+  if (I.next.length) lines.push('下一步：' + I.next.map(n => n.id + ' ' + n.title).join('；'));
+  if (I.anomalies.length) lines.push('数据检查：' + I.anomalies.map(a => a.text).join('；'));
+  return lines.join('\n');
+}
+function legacyCopy(text) {
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    return ok;
+  } catch (_) { return false; }
+}
+function copyText(text) {
+  return new Promise((resolve, reject) => {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(() => resolve(true), () => { legacyCopy(text) ? resolve(true) : reject(new Error('剪贴板不可用')); });
+      return;
+    }
+    legacyCopy(text) ? resolve(true) : reject(new Error('剪贴板不可用'));
+  });
+}
 
-window.addEventListener('error', ev => { try { toast('脚本错误：' + (ev.message || ev.error) + ' @' + (ev.filename || '').split('/').pop() + ':' + ev.lineno); } catch (_) {} });
-window.addEventListener('unhandledrejection', ev => { try { toast('异步错误：' + (ev.reason && (ev.reason.message || ev.reason) || '')); } catch (_) {} });
-window.__flow = { st: st, L: () => L, fit: fit, selectNode: selectNode, relayout: relayout, focusRunning: focusRunning, poll: poll, exportPng: exportPng, exportSvgDiagram: exportSvgDiagram, exportMarkdownReport: exportMarkdownReport, openInsights: openInsights, closeInsights: closeInsights, jumpToNode: jumpToNode, setMinimap: setMinimap, get data() { return D; } };
+window.__flow = { st: st, L: () => L, fit: fit, selectNode: selectNode, relayout: relayout, focusRunning: focusRunning, poll: poll, exportPng: exportPng, exportSvgDiagram: exportSvgDiagram, exportMarkdownReport: exportMarkdownReport, openInsights: openInsights, closeInsights: closeInsights, openAlerts: openAlerts, openPortfolio: openPortfolio, jumpToNode: jumpToNode, setMinimap: setMinimap, get data() { return D; } };
 boot();

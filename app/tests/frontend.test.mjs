@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { computeInsights, fmtDur } from '../src/insights.js';
 import { buildMarkdown, buildDiagramSvg } from '../src/export.js';
+import { diffAlerts, mergeAlerts, fmtAgo } from '../src/alerts.js';
 
 const NOW = 1_800_000_000_000;
 const H = 3600_000;
@@ -64,6 +65,16 @@ test('computeInsights 统计口径与排序', () => {
   assert.equal(I.retryRuns, 3);
   assert.deepEqual(I.retries.map(n => n.id), ['t_f', 't_g']);
   assert.match(I.retries[0].error, /again/);
+  // 阻塞影响面（传递下游未完成任务数）
+  assert.equal(I.blocked.find(n => n.id === 't_e').impact, 1);
+  assert.deepEqual(I.blocked.find(n => n.id === 't_e').impactIds, ['t_h']);
+  assert.equal(I.blocked.find(n => n.id === 't_z').impact, 1);
+  assert.equal(I.blocked[0].id, 't_z'); // 影响相同按已卡时长降序
+  // 关键路径：剩余未完成节点里最长的依赖链
+  assert.equal(I.critical.length, 2);
+  assert.deepEqual(I.critical.ids, ['t_e', 't_h']);
+  // 数据自检：ready 却等待上游
+  assert.equal(I.anomalies.some(x => x.kind === 'ready-waiting' && x.ids.includes('t_h')), true);
   // 下一步：ready 优先，上游已满足排在等待上游之前
   assert.equal(I.next[0].id, 't_i');
   assert.equal(I.next[0].pending.length, 0);
@@ -88,6 +99,23 @@ test('兼容后端秒级时间戳（自动识别单位）', () => {
   const md = buildMarkdown({ board: 'b', project: 'p', exportedAt: 't', nodes: flow.nodes, edges: [], now: NOW });
   assert.match(md, /已运行 2h/);
   assert.match(md, /已卡 10m/);
+});
+
+test('循环依赖与悬空边被标出来', () => {
+  const I = computeInsights({
+    nodes: [
+      { id: 'a', title: 'A', status: 'running', createdAt: NOW },
+      { id: 'b', title: 'B', status: 'todo', createdAt: NOW }
+    ],
+    edges: [
+      { source: 'a', target: 'b' },
+      { source: 'b', target: 'a' },
+      { source: 'a', target: 'ghost' }
+    ]
+  }, NOW);
+  assert.equal(I.anomalies.some(x => x.kind === 'cycle' && x.ids.length === 2), true);
+  assert.equal(I.anomalies.some(x => x.kind === 'dangling-edge'), true);
+  assert.equal(I.critical.length >= 1, true); // 有环不无限递归
 });
 
 test('computeInsights 空数据不炸', () => {
@@ -166,4 +194,47 @@ test('buildDiagramSvg 输出结构合法且无重复属性（含聚合节点）'
       seen.add(n);
     }
   }
+});
+
+test('diffAlerts 识别开始/阻塞/僵尸/完成/返工/超时运行', () => {
+  const nowS = Math.floor(NOW / 1000);
+  const prev = [
+    { id: 'a', title: 'A', status: 'ready', failures: 0, events: [] },
+    { id: 'b', title: 'B', status: 'running', startedAt: nowS - 2000, failures: 0, events: [] },
+    { id: 'c', title: 'C', status: 'running', startedAt: nowS - 100, failures: 0, events: [] },
+    { id: 'd', title: 'D', status: 'todo', failures: 0, events: [] },
+    { id: 'e', title: 'E', status: 'todo', failures: 0, events: [] },
+    { id: 'f', title: 'F', status: 'todo', failures: 0, events: [] },
+    { id: 'x', title: '项目外', status: 'todo', boundary: true, events: [] }
+  ];
+  const next = [
+    { id: 'a', title: 'A', status: 'running', startedAt: nowS - 10, failures: 0, events: [] },
+    { id: 'b', title: 'B', status: 'running', startedAt: nowS - 2000, failures: 0, events: [] },
+    { id: 'c', title: 'C', status: 'running', startedAt: nowS - 100, failures: 0, events: [] },
+    { id: 'd', title: 'D', status: 'blocked', failures: 0, events: [{ kind: 'blocked', label: '缺依赖', detail: '等上游', tone: 'bad', ts: nowS }] },
+    { id: 'e', title: 'E', status: 'done', completedAt: nowS, failures: 0, events: [] },
+    { id: 'f', title: 'F', status: 'todo', failures: 2, events: [] },
+    { id: 'g', title: 'G', status: 'running', orphan: true, failures: 0, events: [] },
+    { id: 'h', title: 'H', status: 'running', startedAt: nowS - 50, failures: 0, events: [] },
+    { id: 'x', title: '项目外', status: 'blocked', boundary: true, events: [] }
+  ];
+  const al = diffAlerts(prev, next, { now: NOW, prevNow: NOW - 5 * 60_000, staleMinutes: 30 });
+  const kinds = al.map(x => x.kind + ':' + x.id);
+  assert.deepEqual(kinds.sort(), ['blocked:d', 'done:e', 'retry:f', 'running:a', 'stale:b'].sort());
+  assert.match(al.find(x => x.kind === 'blocked').text, /缺依赖：等上游/);
+  assert.match(al.find(x => x.kind === 'stale').text, /运行超时/);
+  // 新出现的 h 不告警（无 prev），项目外 x 忽略
+  assert.equal(al.some(x => x.id === 'h' || x.id === 'x'), false);
+  // 首次加载（prev 为空）不刷屏
+  assert.deepEqual(diffAlerts([], next, { now: NOW }), []);
+});
+
+test('mergeAlerts 去重并倒序保留上限', () => {
+  const h = [{ key: 'old', text: 'old' }];
+  const fresh = [{ key: 'new', text: 'new' }, { key: 'old', text: 'dup' }];
+  const m = mergeAlerts(h, fresh, 2);
+  assert.deepEqual(m.map(x => x.key), ['new', 'old']);
+  assert.equal(m[1].text, 'dup'); // 新快照优先
+  assert.equal(fmtAgo(NOW - 90_000, NOW), '1 分钟前');
+  assert.equal(fmtAgo(NOW - 7200_000, NOW), '2 小时前');
 });

@@ -21,6 +21,10 @@
     <div class="spacer" data-tauri-drag-region></div>
     <div class="overview" id="overview" role="button" tabindex="0" title="项目进度 · 点击查看项目体检（I）"></div>
     <div class="upd" id="upd" data-tauri-drag-region title="只读：不写任何 Hermes 数据"><i></i><span id="srcTxt">本地只读</span> · <span id="syncTxt">同步中…</span></div>
+    <button class="livebtn alertbtn" id="alertBtn" title="动态与提醒：任务开始 / 阻塞 / 完成 / 超时（N）">
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 8-3 8h18s-3-1-3-8"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg>
+      <b id="alertCnt" hidden>0</b><span>动态</span>
+    </button>
     <button class="livebtn" id="liveBtn" title="活动会话：正在运行 / 报错（L）">
       <i class="ld run"></i><b id="lvRun">0</b><span>运行中</span>
       <i class="ld err"></i><b id="lvErr">0</b><span>报错</span>
@@ -33,6 +37,7 @@
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 7H6a5 5 0 0 0 0 10h3"/><path d="M15 7h3a5 5 0 0 1 0 10h-3"/><path d="M8 12h8"/></svg>
       <b id="connTxt">本地</b>
     </button>
+    <button class="iconbtn" id="helpBtn" title="快捷键与操作帮助 (?)">?</button>
     <button class="iconbtn" id="themeBtn" title="切换主题">☾</button>
   </header>
 
@@ -118,6 +123,95 @@
     </div>
   </div>
 </div>
+<div class="modal-mask" id="alertMask" hidden>
+  <div class="modal alerts" role="dialog" aria-modal="true" aria-labelledby="alertTitle">
+    <div class="mh">
+      <div>
+        <div class="mt" id="alertTitle">动态与提醒</div>
+        <div class="ms" id="alertSub">最近的任务状态变化（保存在本机）</div>
+      </div>
+      <button class="mx" id="alertX" title="关闭 (Esc)">×</button>
+    </div>
+    <div class="aset">
+      <label class="acheck"><input type="checkbox" id="alertSys" checked> 系统通知（应用不在前台时）</label>
+      <label class="asel">运行超时阈值
+        <select id="alertStale">
+          <option value="30">30 分钟</option>
+          <option value="60">60 分钟</option>
+          <option value="120">2 小时</option>
+          <option value="240">4 小时</option>
+        </select>
+      </label>
+      <button class="btn idesc" id="alertClear" title="清空本机保存的动态记录">清空记录</button>
+    </div>
+    <div class="mb" id="alertBody"></div>
+    <div class="mf"><span class="ihint">只读 · 不写任何 Hermes 数据 · 点击条目定位任务 · 按 N 或 Esc 关闭</span></div>
+  </div>
+</div>
+<div class="modal-mask" id="portMask" hidden>
+  <div class="modal port" role="dialog" aria-modal="true" aria-labelledby="portTitle">
+    <div class="mh">
+      <div>
+        <div class="mt" id="portTitle">项目总览</div>
+        <div class="ms" id="portSub"></div>
+      </div>
+      <div class="phdr">
+        <button class="btn idesc" id="portReload" title="重新读取所有项目">刷新</button>
+        <button class="mx" id="portX" title="关闭 (Esc)">×</button>
+      </div>
+    </div>
+    <div class="mb" id="portBody"></div>
+    <div class="mf"><span class="ihint">只读 · 点击任意项目切换 · 按 O 或 Esc 关闭</span></div>
+  </div>
+</div>
+<div class="modal-mask" id="helpMask" hidden>
+  <div class="modal help" role="dialog" aria-modal="true" aria-labelledby="helpTitle">
+    <div class="mh">
+      <div>
+        <div class="mt" id="helpTitle">快捷键与操作帮助</div>
+        <div class="ms">FlowLens 流镜 · 只读监控 Hermes kanban 流程</div>
+      </div>
+      <button class="mx" id="helpX" title="关闭 (Esc)">×</button>
+    </div>
+    <div class="mb" id="helpBody">
+      <div class="hgroup"><h4>导航</h4>
+        <div class="krow"><kbd>F</kbd><span>适应画布</span></div>
+        <div class="krow"><kbd>R</kbd><span>聚焦执行中任务</span></div>
+        <div class="krow"><kbd>L</kbd><span>活动会话面板</span></div>
+        <div class="krow"><kbd>I</kbd><span>项目体检</span></div>
+        <div class="krow"><kbd>O</kbd><span>项目总览（跨项目）</span></div>
+        <div class="krow"><kbd>N</kbd><span>动态与提醒</span></div>
+        <div class="krow"><kbd>M</kbd><span>缩略图开关</span></div>
+        <div class="krow"><kbd>方向键</kbd><span>在节点间移动并查看详情</span></div>
+        <div class="krow"><kbd>Enter</kbd><span>定位当前节点并居中</span></div>
+        <div class="krow"><kbd>Esc</kbd><span>关闭弹窗 / 抽屉 / 菜单</span></div>
+      </div>
+      <div class="hgroup"><h4>画布</h4>
+        <div class="krow"><kbd>+</kbd><kbd>−</kbd><span>放大 / 缩小</span></div>
+        <div class="krow"><kbd>滚轮</kbd><span>缩放（指针位置为中心）</span></div>
+        <div class="krow"><kbd>拖动</kbd><span>平移画布</span></div>
+        <div class="krow"><kbd>双击节点</kbd><span>居中该任务</span></div>
+        <div class="krow"><kbd>聚合块</kbd><span>点击或回车展开已折叠的已完成任务</span></div>
+        <div class="krow"><kbd>缩略图</kbd><span>点击 / 拖动定位视口，滚轮缩放</span></div>
+      </div>
+      <div class="hgroup"><h4>搜索与导出</h4>
+        <div class="krow"><kbd>/</kbd><span>聚焦搜索框（标题 / 编号 / 责任人）</span></div>
+        <div class="krow"><kbd>Enter</kbd><span>跳到首个匹配的可见任务</span></div>
+        <div class="krow"><kbd>E</kbd><span>导出 PNG 图片</span></div>
+        <div class="krow"><kbd>⇧</kbd><kbd>E</kbd><span>导出 SVG 矢量图</span></div>
+        <div class="krow"><kbd>⇧</kbd><kbd>M</kbd><span>导出 Markdown 项目快照</span></div>
+        <div class="krow"><kbd>?</kbd><span>打开本帮助</span></div>
+      </div>
+      <div class="hgroup"><h4>界面说明</h4>
+        <div class="krow"><kbd>颜色</kbd><span>节点左侧色条与状态胶囊按任务状态着色；虚线框为折叠聚合块</span></div>
+        <div class="krow"><kbd>执行流</kbd><span>运行中任务卡片下方显示实时执行流末尾 5 条；僵尸认领不显示</span></div>
+        <div class="krow"><kbd>连接</kbd><span>右上角「本地 / 远程」可切换数据源；远程只走 HTTP API，令牌仅存本地 600 权限文件</span></div>
+        <div class="krow"><kbd>灵动岛</kbd><span>顶栏「灵动岛」切换为置顶悬浮小窗，可拖动到任意位置</span></div>
+      </div>
+    </div>
+    <div class="mf"><span class="ihint">只读 · 不写任何 Hermes 数据 · 按 ? 或 Esc 关闭</span></div>
+  </div>
+</div>
 <div class="modal-mask" id="insightMask" hidden>
   <div class="modal insight" role="dialog" aria-modal="true" aria-labelledby="insightTitle">
     <div class="mh">
@@ -128,7 +222,7 @@
       <button class="mx" id="insightX" title="关闭 (Esc)">×</button>
     </div>
     <div class="mb" id="insightBody"></div>
-    <div class="mf"><span class="ihint">只读 · 点击条目定位到流程图 · 按 I 或 Esc 关闭</span></div>
+    <div class="mf"><span class="ihint">只读 · 点击条目定位到流程图 · 按 I 或 Esc 关闭</span><button class="btn idesc" id="insightCopy" title="复制纯文本摘要，方便贴到日报 / 群聊">复制摘要</button></div>
   </div>
 </div>
 <div class="toast" id="toast"></div>

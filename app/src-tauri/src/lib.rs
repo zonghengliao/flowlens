@@ -431,6 +431,49 @@ fn write_export_file(
     Ok(path.to_string_lossy().to_string())
 }
 
+/// 系统通知：仅供本地提醒，不写任何数据、不联网。失败静默忽略。
+#[tauri::command]
+fn system_notify(title: String, body: String) {
+    spawn_notify(&title, &body);
+}
+
+/// 截断并转义后交给系统通知工具（macOS: osascript，Linux: notify-send）。
+fn escaped_notify_text(s: &str, max_chars: usize) -> String {
+    s.chars()
+        .take(max_chars)
+        .collect::<String>()
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace(['\n', '\r', '\t'], " ")
+}
+
+fn spawn_notify(title: &str, body: &str) {
+    let t = escaped_notify_text(title, 80);
+    let b = escaped_notify_text(body, 240);
+    if t.is_empty() && b.is_empty() {
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let script = format!(r#"display notification "{b}" with title "{t}""#);
+        let _ = std::process::Command::new("osascript")
+            .arg("-e")
+            .arg(script)
+            .spawn();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = std::process::Command::new("notify-send")
+            .arg(&t)
+            .arg(&b)
+            .spawn();
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = (&t, &b);
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
@@ -452,7 +495,8 @@ pub fn run() {
             island_visible,
             quit_app,
             save_png_export,
-            save_text_export
+            save_text_export,
+            system_notify
         ])
         .setup(|app| {
             // 启动参数 --island：直接进入灵动岛形态（等价于在主窗口点「灵动岛」按钮）
@@ -580,5 +624,14 @@ mod export_tests {
         assert!(empty.is_err());
         // 错误消息不泄露具体内容
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn notify_text_is_escaped_and_truncated() {
+        use super::escaped_notify_text;
+        assert_eq!(escaped_notify_text("a\"b", 10), "a\\\"b");
+        assert_eq!(escaped_notify_text("line1\nline2", 40), "line1 line2");
+        assert_eq!(escaped_notify_text("abcdef", 3), "abc");
+        assert_eq!(escaped_notify_text("a\\b", 10), "a\\\\b");
     }
 }
