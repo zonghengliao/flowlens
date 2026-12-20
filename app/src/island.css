@@ -9,7 +9,8 @@ html[data-theme="light"]{
   --brand:#51697C;
   --st-running:#E39B2E; --err:#C8503F;
   --glass:rgba(252,252,249,.93);
-  --island-shadow:0 6px 22px rgba(25,35,45,.2),0 1px 3px rgba(25,35,45,.1);
+  /* 窗口只比胶囊大 6px（wrap padding）：任何外扩阴影都会被窗口边界硬切成一条灰框，直接不要阴影 */
+  --island-shadow:none;
 }
 html[data-theme="dark"]{
   --panel:#19212A; --node:#1B242D; --subtle:#232E38;
@@ -18,7 +19,7 @@ html[data-theme="dark"]{
   --brand:#7FA0B8;
   --st-running:#F2B14B; --err:#E06B5A;
   --glass:rgba(22,29,37,.93);
-  --island-shadow:0 8px 26px rgba(0,0,0,.55),0 1px 3px rgba(0,0,0,.4);
+  --island-shadow:none;
 }
 *{box-sizing:border-box}
 html,body{margin:0;padding:0;background:transparent;overflow:hidden}
