@@ -4,7 +4,8 @@
 //!
 //! ```text
 //! hermes kanban --board <board> create --json --created-by flowlens
-//!        [--body <说明>] [--assignee <负责人>] [--project <项目>] <标题>
+//!        [--body <说明>] [--assignee <负责人>] [--project <项目>]
+//!        [--model <模型> [--provider <提供方>]] <标题>
 //! ```
 //!
 //! 为什么走 CLI 而不是拉起一次大模型 Agent：实测 `hermes -z` 一次约 30 秒、
@@ -48,6 +49,8 @@ pub fn build_args(
     body: Option<&str>,
     assignee: Option<&str>,
     project: Option<&str>,
+    model: Option<&str>,
+    provider: Option<&str>,
 ) -> Result<Vec<String>, String> {
     let board = board.trim();
     if board.is_empty()
@@ -104,6 +107,35 @@ pub fn build_args(
         }
         a.push("--project".to_string());
         a.push(p.to_string());
+    }
+
+    // 表单模式可选：固定这张卡的执行模型（worker 用 -m / --provider 覆盖，不改 profile 配置）
+    let model = model.map(str::trim).filter(|s| !s.is_empty());
+    let provider = provider.map(str::trim).filter(|s| !s.is_empty());
+    if provider.is_some() && model.is_none() {
+        return Err("指定 provider 前必须先指定模型".to_string());
+    }
+    if let Some(m) = model {
+        if m.chars().count() > 160
+            || m.starts_with('-')
+            || m.chars().any(|c| c.is_whitespace() || c.is_control())
+        {
+            return Err("模型标识不合法".to_string());
+        }
+        a.push("--model".to_string());
+        a.push(m.to_string());
+        if let Some(p) = provider {
+            if p.chars().count() > 80
+                || p.starts_with('-')
+                || !p.chars().all(|c| {
+                    c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == ':' || c == '.'
+                })
+            {
+                return Err("模型提供方不合法".to_string());
+            }
+            a.push("--provider".to_string());
+            a.push(p.to_string());
+        }
     }
 
     // 标题永远放在最后（CLI 的位置参数）
@@ -181,8 +213,10 @@ pub fn create(
     body: Option<&str>,
     assignee: Option<&str>,
     project: Option<&str>,
+    model: Option<&str>,
+    provider: Option<&str>,
 ) -> Result<CreatedTask, String> {
-    let args = build_args(board, title, body, assignee, project)?;
+    let args = build_args(board, title, body, assignee, project, model, provider)?;
     let bin = hermes_bin();
     let mut child = Command::new(&bin)
         .args(&args)
@@ -229,7 +263,7 @@ mod tests {
 
     #[test]
     fn args_basic_and_order() {
-        let a = build_args("dev", "  修一下登录页  ", None, None, None).unwrap();
+        let a = build_args("dev", "  修一下登录页  ", None, None, None, None, None).unwrap();
         assert_eq!(
             a,
             vec![
@@ -253,6 +287,8 @@ mod tests {
             Some("  第一行\n第二行  "),
             Some("manong"),
             Some("p_5e3b67a3"),
+            Some("deepseek-reasoner"),
+            Some("deepseek"),
         )
         .unwrap();
         // 标题 / 说明各占一个 argv，不经 shell，不会发生命令替换
@@ -263,22 +299,80 @@ mod tests {
         assert_eq!(a[ai + 1], "manong");
         let pi = a.iter().position(|x| x == "--project").unwrap();
         assert_eq!(a[pi + 1], "p_5e3b67a3");
-        assert_eq!(a.len(), 7 + 2 + 2 + 2 + 1);
+        let mi = a.iter().position(|x| x == "--model").unwrap();
+        assert_eq!(a[mi + 1], "deepseek-reasoner");
+        let pvi = a.iter().position(|x| x == "--provider").unwrap();
+        assert_eq!(a[pvi + 1], "deepseek");
+        assert_eq!(a.len(), 7 + 2 + 2 + 2 + 2 + 2 + 1);
     }
 
     #[test]
     fn args_validation() {
-        assert!(build_args("", "t", None, None, None).is_err());
-        assert!(build_args("dev;rm", "t", None, None, None).is_err());
-        assert!(build_args("dev", "   ", None, None, None).is_err());
-        assert!(build_args("dev", "-rf", None, None, None).is_err());
-        assert!(build_args("dev", "a\nb", None, None, None).is_err());
-        assert!(build_args("dev", &"长".repeat(TITLE_MAX + 1), None, None, None).is_err());
-        assert!(build_args("dev", "t", Some(&"x".repeat(BODY_MAX + 1)), None, None).is_err());
-        assert!(build_args("dev", "t", None, Some("a b"), None).is_err());
-        assert!(build_args("dev", "t", None, None, Some("-p")).is_err());
-        assert!(build_args("dev", "t", None, None, Some("p 1")).is_err());
-        assert!(build_args("dev_1-x", "t", None, None, None).is_ok());
+        assert!(build_args("", "t", None, None, None, None, None).is_err());
+        assert!(build_args("dev;rm", "t", None, None, None, None, None).is_err());
+        assert!(build_args("dev", "   ", None, None, None, None, None).is_err());
+        assert!(build_args("dev", "-rf", None, None, None, None, None).is_err());
+        assert!(build_args("dev", "a\nb", None, None, None, None, None).is_err());
+        assert!(build_args(
+            "dev",
+            &"长".repeat(TITLE_MAX + 1),
+            None,
+            None,
+            None,
+            None,
+            None
+        )
+        .is_err());
+        assert!(build_args(
+            "dev",
+            "t",
+            Some(&"x".repeat(BODY_MAX + 1)),
+            None,
+            None,
+            None,
+            None
+        )
+        .is_err());
+        assert!(build_args("dev", "t", None, Some("a b"), None, None, None).is_err());
+        assert!(build_args("dev", "t", None, None, Some("-p"), None, None).is_err());
+        assert!(build_args("dev", "t", None, None, Some("p 1"), None, None).is_err());
+        assert!(build_args("dev_1-x", "t", None, None, None, None, None).is_ok());
+    }
+
+    #[test]
+    fn args_model_and_provider() {
+        let a = build_args(
+            "dev",
+            "t",
+            None,
+            None,
+            None,
+            Some("  deepseek-reasoner "),
+            Some("deepseek"),
+        )
+        .unwrap();
+        let mi = a.iter().position(|x| x == "--model").unwrap();
+        assert_eq!(a[mi + 1], "deepseek-reasoner");
+        let pi = a.iter().position(|x| x == "--provider").unwrap();
+        assert_eq!(a[pi + 1], "deepseek");
+        assert_eq!(a.last().unwrap(), "t");
+
+        // 本地 provider 的 custom:<name> 与带斜杠的模型 id 也能通过
+        assert!(build_args(
+            "dev",
+            "t",
+            None,
+            None,
+            None,
+            Some("hf:lmstudio-community/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-Q8_0.gguf"),
+            Some("custom:magnitude"),
+        )
+        .is_ok());
+
+        assert!(build_args("dev", "t", None, None, None, None, Some("deepseek")).is_err());
+        assert!(build_args("dev", "t", None, None, None, Some("-m"), None).is_err());
+        assert!(build_args("dev", "t", None, None, None, Some("a b"), None).is_err());
+        assert!(build_args("dev", "t", None, None, None, Some("m"), Some("p;rm")).is_err());
     }
 
     #[test]

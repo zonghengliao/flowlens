@@ -296,7 +296,7 @@ function openMenu(anchor, title, items, onPick) {
   const m = document.createElement('div');
   m.className = 'menu';
   m.innerHTML = '<div class="mhead">' + esc(title) + '</div>' + items.map((it, i) =>
-    '<button data-i="' + i + '" class="' + (it.on ? 'on' : '') + '">' + it.html + '</button>').join('');
+    '<button data-i="' + i + '" class="' + (it.on ? 'on' : '') + (it.cls ? ' ' + it.cls : '') + '">' + it.html + '</button>').join('');
   document.body.appendChild(m);
   const r = anchor.getBoundingClientRect();
   m.style.left = Math.max(8, Math.min(r.left, window.innerWidth - 360)) + 'px';
@@ -316,10 +316,15 @@ window.addEventListener('resize', closeMenu);
 
 function boardTotal(b) { return b.statuses.reduce((a, s) => a + s.count, 0); }
 function openBoardMenu(anchor) {
-  openMenu(anchor, '切换看板', boards.map(b => ({
+  const items = boards.map(b => ({
     html: '<b>' + esc(b.slug) + '</b><span class="cnt">' + boardTotal(b) + ' 任务</span>',
     on: b.slug === st.board, slug: b.slug
-  })), it => { if (it.slug !== st.board) switchBoard(it.slug); });
+  }));
+  items.push({ html: '<b>＋ 新建看板…</b><span class="cnt">创建后切换</span>', cls: 'newboard', newBoard: true });
+  openMenu(anchor, '切换看板', items, it => {
+    if (it.newBoard) { openNewBoard(); return; }
+    if (it.slug !== st.board) switchBoard(it.slug);
+  });
 }
 function openProjectMenu(anchor) {
   const list = projects.length ? projects : [];
@@ -1118,6 +1123,13 @@ function bind() {
   $('#newX').addEventListener('click', closeNewTask);
   $('#newTaskCancel').addEventListener('click', closeNewTask);
   $('#newMask').addEventListener('pointerdown', e => { if (e.target === $('#newMask')) closeNewTask(); });
+  $('#nbX').addEventListener('click', closeNewBoard);
+  $('#nbCancel').addEventListener('click', closeNewBoard);
+  $('#nbGo').addEventListener('click', submitNewBoard);
+  $('#newBoardMask').addEventListener('pointerdown', e => { if (e.target === $('#newBoardMask')) closeNewBoard(); });
+  $('#newBoardMask .modal').addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); closeNewBoard(); } });
+  $('#nbSlug').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); submitNewBoard(); } });
+  $('#nbName').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); submitNewBoard(); } });
   $('#newTaskGo').addEventListener('click', submitNewTask);
   $('#newMask .modal').addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); closeNewTask(); } });
   $('#newTaskTitle').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); submitNewTask(); } });
@@ -1213,7 +1225,7 @@ function bind() {
     const tag = (e.target.tagName || '').toLowerCase();
     if (tag === 'input' || tag === 'textarea') { if (e.key === 'Escape') { e.target.blur(); } return; }
     if (e.metaKey || e.ctrlKey || e.altKey) return;
-    if (e.key === 'Escape') { if (!$('#newMask').hidden) closeNewTask(); else if (!$('#insightMask').hidden) closeInsights(); else if (!$('#alertMask').hidden) closeAlerts(); else if (!$('#portMask').hidden) closePortfolio(); else if (!$('#gsMask').hidden) closeGlobalSearch(); else if (!$('#watchMask').hidden) closeWatch(); else if (!$('#viewMask').hidden) closeSaveView(); else if (!$('#helpMask').hidden) closeHelp(); else if (!$('#connMask').hidden) closeConn(); else if (menuEl) closeMenu(); else closeDrawer(); }
+    if (e.key === 'Escape') { if (!$('#newBoardMask').hidden) closeNewBoard(); else if (!$('#newMask').hidden) closeNewTask(); else if (!$('#insightMask').hidden) closeInsights(); else if (!$('#alertMask').hidden) closeAlerts(); else if (!$('#portMask').hidden) closePortfolio(); else if (!$('#gsMask').hidden) closeGlobalSearch(); else if (!$('#watchMask').hidden) closeWatch(); else if (!$('#viewMask').hidden) closeSaveView(); else if (!$('#helpMask').hidden) closeHelp(); else if (!$('#connMask').hidden) closeConn(); else if (menuEl) closeMenu(); else closeDrawer(); }
     else if (e.key === '?') { openHelp(); }
     else if (e.key === 'g' || e.key === 'G') { openGlobalSearch(); }
     else if (e.key === 'w' || e.key === 'W') { openWatch(); }
@@ -1308,9 +1320,10 @@ async function switchBoard(slug) {
   st.board = slug;
   try { projects = await invoke('list_projects', { board: slug }); } catch (e) { projects = []; }
   st.project = projects.length ? projects[0].id : null;
-  st.selected = null; closeDrawer();
+  st.selected = null; closeDrawer(); closeMenu();
   saveState();
-  if (!st.project) { showFatal('看板 ' + slug + ' 下没有注册项目（profiles/*/projects.db）'); return; }
+  if (!st.project) { showEmptyBoard(slug); return; }
+  clearFatal();
   await loadFlow(true);
 }
 async function switchProject(id) {
@@ -1374,6 +1387,7 @@ async function poll(force) {
   }
 }
 
+function clearFatal() { document.querySelectorAll('.fatal').forEach(x => x.remove()); }
 function showFatal(msg, detail) {
   closeMenu();
   const el = document.createElement('div');
@@ -1381,6 +1395,18 @@ function showFatal(msg, detail) {
   el.innerHTML = '<div><div>' + esc(msg) + '</div>' + (detail ? '<code>' + esc(detail) + '</code>' : '') + '</div>';
   $('#canvas').appendChild(el);
   document.querySelectorAll('.fatal').forEach((x, i, a) => { if (i < a.length - 1) x.remove(); });
+}
+/* 切到一个没有注册项目的看板：顶部看板名 / 项目名照样更新为当前看板，
+   画布只显示空态提示，不锁死界面，随时能切回其它看板或新建看板。 */
+function showEmptyBoard(slug) {
+  clearFatal();
+  D = { board: slug, project: { id: '', slug: '', name: '（无项目）' }, nodes: [], edges: [], activity: null };
+  NM = new Map(); els.clear(); ACT = null; rev = '';
+  D.counts = recount();
+  buildTop(); buildChips(); buildNodes(); buildLegend();
+  const ed = $('#edges'); if (ed) ed.innerHTML = '';
+  $('#syncTxt').textContent = '当前看板无项目';
+  showFatal('看板 ' + slug + ' 下没有注册项目', '点左上角「看板」可切回其它看板或新建看板；在 Hermes 工作区里注册项目（profiles/<profile>/projects.db）后会出现在这里');
 }
 
 /* ---------- 活动会话（运行中 / 报错，仅 Tauri） ---------- */
@@ -1456,8 +1482,8 @@ function setNewMode(m) {
   $('#newModeHint').textContent = isA ? 'Hermes Agent 先理解再建卡（几秒到几十秒）' : '字段精确、毫秒级';
   const go = $('#newTaskGo'); go.textContent = goLabel();
   const r = $('#newTaskRes'); if (r) { r.hidden = true; r.textContent = ''; r.className = 'testres'; }
+  loadModelChoices();
   if (isA) {
-    loadModelChoices();
     setTimeout(() => { const t = $('#newAgentText'); if (t) t.focus(); }, 40);
   } else {
     setTimeout(() => { const t = $('#newTaskTitle'); if (t) t.focus(); }, 40);
@@ -1497,20 +1523,30 @@ async function resolveProjectInput() {
 }
 async function loadModelChoices(force) {
   if (!isTauri) return;
-  const sel = $('#newAgentModel');
-  if (!sel) return;
-  if (modelsLoaded && !force && sel.options.length) return;
-  const keep = sel.value;
+  const agent = $('#newAgentModel'), form = $('#newTaskModel');
+  if (!agent) return;
+  if (modelsLoaded && !force && agent.options.length && (!form || form.options.length > 1)) return;
+  const keepA = agent.value, keepF = form ? form.value : '';
   try {
     const list = await invoke('list_models');
-    if (!list || !list.length) { sel.innerHTML = '<option value="">（没读到可用模型）</option>'; return; }
-    sel.innerHTML = list.map(m => '<option value="' + esc(m.provider) + '\u0001' + esc(m.id) + '">' + esc(m.label || m.id) + '</option>').join('');
-    const pick = [...sel.options].find(o => o.value === keep) || sel.options[0];
-    if (pick) sel.value = pick.value;
+    if (!list || !list.length) {
+      agent.innerHTML = '<option value="">（没读到可用模型）</option>';
+      if (form) form.innerHTML = '<option value="">不固定（按负责人默认模型执行）</option>';
+      return;
+    }
+    const opts = list.map(m => '<option value="' + esc(m.provider) + '\u0001' + esc(m.id) + '">' + esc(m.label || m.id) + '</option>').join('');
+    agent.innerHTML = opts;
+    const pickA = [...agent.options].find(o => o.value === keepA) || agent.options[0];
+    if (pickA) agent.value = pickA.value;
+    if (form) {
+      form.innerHTML = '<option value="">不固定（按负责人默认模型执行）</option>' + opts;
+      form.value = [...form.options].some(o => o.value === keepF) ? keepF : '';
+    }
     modelsLoaded = true;
   } catch (e) {
-    sel.innerHTML = '<option value="">读取模型失败</option>';
-    const r = $('#newTaskRes'); if (r) { r.hidden = false; r.className = 'testres bad'; r.textContent = '读取模型列表失败：' + msgOf(e); }
+    agent.innerHTML = '<option value="">读取模型失败</option>';
+    if (form) form.innerHTML = '<option value="">不固定（按负责人默认模型执行）</option>';
+    const r = $('#newTaskRes'); if (r && newMode === 'agent') { r.hidden = false; r.className = 'testres bad'; r.textContent = '读取模型列表失败：' + msgOf(e); }
   }
 }
 function openNewTask() {
@@ -1529,6 +1565,7 @@ function openNewTask() {
   $('#newTaskProject').value = curP ? (curP.name || curP.slug || curP.id) : '';
   $('#newTaskTitle').value = '';
   $('#newTaskBody').value = '';
+  const fm = $('#newTaskModel'); if (fm) fm.value = '';
   const ag = $('#newAgentText'); if (ag) ag.value = '';
   const r = $('#newTaskRes'); r.hidden = true; r.className = 'testres'; r.textContent = '';
   const go = $('#newTaskGo'); go.disabled = false;
@@ -1563,13 +1600,18 @@ async function submitNewTask() {
   if (!title) { show('bad', '标题不能为空'); $('#newTaskTitle').focus(); return; }
   const body = $('#newTaskBody').value.trim();
   const assignee = $('#newTaskAssignee').value || null;
+  const msel = $('#newTaskModel');
+  const mval = (msel && msel.value) || '';
+  const mk = mval.indexOf('\u0001');
+  const mProvider = mk > 0 ? mval.slice(0, mk) : null;
+  const mModel = mk > 0 ? mval.slice(mk + 1) : null;
   newBusy = true;
   const go = $('#newTaskGo'); go.disabled = true; go.textContent = '创建中…';
   res.hidden = true;
   try {
     const rp = await resolveProjectInput();
-    const r = await invoke('create_task', { board: st.board, title, body: body || null, assignee, project: rp.id });
-    show('ok', '✓ 已创建 ' + r.id + ' · ' + (r.title || title) + ' · 状态 ' + r.status + (r.assignee ? ' · 负责人 ' + r.assignee : '') + (rp.created ? ' · 已新建项目「' + rp.name + '」' : ''));
+    const r = await invoke('create_task', { board: st.board, title, body: body || null, assignee, project: rp.id, model: mModel, provider: mProvider });
+    show('ok', '✓ 已创建 ' + r.id + ' · ' + (r.title || title) + ' · 状态 ' + r.status + (r.assignee ? ' · 负责人 ' + r.assignee : '') + (mModel ? ' · 模型 ' + mModel : '') + (rp.created ? ' · 已新建项目「' + rp.name + '」' : ''));
     newBusy = false; go.disabled = false; go.textContent = goLabel();
     toast('已创建任务 ' + r.id);
     await refreshAndJump(r.id);
@@ -1607,6 +1649,49 @@ async function submitAgentTask(show) {
     await refreshAndJump(r.id);
   } catch (e) {
     newBusy = false; go.disabled = false; go.textContent = goLabel();
+    show('bad', '创建失败：' + msgOf(e));
+  }
+}
+/* ---------- 新建看板（看板下拉菜单最下面一项） ---------- */
+let newBoardBusy = false;
+function openNewBoard() {
+  if (!isTauri) return;
+  const cb = $('#connBtn');
+  if (cb && cb.classList.contains('remote')) { toast('远程模式下只读：新建看板只在本地模式可用'); return; }
+  newBoardBusy = false;
+  $('#nbSlug').value = ''; $('#nbName').value = '';
+  const r = $('#nbRes'); r.hidden = true; r.className = 'testres'; r.textContent = '';
+  const go = $('#nbGo'); go.disabled = false; go.textContent = '创建看板';
+  $('#newBoardMask').hidden = false;
+  setTimeout(() => { const el = $('#nbSlug'); if (el) el.focus(); }, 40);
+}
+function closeNewBoard() {
+  $('#newBoardMask').hidden = true;
+  newBoardBusy = false;
+  const go = $('#nbGo'); if (go) { go.disabled = false; go.textContent = '创建看板'; }
+}
+async function submitNewBoard() {
+  if (!isTauri || newBoardBusy) return;
+  const res = $('#nbRes');
+  const show = (cls, text) => { res.hidden = false; res.className = 'testres ' + cls; res.textContent = text; };
+  const slug = ($('#nbSlug').value || '').trim();
+  const name = ($('#nbName').value || '').trim();
+  if (!slug) { show('bad', '看板标识不能为空'); $('#nbSlug').focus(); return; }
+  if (slug.length > 40) { show('bad', '看板标识太长（最多 40 个字符）'); $('#nbSlug').focus(); return; }
+  if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)) { show('bad', '看板标识只允许小写字母、数字和单个连字符（kebab-case，如 ops-hub）'); $('#nbSlug').focus(); return; }
+  if (name.length > 60) { show('bad', '显示名称太长（最多 60 字）'); $('#nbName').focus(); return; }
+  if ((boards || []).some(b => b.slug === slug)) { show('bad', '看板「' + slug + '」已存在'); return; }
+  newBoardBusy = true;
+  const go = $('#nbGo'); go.disabled = true; go.textContent = '创建中…';
+  res.hidden = true;
+  try {
+    const r = await invoke('create_board', { slug, name: name || null });
+    try { boards = await invoke('list_boards'); } catch (e) { boards.push({ slug: r.slug, name: r.name || r.slug, statuses: [] }); }
+    closeNewBoard();
+    toast('已创建看板 ' + r.slug + (r.name ? '（' + r.name + '）' : ''));
+    await switchBoard(r.slug);
+  } catch (e) {
+    newBoardBusy = false; go.disabled = false; go.textContent = '创建看板';
     show('bad', '创建失败：' + msgOf(e));
   }
 }
@@ -1826,18 +1911,23 @@ async function initData(first) {
     : (boards.some(b => b.slug === 'dev') ? 'dev' : boards[0].slug);
   st.board = board;
   try { projects = await invoke('list_projects', { board }); } catch (e) { projects = []; }
+  const startTimers = () => {
+    if (!first) return;
+    setInterval(tick, 1000);
+    setTimeout(() => poll(false), 600);
+    setInterval(() => poll(false), 1500);
+  };
   if (!projects.length) {
-    showFatal('看板 ' + board + ' 下没有注册项目', '在 Hermes 工作区里注册项目（profiles/<profile>/projects.db）后会出现在这里');
-    return false;
+    st.project = null;
+    closeMenu(); closeDrawer();
+    showEmptyBoard(board);
+    startTimers();
+    return true;
   }
   const wantProject = st.project || saved.project;
   st.project = projects.some(p => p.id === wantProject) ? wantProject : projects[0].id;
   await loadFlow(true);
-  if (first) {
-    setInterval(tick, 1000);
-    setTimeout(() => poll(false), 600);
-    setInterval(() => poll(false), 1500);
-  }
+  startTimers();
   return true;
 }
 async function reconnect() {

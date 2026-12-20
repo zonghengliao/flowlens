@@ -563,7 +563,7 @@ test('新建任务：负责人/项目选择保留为默认；指令优先；项�
   assert.ok(js.includes('async function resolveProjectInput'));
   assert.ok(js.includes("invoke('ensure_project', { board: st.board, name: raw })"));
   assert.ok(js.includes("invoke('agent_create_task', { board: st.board, instruction, model, provider, assignees, projects: projectsRef, defaultAssignee, defaultProject: rp.id || null })"));
-  assert.ok(js.includes("project: rp.id }") && js.includes("rp.created ? ' · 已新建项目「'"));
+  assert.ok(js.includes("project: rp.id, model: mModel, provider: mProvider }") && js.includes("rp.created ? ' · 已新建项目「'"));
   assert.ok(js.includes('指令里点名的负责人 / 项目优先；没点名就用下面选的'));
   assert.ok(js.includes('/不关联项目|不挂项目|不关联|无项目/'));
   // 后端：ensure_project 走官方 hermes project create --board；提示词写明默认值/指令优先
@@ -573,4 +573,40 @@ test('新建任务：负责人/项目选择保留为默认；指令优先；项�
   assert.ok(ag.includes('默认负责人（用户指令里没点名负责人时用它）'));
   assert.ok(ag.includes('默认项目 id（用户指令里没点名项目时传它）'));
   assert.ok(ag.includes('用户指令里点名了负责人') && ag.includes('指令里没点名就用「默认项目」'));
+});
+
+
+test('表单模式可选模型；无项目看板可切回；看板菜单底部可新建看板', () => {
+  const fs = require('node:fs');
+  const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const js = fs.readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
+  const css = fs.readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  const lib = fs.readFileSync(new URL('../src-tauri/src/lib.rs', import.meta.url), 'utf8');
+  const tc = fs.readFileSync(new URL('../src-tauri/src/task_create.rs', import.meta.url), 'utf8');
+  const ba = fs.readFileSync(new URL('../src-tauri/src/board_add.rs', import.meta.url), 'utf8');
+  // 表单页签里的模型下拉 + 双下拉同时填充
+  assert.ok(html.includes('id="newTaskModel"'));
+  assert.ok(html.indexOf('id="newTaskModel"') < html.indexOf('id="newPaneAgent"'));
+  assert.ok(js.includes("const agent = $('#newAgentModel'), form = $('#newTaskModel')"));
+  assert.ok(js.includes('不固定（按负责人默认模型执行）'));
+  // 表单创建带 model / provider（固定 worker 执行模型），后端转成 --model / --provider
+  assert.ok(js.includes("invoke('create_task', { board: st.board, title, body: body || null, assignee, project: rp.id, model: mModel, provider: mProvider })"));
+  assert.ok(tc.includes('a.push("--model".to_string())') && tc.includes('a.push("--provider".to_string())'));
+  assert.ok(tc.includes('fn args_model_and_provider'));
+  assert.ok(lib.includes('model: Option<String>,') && lib.includes('provider: Option<String>,'));
+  // 切换看板：无项目不清空顶部界面、不锁死，能切回；成功后清掉空态提示
+  assert.ok(js.includes('function showEmptyBoard(slug)') && js.includes('function clearFatal()'));
+  assert.ok(js.includes("if (!st.project) { showEmptyBoard(slug); return; }"));
+  assert.ok(js.includes("D = { board: slug, project: { id: '', slug: '', name: '（无项目）' }, nodes: [], edges: [], activity: null };"));
+  assert.ok(js.includes('clearFatal();') && js.includes("buildTop(); buildChips(); buildNodes(); buildLegend();"));
+  // 看板下拉底部新建看板 + 弹窗 + 后端命令
+  assert.ok(js.includes('＋ 新建看板…') && js.includes("cls: 'newboard', newBoard: true"));
+  assert.ok(js.includes("if (it.newBoard) { openNewBoard(); return; }"));
+  assert.ok(html.includes('id="newBoardMask"') && html.includes('id="nbSlug"') && html.includes('id="nbGo"'));
+  assert.ok(js.includes("invoke('create_board', { slug, name: name || null })"));
+  assert.ok(css.includes('.menu button.newboard{'));
+  assert.ok(lib.includes('pub mod board_add;') && lib.includes('fn create_board(') && lib.includes('create_board,'));
+  assert.ok(ba.includes('"kanban".to_string()') && ba.includes('"boards".to_string()') && ba.includes('"create".to_string()'));
+  assert.ok(ba.includes('pub fn valid_slug') && ba.includes('仅本地模式可用'));
+  assert.ok(ba.includes('#[test]') && ba.includes('fn slug_validation'));
 });

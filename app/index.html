@@ -347,6 +347,9 @@
           <label>说明 <span class="hint">可选 · 背景 / 验收标准 / 相关文件</span>
             <textarea id="newTaskBody" rows="4" maxlength="4000" placeholder="写清楚交付物和验收口径，Hermes 执行卡时会读到" spellcheck="false"></textarea>
           </label>
+          <label>模型 <span class="hint">可选 · 固定这张任务卡的执行模型（worker 用 -m/--provider 覆盖；不选用负责人默认模型）</span>
+            <select id="newTaskModel"></select>
+          </label>
         </div>
       </div>
       <div id="newPaneAgent" hidden>
@@ -378,6 +381,34 @@
       <div class="spacer"></div>
       <button class="btn" id="newTaskCancel">取消</button>
       <button class="btn primary" id="newTaskGo">创建任务</button>
+    </div>
+  </div>
+</div>
+<div class="modal-mask" id="newBoardMask" hidden>
+  <div class="modal newboard" role="dialog" aria-modal="true" aria-labelledby="nbTitle">
+    <div class="mh">
+      <div>
+        <div class="mt" id="nbTitle">新建看板</div>
+        <div class="ms">看板之间队列、工作区、调度互相隔离</div>
+      </div>
+      <button class="mx" id="nbX" title="关闭 (Esc)">×</button>
+    </div>
+    <div class="mb">
+      <div class="fields">
+        <label>看板标识 <span class="hint">必填 · 小写字母、数字和连字符（kebab-case，如 ops-hub）</span>
+          <input id="nbSlug" maxlength="40" placeholder="例如 ops-hub" autocomplete="off" spellcheck="false">
+        </label>
+        <label>显示名称 <span class="hint">可选 · 留空则按标识自动生成（如 Ops Hub）</span>
+          <input id="nbName" maxlength="60" placeholder="例如 运营中台" autocomplete="off" spellcheck="false">
+        </label>
+        <div class="tip">新看板默认没有注册项目；创建成功后会自动切过去，并出现在左上角的看板菜单里，随时可以切回来。</div>
+      </div>
+      <div class="testres" id="nbRes" hidden></div>
+    </div>
+    <div class="mf">
+      <span class="spacer"></span>
+      <button class="btn" id="nbCancel">取消</button>
+      <button class="btn primary" id="nbGo">创建看板</button>
     </div>
   </div>
 </div>

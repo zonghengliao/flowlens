@@ -1,5 +1,6 @@
 pub mod activity;
 pub mod agent_create;
+pub mod board_add;
 pub mod codex;
 pub mod harness;
 pub mod harness_status;
@@ -73,6 +74,8 @@ fn create_task(
     body: Option<String>,
     assignee: Option<String>,
     project: Option<String>,
+    model: Option<String>,
+    provider: Option<String>,
 ) -> Result<task_create::CreatedTask, String> {
     if remote_or_none()?.is_some() {
         return Err("远程模式下不支持新建任务（仅本地模式通过本机 Hermes 创建）".to_string());
@@ -83,7 +86,18 @@ fn create_task(
         body.as_deref(),
         assignee.as_deref(),
         project.as_deref(),
+        model.as_deref(),
+        provider.as_deref(),
     )
+}
+
+/// 新建看板（仅在「看板下拉菜单 → 新建看板」对话框里显式提交时调用，仅本地模式）。
+#[tauri::command]
+fn create_board(slug: String, name: Option<String>) -> Result<board_add::CreatedBoard, String> {
+    if remote_or_none()?.is_some() {
+        return Err("远程模式下不支持新建看板（仅本地模式可用）".to_string());
+    }
+    board_add::create(&slug, &name.unwrap_or_default())
 }
 
 /// 可选模型清单（自然语言建卡的模型下拉框用）：读本机 Hermes 配置。
@@ -723,6 +737,7 @@ pub fn run() {
             get_flow,
             flow_rev,
             create_task,
+            create_board,
             list_models,
             ensure_project,
             agent_create_task,
