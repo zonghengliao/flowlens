@@ -544,3 +544,33 @@ test('自然语言建卡：Hermes Agent 页签 + 可选模型 + 核实结果', (
   const toml = fs.readFileSync(new URL('../src-tauri/Cargo.toml', import.meta.url), 'utf8');
   assert.ok(toml.includes('serde_yaml'));
 });
+
+
+test('新建任务：负责人/项目选择保留为默认；指令优先；项目可手输新名字自动建项目', () => {
+  const fs = require('node:fs');
+  const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const js = fs.readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
+  const lib = fs.readFileSync(new URL('../src-tauri/src/lib.rs', import.meta.url), 'utf8');
+  const add = fs.readFileSync(new URL('../src-tauri/src/project_add.rs', import.meta.url), 'utf8');
+  const ag = fs.readFileSync(new URL('../src-tauri/src/agent_create.rs', import.meta.url), 'utf8');
+  // 负责人 / 项目两栏在页签面板之外（两个页签都能用）
+  assert.ok(html.indexOf('id="newTaskProject"') > html.indexOf('id="newPaneAgent"'));
+  assert.ok(html.includes('<input id="newTaskProject" list="newTaskProjectList"'));
+  assert.ok(html.includes('<datalist id="newTaskProjectList"></datalist>'));
+  assert.ok(html.includes('id="newAgentCtx" hidden'));
+  // 前端：输入框文字先匹配已有项目，否则 ensure_project 新建
+  assert.ok(js.includes('function projectMatch'));
+  assert.ok(js.includes('async function resolveProjectInput'));
+  assert.ok(js.includes("invoke('ensure_project', { board: st.board, name: raw })"));
+  assert.ok(js.includes("invoke('agent_create_task', { board: st.board, instruction, model, provider, assignees, projects: projectsRef, defaultAssignee, defaultProject: rp.id || null })"));
+  assert.ok(js.includes("project: rp.id }") && js.includes("rp.created ? ' · 已新建项目「'"));
+  assert.ok(js.includes('指令里点名的负责人 / 项目优先；没点名就用下面选的'));
+  assert.ok(js.includes('/不关联项目|不挂项目|不关联|无项目/'));
+  // 后端：ensure_project 走官方 hermes project create --board；提示词写明默认值/指令优先
+  assert.ok(lib.includes('fn ensure_project') && lib.includes('ensure_project,'));
+  assert.ok(add.includes('"project", "create", name, "--board", board'));
+  assert.ok(add.includes('pub fn extract_project_id') && add.includes('pub fn match_existing'));
+  assert.ok(ag.includes('默认负责人（用户指令里没点名负责人时用它）'));
+  assert.ok(ag.includes('默认项目 id（用户指令里没点名项目时传它）'));
+  assert.ok(ag.includes('用户指令里点名了负责人') && ag.includes('指令里没点名就用「默认项目」'));
+});

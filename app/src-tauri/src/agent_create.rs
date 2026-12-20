@@ -38,6 +38,7 @@ pub fn build_prompt(
     instruction: &str,
     assignees: &[String],
     projects: &[(String, String, String)],
+    default_assignee: Option<&str>,
     default_project: Option<&str>,
 ) -> String {
     let mut p = String::new();
@@ -59,18 +60,24 @@ pub fn build_prompt(
             p.push_str(&format!("- {id} / {slug} / {name}\n"));
         }
     }
-    match default_project {
-        Some(d) if !d.is_empty() => {
-            p.push_str(&format!("默认项目 id（用户没特别说明时传它）：{d}\n"));
-        }
-        _ => p.push_str("默认项目：不关联项目\n"),
+    match default_assignee.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(a) => p.push_str(&format!(
+            "默认负责人（用户指令里没点名负责人时用它）：{a}\n"
+        )),
+        None => p.push_str("默认负责人：不指派\n"),
+    }
+    match default_project.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(d) => p.push_str(&format!("默认项目 id（用户指令里没点名项目时传它）：{d}\n")),
+        None => p.push_str("默认项目：不关联项目\n"),
     }
     p.push_str(
         "规则：\n\
 1. 只允许新建这一张任务卡（调用 kanban 的创建任务工具，board 传上述看板名）；不要修改、完成、删除、取消或评论任何已有任务。\n\
 2. 标题简洁（不超过 60 字）；用户给了背景 / 验收标准就写进说明（body），没有就不写。\n\
-3. 负责人只在用户明确指定、或指令里点名某个角色时才传，必须来自上面的可选负责人；没指定就不传 assignee，不要自己编。\n\
-4. 项目：用户明确说「不关联 / 不挂项目」就不传项目；否则传默认项目 id，或用户点名的那个项目 id。\n\
+3. 负责人：用户指令里点名了负责人（或某个角色）就用点名的那个，必须来自上面的可选负责人；\n\
+   指令里没点名就用「默认负责人」；默认负责人是「不指派」，或者指令明确说不要指派 / 不指定负责人，就不传 assignee，不要自己编。\n\
+4. 项目：用户指令里点名了某个项目就用那个项目的 id（必须来自上面的可选项目）；\n\
+   指令里没点名就用「默认项目」id；默认项目是「不关联项目」，或者指令明确说「不关联 / 不挂项目」，就不传项目。\n\
 5. 用户指令信息不足（完全没说做什么）就不要建卡。\n\
 6. 成功后最后只输出一行：CREATED <任务id> | <标题>\n\
 7. 失败或需要补充信息时只输出一行：FAILED <原因 / 需要补充什么>\n\n\
@@ -257,6 +264,7 @@ pub fn run(
     provider: &str,
     assignees: &[String],
     projects: &[(String, String, String)],
+    default_assignee: Option<&str>,
     default_project: Option<&str>,
 ) -> Result<AgentCreated, String> {
     if !valid_board(board) {
@@ -269,7 +277,14 @@ pub fn run(
     if instruction.chars().count() > INSTRUCTION_MAX {
         return Err(format!("指令太长（最多 {INSTRUCTION_MAX} 字）"));
     }
-    let prompt = build_prompt(board, instruction, assignees, projects, default_project);
+    let prompt = build_prompt(
+        board,
+        instruction,
+        assignees,
+        projects,
+        default_assignee,
+        default_project,
+    );
     let usage_file = usage_path();
     let args = build_args(model, provider, &prompt, &usage_file.to_string_lossy())?;
     let bin = hermes_bin();
@@ -361,17 +376,21 @@ mod tests {
             "给 manong 建个任务：修登录页，P1",
             &["laoliu".into(), "manong".into()],
             &[("p_1".into(), "cloudpivot".into(), "云枢 CloudPivot".into())],
+            Some("manong"),
             Some("p_1"),
         );
         assert!(p.contains("看板：dev"));
         assert!(p.contains("laoliu, manong"));
         assert!(p.contains("- p_1 / cloudpivot / 云枢 CloudPivot"));
-        assert!(p.contains("默认项目 id（用户没特别说明时传它）：p_1"));
+        assert!(p.contains("默认负责人（用户指令里没点名负责人时用它）：manong"));
+        assert!(p.contains("默认项目 id（用户指令里没点名项目时传它）：p_1"));
         assert!(p.contains("CREATED <任务id>"));
         assert!(p.contains("不要修改、完成、删除"));
         assert!(p.contains("给 manong 建个任务：修登录页，P1"));
-        let p2 = build_prompt("dev", "随便", &[], &[], None);
+        let p2 = build_prompt("dev", "随便", &[], &[], None, None);
+        assert!(p2.contains("默认负责人：不指派"));
         assert!(p2.contains("默认项目：不关联项目"));
+        assert!(p2.contains("指令里点名了负责人") && p2.contains("指令里没点名就用「默认项目」"));
     }
 
     #[test]

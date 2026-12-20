@@ -1125,6 +1125,9 @@ function bind() {
   $('#newTabForm').addEventListener('click', () => { if (!newBusy) setNewMode('form'); });
   $('#newTabAgent').addEventListener('click', () => { if (!newBusy) setNewMode('agent'); });
   $('#newAgentText').addEventListener('input', () => { const r = $('#newTaskRes'); if (r && !r.hidden) r.hidden = true; });
+  $('#newTaskAssignee').addEventListener('change', updateAgentCtx);
+  $('#newTaskProject').addEventListener('input', updateAgentCtx);
+  $('#newTaskProject').addEventListener('change', updateAgentCtx);
   $('#newAgentText').addEventListener('keydown', e => { if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); submitNewTask(); } });
   $('#newTaskBody').addEventListener('keydown', e => { if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); submitNewTask(); } });
   $('#connX').addEventListener('click', closeConn);
@@ -1449,6 +1452,7 @@ function setNewMode(m) {
   $('#newTabAgent').classList.toggle('on', isA);
   $('#newPaneForm').hidden = isA;
   $('#newPaneAgent').hidden = !isA;
+  const c = $('#newAgentCtx'); if (c) c.hidden = !isA;
   $('#newModeHint').textContent = isA ? 'Hermes Agent 先理解再建卡（几秒到几十秒）' : '字段精确、毫秒级';
   const go = $('#newTaskGo'); go.textContent = goLabel();
   const r = $('#newTaskRes'); if (r) { r.hidden = true; r.textContent = ''; r.className = 'testres'; }
@@ -1458,6 +1462,38 @@ function setNewMode(m) {
   } else {
     setTimeout(() => { const t = $('#newTaskTitle'); if (t) t.focus(); }, 40);
   }
+}
+function projectMatch(text) {
+  const t = (text || '').trim().toLowerCase();
+  if (!t) return null;
+  return (projects || []).find(p => (p.id || '').toLowerCase() === t || (p.slug || '').trim().toLowerCase() === t || (p.name || '').trim().toLowerCase() === t) || null;
+}
+function fillProjectList() {
+  const dl = $('#newTaskProjectList');
+  if (dl) dl.innerHTML = (projects || []).map(p => '<option value="' + esc(p.name || p.slug || p.id) + '"></option>').join('');
+}
+function updateAgentCtx() {
+  const ctx = $('#newAgentCtx'); if (!ctx) return;
+  const selA = $('#newTaskAssignee');
+  const a = selA ? selA.value : '';
+  const roster = selA ? [...selA.options].map(o => o.value).filter(Boolean) : [];
+  const raw = (($('#newTaskProject') || {}).value || '').trim();
+  const m = raw ? projectMatch(raw) : null;
+  const pLabel = raw ? (m ? (m.name || m.slug || m.id) : raw + '（新项目，提交时新建）') : '不关联';
+  ctx.textContent = '指令里点名的负责人 / 项目优先；没点名就用下面选的：负责人 ' + (a || '不指派') + ' · 项目 ' + pLabel + '。可选负责人：' + roster.join('、');
+}
+async function resolveProjectInput() {
+  const inp = $('#newTaskProject');
+  const raw = (inp && inp.value || '').trim();
+  if (!raw) return { id: null, created: false, name: '', slug: '' };
+  const m = projectMatch(raw);
+  if (m) return { id: m.id, created: false, name: m.name || m.slug || m.id, slug: m.slug || '' };
+  const r = await invoke('ensure_project', { board: st.board, name: raw });
+  if (r && r.id && !(projects || []).some(p => p.id === r.id)) {
+    projects.push({ id: r.id, slug: r.slug || '', name: r.name || raw, primaryPath: '', boardSlug: st.board, profile: '' });
+  }
+  fillProjectList();
+  return { id: r.id, created: !!r.created, name: r.name || raw, slug: r.slug || '' };
 }
 async function loadModelChoices(force) {
   if (!isTauri) return;
@@ -1487,16 +1523,13 @@ function openNewTask() {
   const cur = selA.value;
   selA.innerHTML = '<option value="">不指派（稍后分配）</option>' + [...seen].sort().map(a => '<option value="' + esc(a) + '">' + esc(a) + '</option>').join('');
   selA.value = seen.has(cur) ? cur : '';
-  const selP = $('#newTaskProject');
   const ps = projects || [];
-  selP.innerHTML = '<option value="">不关联项目</option>' + ps.map(p => '<option value="' + esc(p.id) + '">' + esc(p.name || p.slug || p.id) + '</option>').join('');
-  selP.value = ps.some(p => p.id === st.project) ? st.project : '';
+  fillProjectList();
+  const curP = ps.find(p => p.id === st.project);
+  $('#newTaskProject').value = curP ? (curP.name || curP.slug || curP.id) : '';
   $('#newTaskTitle').value = '';
   $('#newTaskBody').value = '';
   const ag = $('#newAgentText'); if (ag) ag.value = '';
-  const curP = ps.find(p => p.id === st.project);
-  const ctx = $('#newAgentCtx');
-  if (ctx) ctx.textContent = '可选负责人：' + [...seen].sort().join('、') + ' · 默认项目：' + (curP ? (curP.name || curP.slug || curP.id) : '不关联') + '（不想要可写「不关联项目」）';
   const r = $('#newTaskRes'); r.hidden = true; r.className = 'testres'; r.textContent = '';
   const go = $('#newTaskGo'); go.disabled = false;
   newBusy = false;
@@ -1507,6 +1540,7 @@ function openNewTask() {
   let saved = 'form';
   try { if (localStorage.getItem('fl.newmode') === 'agent') saved = 'agent'; } catch (e) {}
   setNewMode(saved);
+  updateAgentCtx();
 }
 function closeNewTask() {
   $('#newMask').hidden = true;
@@ -1529,13 +1563,13 @@ async function submitNewTask() {
   if (!title) { show('bad', '标题不能为空'); $('#newTaskTitle').focus(); return; }
   const body = $('#newTaskBody').value.trim();
   const assignee = $('#newTaskAssignee').value || null;
-  const project = $('#newTaskProject').value || null;
   newBusy = true;
   const go = $('#newTaskGo'); go.disabled = true; go.textContent = '创建中…';
   res.hidden = true;
   try {
-    const r = await invoke('create_task', { board: st.board, title, body: body || null, assignee, project });
-    show('ok', '✓ 已创建 ' + r.id + ' · ' + (r.title || title) + ' · 状态 ' + r.status + (r.assignee ? ' · 负责人 ' + r.assignee : ''));
+    const rp = await resolveProjectInput();
+    const r = await invoke('create_task', { board: st.board, title, body: body || null, assignee, project: rp.id });
+    show('ok', '✓ 已创建 ' + r.id + ' · ' + (r.title || title) + ' · 状态 ' + r.status + (r.assignee ? ' · 负责人 ' + r.assignee : '') + (rp.created ? ' · 已新建项目「' + rp.name + '」' : ''));
     newBusy = false; go.disabled = false; go.textContent = goLabel();
     toast('已创建任务 ' + r.id);
     await refreshAndJump(r.id);
@@ -1554,16 +1588,20 @@ async function submitAgentTask(show) {
   if (k <= 0) { show('bad', '请先选择模型（模型列表没加载出来？切一下页签重试，或检查本机 Hermes 配置）'); return; }
   const provider = val.slice(0, k), model = val.slice(k + 1);
   const assignees = [...$('#newTaskAssignee').options].map(o => o.value).filter(Boolean);
-  const projectsRef = (projects || []).map(p => ({ id: p.id, slug: p.slug || '', name: p.name || '' }));
-  const defaultProject = $('#newTaskProject').value || null;
+  const defaultAssignee = $('#newTaskAssignee').value || null;
   newBusy = true;
   const go = $('#newTaskGo'); go.disabled = true; go.textContent = 'Hermes 处理中…';
   $('#newTaskRes').hidden = true;
   try {
-    const r = await invoke('agent_create_task', { board: st.board, instruction, model, provider, assignees, projects: projectsRef, defaultProject });
+    // 指令里明确「不关联项目」时不要先去新建下拉里填的新项目，避免留下没用的项目
+    const noProj = /不关联项目|不挂项目|不关联|无项目/.test(instruction);
+    const rp = noProj ? { id: null, created: false, name: '', slug: '' } : await resolveProjectInput();
+    const projectsRef = (projects || []).map(p => ({ id: p.id, slug: p.slug || '', name: p.name || '' }));
+    if (rp.created) toast('已新建项目「' + rp.name + '」');
+    const r = await invoke('agent_create_task', { board: st.board, instruction, model, provider, assignees, projects: projectsRef, defaultAssignee, defaultProject: rp.id || null });
     const secs = (r.elapsedMs / 1000).toFixed(1);
     const extra = [r.model, secs + ' 秒', r.totalTokens ? (Math.round(r.totalTokens / 100) / 10) + 'K tokens' : null].filter(Boolean).join(' · ');
-    show('ok', '✓ 已创建 ' + r.id + ' · ' + (r.title || '') + ' · 状态 ' + r.status + (r.assignee ? ' · 负责人 ' + r.assignee : '') + '（' + extra + '）');
+    show('ok', '✓ 已创建 ' + r.id + ' · ' + (r.title || '') + ' · 状态 ' + r.status + (r.assignee ? ' · 负责人 ' + r.assignee : '') + (rp.created ? ' · 已新建项目「' + rp.name + '」' : '') + '（' + extra + '）');
     newBusy = false; go.disabled = false; go.textContent = goLabel();
     toast('已创建任务 ' + r.id);
     await refreshAndJump(r.id);

@@ -137,7 +137,7 @@ pub fn list_projects(board: &str) -> Result<Vec<ProjectInfo>, String> {
             .unwrap_or_default();
         let Ok(con) = open_ro(&pdb) else { continue };
         let Ok(mut stmt) =
-            con.prepare("SELECT id, slug, name, primary_path, board_slug FROM projects")
+            con.prepare("SELECT id, slug, name, primary_path, board_slug FROM projects WHERE COALESCE(archived, 0) = 0")
         else {
             continue;
         };

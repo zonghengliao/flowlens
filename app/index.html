@@ -347,27 +347,30 @@
           <label>说明 <span class="hint">可选 · 背景 / 验收标准 / 相关文件</span>
             <textarea id="newTaskBody" rows="4" maxlength="4000" placeholder="写清楚交付物和验收口径，Hermes 执行卡时会读到" spellcheck="false"></textarea>
           </label>
-          <div class="frow">
-            <label>负责人 <span class="hint">可选</span>
-              <select id="newTaskAssignee"></select>
-            </label>
-            <label>项目 <span class="hint">可选 · 关联后自动建 worktree</span>
-              <select id="newTaskProject"></select>
-            </label>
-          </div>
         </div>
       </div>
       <div id="newPaneAgent" hidden>
         <div class="fields">
           <label>指令 <span class="hint">必填 · 用一句话说清要建什么（最多 2000 字）</span>
-            <textarea id="newAgentText" rows="4" maxlength="2000" placeholder="例：给 manong 建一张任务卡，修一下登录页样式问题，P1 优先级；背景和验收标准是……&#10;点名负责人 / 项目 / 验收标准即可；不点名则默认不指派、关联当前项目" spellcheck="false"></textarea>
+            <textarea id="newAgentText" rows="4" maxlength="2000" placeholder="例：给 manong 建一张任务卡，修一下登录页样式问题，P1 优先级；背景和验收标准是……&#10;点名负责人 / 项目 / 验收标准即可；不点名就用下面选的负责人 / 项目" spellcheck="false"></textarea>
           </label>
           <label>模型 <span class="hint">Hermes Agent 用它理解指令并建卡</span>
             <select id="newAgentModel"></select>
           </label>
-          <div class="agenthint" id="newAgentCtx"></div>
         </div>
       </div>
+      <div class="fields">
+        <div class="frow">
+          <label>负责人 <span class="hint">可选 · 自然语言没点名时用这里选的</span>
+            <select id="newTaskAssignee"></select>
+          </label>
+          <label>项目 <span class="hint">可选 · 选已有，或输入新名字（自动新建项目）</span>
+            <input id="newTaskProject" list="newTaskProjectList" maxlength="80" placeholder="选择项目，或输入新项目名" autocomplete="off" spellcheck="false">
+            <datalist id="newTaskProjectList"></datalist>
+          </label>
+        </div>
+      </div>
+      <div class="agenthint" id="newAgentCtx" hidden></div>
       <div class="testres" id="newTaskRes" hidden></div>
     </div>
     <div class="mf">

@@ -7,6 +7,7 @@ pub mod hermes;
 pub mod live;
 pub mod model;
 pub mod models;
+pub mod project_add;
 pub mod remote;
 pub mod settings;
 pub mod task_create;
@@ -101,6 +102,16 @@ struct ProjRef {
     name: String,
 }
 
+/// 解析 / 新增项目：输入命中已有项目（id / slug / 名称）就直接返回；
+/// 否则用官方 `hermes project create <名字> --board <看板>` 新建并绑定看板。仅本地模式。
+#[tauri::command]
+fn ensure_project(board: String, name: String) -> Result<project_add::EnsuredProject, String> {
+    if remote_or_none()?.is_some() {
+        return Err("远程模式下不支持新建项目（仅本地模式可用）".to_string());
+    }
+    project_add::ensure(&board, &name)
+}
+
 /// 自然语言建卡：把指令交给本机 Hermes Agent（hermes -z -t kanban -m <模型>），
 /// Agent 理解后用 kanban 工具建卡；返回前用 show --json 核实。仅本地模式可用。
 #[tauri::command]
@@ -111,6 +122,7 @@ async fn agent_create_task(
     provider: String,
     assignees: Vec<String>,
     projects: Vec<ProjRef>,
+    default_assignee: Option<String>,
     default_project: Option<String>,
 ) -> Result<agent_create::AgentCreated, String> {
     if remote_or_none()?.is_some() {
@@ -128,6 +140,7 @@ async fn agent_create_task(
             &provider,
             &assignees,
             &ps,
+            default_assignee.as_deref(),
             default_project.as_deref(),
         )
     })
@@ -711,6 +724,7 @@ pub fn run() {
             flow_rev,
             create_task,
             list_models,
+            ensure_project,
             agent_create_task,
             list_live,
             get_settings,
