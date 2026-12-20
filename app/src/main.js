@@ -986,10 +986,10 @@ function exportPng() {
   const d = new Date(), p2 = x => String(x).padStart(2, '0');
   const stamp = d.getFullYear() + p2(d.getMonth() + 1) + p2(d.getDate()) + '-' + p2(d.getHours()) + p2(d.getMinutes());
   const safe = s => String(s || '').replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'flow';
-  const fileName = 'FlowLens_' + safe(st.project) + '_' + stamp + '.png';
+  const fileName = 'FlowLens_' + safe((D.project && D.project.name) || st.project) + '_' + stamp + '.png';
   exportDiagram({
     W: L.w, H: L.h, pos: L.pos, mode: L.mode, nodes: vis, edges: es, labels: labels,
-    board: st.board || '', project: (projects.find(p => p.id === st.project) || {}).name || st.project || '',
+    board: D.board || st.board || '', project: (D.project && D.project.name) || st.project || '',
     exportedAt: d.toLocaleString('zh-CN', { hour12: false }),
     fileName: fileName, invoke: isTauri ? invoke : null, toast: toast
   }).catch(e => toast('导出失败：' + msgOf(e)));
