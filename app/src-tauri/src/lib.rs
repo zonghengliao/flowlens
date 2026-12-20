@@ -1,9 +1,13 @@
 pub mod activity;
 pub mod hermes;
+pub mod live;
 pub mod model;
 pub mod text;
 
-use model::{BoardInfo, Flow, ProjectInfo};
+use model::{BoardInfo, Flow, LiveData, ProjectInfo};
+use serde::Serialize;
+use std::sync::Mutex;
+use tauri::{AppHandle, LogicalSize, Manager, PhysicalPosition, State, WebviewWindow};
 
 #[tauri::command]
 fn list_boards() -> Result<Vec<BoardInfo>, String> {
@@ -25,10 +29,253 @@ fn flow_rev(board: String, project: String) -> Result<String, String> {
     hermes::flow_rev(&board, &project)
 }
 
+#[tauri::command]
+fn list_live() -> Result<LiveData, String> {
+    live::list_live()
+}
+
+/* ---------- 窗口 / 灵动岛 ---------- */
+
+/// 灵动岛窗口逻辑位置（CSS px，相对当前显示器左上角）。
+#[derive(Serialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+struct IslandRect {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    /// true = 贴在当前显示器工作区顶部居中（菜单栏/刘海下方）
+    snap: bool,
+}
+
+/// 灵动岛是否吸附在顶部居中（Mutex<bool>）。
+struct IslandState(Mutex<bool>);
+
+/// 灵动岛与工作区顶边的间距（逻辑像素）——菜单栏（含刘海）之下留一点呼吸。
+const ISLAND_GAP: f64 = 6.0;
+/// 拖到顶部中心附近多少逻辑像素内 → 吸附居中
+const SNAP_X: f64 = 96.0;
+const SNAP_TOP: f64 = 96.0;
+
+fn island_window(app: &AppHandle) -> Result<WebviewWindow, String> {
+    app.get_webview_window("island").ok_or_else(|| "island 窗口不存在".to_string())
+}
+
+fn main_window(app: &AppHandle) -> Result<WebviewWindow, String> {
+    app.get_webview_window("main").ok_or_else(|| "main 窗口不存在".to_string())
+}
+
+/// 当前显示器工作区（macOS: NSScreen.visibleFrame —— 已避开菜单栏/刘海/程序坞）。
+struct WorkArea {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    scale: f64,
+}
+
+fn work_area(win: &WebviewWindow) -> Result<WorkArea, String> {
+    let m = win
+        .current_monitor()
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "拿不到显示器信息".to_string())?;
+    let wa = m.work_area();
+    Ok(WorkArea {
+        x: wa.position.x as f64,
+        y: wa.position.y as f64,
+        w: wa.size.width as f64,
+        h: wa.size.height as f64,
+        scale: m.scale_factor(),
+    })
+}
+
+fn rect_of(win: &WebviewWindow, snap: bool) -> Result<IslandRect, String> {
+    let p = win.outer_position().map_err(|e| e.to_string())?;
+    let s = win.outer_size().map_err(|e| e.to_string())?;
+    let scale = win.scale_factor().map_err(|e| e.to_string())?;
+    Ok(IslandRect {
+        x: p.x as f64 / scale,
+        y: p.y as f64 / scale,
+        w: s.width as f64 / scale,
+        h: s.height as f64 / scale,
+        snap,
+    })
+}
+
+fn place_island(win: &WebviewWindow, width: f64, height: f64, snap: bool, x: Option<f64>, y: Option<f64>) -> Result<IslandRect, String> {
+    win.set_size(LogicalSize::new(width, height)).map_err(|e| e.to_string())?;
+    let wa = work_area(win)?;
+    let s = wa.scale;
+    let pw = width * s;
+    let ph = height * s;
+    let (px, py) = if snap {
+        (
+            wa.x + (wa.w - pw) / 2.0,
+            wa.y + ISLAND_GAP * s,
+        )
+    } else {
+        let cur = win.outer_position().map_err(|e| e.to_string())?;
+        let want_x = match (x, y) {
+            (Some(xx), Some(yy)) => (xx * s, yy * s),
+            _ => (cur.x as f64, cur.y as f64),
+        };
+        // 收进工作区，永远不钻到菜单栏/刘海下面
+        let cx = want_x.0.clamp(wa.x, (wa.x + wa.w - pw).max(wa.x));
+        let cy = want_x.1.clamp(wa.y, (wa.y + wa.h - ph).max(wa.y));
+        (cx, cy)
+    };
+    win.set_position(PhysicalPosition::new(px.round() as i32, py.round() as i32))
+        .map_err(|e| e.to_string())?;
+    rect_of(win, snap)
+}
+
+#[tauri::command]
+fn set_mode(app: AppHandle, mode: String) -> Result<(), String> {
+    let main = main_window(&app)?;
+    let island = island_window(&app)?;
+    match mode.as_str() {
+        "island" => {
+            let _ = main.hide();
+            island.show().map_err(|e| e.to_string())?;
+            let _ = island.set_always_on_top(true);
+            Ok(())
+        }
+        "window" => {
+            let _ = island.hide();
+            main.show().map_err(|e| e.to_string())?;
+            let _ = main.unminimize();
+            let _ = main.set_focus();
+            Ok(())
+        }
+        _ => Err(format!("未知模式：{mode}")),
+    }
+}
+
+/// 摆好灵动岛：设置尺寸 + 位置。snap=true 贴工作区顶部居中；否则用 x/y（或沿用当前位置）。
+#[tauri::command]
+fn island_layout(
+    app: AppHandle,
+    state: State<IslandState>,
+    width: f64,
+    height: f64,
+    snap: bool,
+    x: Option<f64>,
+    y: Option<f64>,
+) -> Result<IslandRect, String> {
+    let island = island_window(&app)?;
+    let r = place_island(&island, width, height, snap, x, y)?;
+    if let Ok(mut s) = state.0.lock() {
+        *s = r.snap;
+    }
+    Ok(r)
+}
+
+/// 拖动停下来后调用：贴近顶部中心 → 吸附居中（避开刘海）；否则收进工作区。
+#[tauri::command]
+fn island_after_move(app: AppHandle, state: State<IslandState>) -> Result<IslandRect, String> {
+    let island = island_window(&app)?;
+    let wa = work_area(&island)?;
+    let p = island.outer_position().map_err(|e| e.to_string())?;
+    let sz = island.outer_size().map_err(|e| e.to_string())?;
+    let s = wa.scale;
+    let cx = p.x as f64 + sz.width as f64 / 2.0;
+    let wa_cx = wa.x + wa.w / 2.0;
+    let near_top = (p.y as f64) <= wa.y + SNAP_TOP * s;
+    let near_center = (cx - wa_cx).abs() <= SNAP_X * s;
+
+    let prev_snap = state.0.lock().map(|g| *g).unwrap_or(false);
+    let r = if near_top && near_center {
+        // 吸附顶部居中（菜单栏/刘海下方）
+        let target_x = (wa_cx - sz.width as f64 / 2.0).round() as i32;
+        let target_y = (wa.y + ISLAND_GAP * s).round() as i32;
+        if target_x != p.x || target_y != p.y {
+            island.set_position(PhysicalPosition::new(target_x, target_y)).map_err(|e| e.to_string())?;
+        }
+        rect_of(&island, true)?
+    } else {
+        // 夹回工作区：顶部不低于工作区顶（避开菜单栏/刘海）
+        let max_x = (wa.x + wa.w - sz.width as f64).max(wa.x);
+        let max_y = (wa.y + wa.h - sz.height as f64).max(wa.y);
+        let nx = (p.x as f64).clamp(wa.x, max_x).round() as i32;
+        let ny = (p.y as f64).clamp(wa.y, max_y).round() as i32;
+        if nx != p.x || ny != p.y || prev_snap {
+            island.set_position(PhysicalPosition::new(nx, ny)).map_err(|e| e.to_string())?;
+        }
+        rect_of(&island, false)?
+    };
+    if let Ok(mut g) = state.0.lock() {
+        *g = r.snap;
+    }
+    Ok(r)
+}
+
+/// 启动时用：把岛放回上次位置（snap 或 x/y）。
+#[tauri::command]
+fn island_restore(
+    app: AppHandle,
+    state: State<IslandState>,
+    width: f64,
+    height: f64,
+    snap: bool,
+    x: Option<f64>,
+    y: Option<f64>,
+) -> Result<IslandRect, String> {
+    let island = island_window(&app)?;
+    let r = place_island(&island, width, height, snap, x, y)?;
+    if let Ok(mut s) = state.0.lock() {
+        *s = r.snap;
+    }
+    Ok(r)
+}
+
+#[tauri::command]
+fn island_state(state: State<IslandState>) -> bool {
+    state.0.lock().map(|g| *g).unwrap_or(true)
+}
+
+/// 灵动岛当前是否可见（支持 `hermes-flow --island` 直接以灵动岛形态启动）。
+#[tauri::command]
+fn island_visible(app: AppHandle) -> bool {
+    app.get_webview_window("island").and_then(|w| w.is_visible().ok()).unwrap_or(false)
+}
+
+/// App 菜单「退出」。灵动岛模式下主窗口被隐藏，需要可靠退出入口。
+#[tauri::command]
+fn quit_app(app: AppHandle) {
+    app.exit(0);
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![list_boards, list_projects, get_flow, flow_rev])
+        .manage(IslandState(Mutex::new(true)))
+        .invoke_handler(tauri::generate_handler![
+            list_boards,
+            list_projects,
+            get_flow,
+            flow_rev,
+            list_live,
+            set_mode,
+            island_layout,
+            island_after_move,
+            island_restore,
+            island_state,
+            island_visible,
+            quit_app
+        ])
+        .setup(|app| {
+            // 启动参数 --island：直接进入灵动岛形态（等价于在主窗口点「灵动岛」按钮）
+            if std::env::args().any(|a| a == "--island") {
+                if let Some(main) = app.get_webview_window("main") {
+                    let _ = main.hide();
+                }
+                if let Some(island) = app.get_webview_window("island") {
+                    let _ = island.show();
+                    let _ = island.set_always_on_top(true);
+                }
+            }
+            Ok(())
+        })
         .run(tauri::generate_context!())
         .expect("error while running Hermes Flow");
 }

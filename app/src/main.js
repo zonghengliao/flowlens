@@ -1,6 +1,8 @@
 import './styles.css';
+import './live.css';
 import { startConstellation } from './stars.js';
 import { invoke } from '@tauri-apps/api/core';
+import { liveCounts, liveGroupsHtml } from './live-ui.js';
 
 /* ---------- tiny dom helpers ---------- */
 const $ = (s, r) => (r || document).querySelector(s);
@@ -21,8 +23,9 @@ let boards = [], projects = [];
 let rev = null, lastSyncAt = 0;
 const st = {
   board: null, project: null, hidden: new Set(['archived']), q: '', selected: null,
-  tab: 'overview', k: 1, tx: 0, ty: 0, theme: 'light'
+  tab: 'overview', k: 1, tx: 0, ty: 0, theme: 'light', mode: 'window'
 };
+let LIVE = null, liveSig = '', livePolling = false;
 let L = { w: 0, h: 0, pos: {}, mode: 'chain' };
 const els = new Map();
 const edgeEls = new Map();
@@ -364,19 +367,20 @@ function applyView() {
   $('#zoomPct').textContent = Math.round(st.k * 100) + '%';
 }
 function fit() {
-  const c = $('#canvas'), cw = c.clientWidth, ch = c.clientHeight, pad = 26;
+  const c = $('#canvas'), cw = c.clientWidth, ch = c.clientHeight, pad = 26, off = livePad();
+  const aw = Math.max(320, cw - off);
   if (!L.w || !L.h) return;
-  const k = Math.min((cw - pad * 2) / L.w, (ch - pad * 2) / L.h, 1.05);
+  const k = Math.min((aw - pad * 2) / L.w, (ch - pad * 2) / L.h, 1.05);
   st.k = Math.max(0.3, k);
-  st.tx = (cw - L.w * st.k) / 2;
+  st.tx = off + (aw - L.w * st.k) / 2;
   st.ty = (ch - L.h * st.k) / 2;
   applyView();
 }
 function centerOn(n, targetK) {
   const p = L.pos[n.id]; if (!p) return;
-  const c = $('#canvas');
+  const c = $('#canvas'), off = livePad();
   if (targetK) st.k = targetK;
-  st.tx = c.clientWidth / 2 - (p.x + p.w / 2) * st.k;
+  st.tx = off + (c.clientWidth - off) / 2 - (p.x + p.w / 2) * st.k;
   st.ty = c.clientHeight / 2 - (p.y + p.h / 2) * st.k;
   const vp = $('#viewport');
   vp.classList.add('anim'); applyView();
@@ -569,6 +573,14 @@ function bind() {
   $('#zOut').addEventListener('click', () => { const c = canvas.getBoundingClientRect(); zoomAt(c.width / 2, c.height / 2, 1 / 1.18); });
   $('#zFit').addEventListener('click', fit);
   $('#themeBtn').addEventListener('click', () => { setTheme(st.theme === 'light' ? 'dark' : 'light'); saveState(); });
+  $('#liveBtn').addEventListener('click', () => toggleLive());
+  $('#liveClose').addEventListener('click', () => toggleLive(false));
+  $('#islandBtn').addEventListener('click', enterIsland);
+  $('#liveBody').addEventListener('click', e => {
+    const c = e.target.closest('.lv-card[data-task]');
+    if (c) openLiveTask(c.dataset.task);
+  });
+  if (!isTauri) $('#islandBtn').style.display = 'none';
   $('#focusRun').addEventListener('click', focusRunning);
   $('#q').addEventListener('input', e => {
     st.q = e.target.value.trim().toLowerCase();
@@ -581,9 +593,10 @@ function bind() {
     if (e.key === 'Escape') { if (menuEl) closeMenu(); else closeDrawer(); }
     else if (e.key === 'f' || e.key === 'F') { fit(); }
     else if (e.key === 'r' || e.key === 'R') { focusRunning(); }
+    else if (e.key === 'l' || e.key === 'L') { toggleLive(); }
   });
   window.addEventListener('resize', () => { applyView(); });
-  window.addEventListener('focus', () => { poll(true); });
+  window.addEventListener('focus', () => { poll(true); pollLive(); });
 }
 function applySearch() {
   for (const [id, el] of els) {
@@ -716,6 +729,58 @@ function showFatal(msg, detail) {
   document.querySelectorAll('.fatal').forEach((x, i, a) => { if (i < a.length - 1) x.remove(); });
 }
 
+/* ---------- 活动会话（运行中 / 报错，仅 Tauri） ---------- */
+function livePad() {
+  const el = $('#live');
+  return (el && el.classList.contains('open')) ? el.offsetWidth : 0;
+}
+function toggleLive(force) {
+  const el = $('#live'); if (!el) return;
+  const want = force == null ? !el.classList.contains('open') : !!force;
+  el.classList.toggle('open', want);
+  const btn = $('#liveBtn'); if (btn) btn.classList.toggle('active', want);
+  try { localStorage.setItem('hf.liveOn', want ? '1' : '0'); } catch (e) { /* ignore */ }
+  if (D && L.w) fit();
+}
+function renderLive() {
+  const el = $('#liveBody'); if (!el) return;
+  el.innerHTML = liveGroupsHtml(LIVE || { running: [], errors: [] }, { showEmptyErr: true });
+  const c = liveCounts(LIVE);
+  const r = $('#lvRun'), e = $('#lvErr');
+  if (r) r.textContent = c.run;
+  if (e) e.textContent = c.err;
+  const b = $('#liveBtn');
+  if (b) { b.classList.toggle('has-run', c.run > 0); b.classList.toggle('has-err', c.err > 0); }
+}
+async function pollLive() {
+  if (!isTauri || st.mode !== 'window' || livePolling) return;
+  livePolling = true;
+  try {
+    const d = await invoke('list_live');
+    const sig = JSON.stringify(d);
+    if (sig !== liveSig) { liveSig = sig; LIVE = d; renderLive(); }
+  } catch (e) { /* 保留上一帧 */ }
+  finally { livePolling = false; }
+}
+function openLiveTask(id) {
+  const n = NM.get(id);
+  if (!n) { toast('这个任务不在当前项目流程图中'); return; }
+  if (st.hidden.has(n.status)) { st.hidden.delete(n.status); buildChips(); relayout(false); }
+  centerOn(n, Math.max(st.k, 0.95));
+  selectNode(id);
+}
+async function enterIsland() {
+  if (!isTauri) return;
+  try {
+    st.mode = 'island';
+    try { localStorage.setItem('hf.mode', 'island'); } catch (e) { /* ignore */ }
+    await invoke('set_mode', { mode: 'island' });
+  } catch (e) {
+    st.mode = 'window';
+    toast('切换灵动岛失败：' + String(e));
+  }
+}
+
 /* ---------- boot ---------- */
 async function boot() {
   if (isTauri) document.body.classList.add('tauri');
@@ -723,8 +788,28 @@ async function boot() {
   const saved = loadState();
   setTheme(saved.theme === 'dark' ? 'dark' : 'light');
   if (Array.isArray(saved.hidden)) st.hidden = new Set(saved.hidden);
+  st.mode = (localStorage.getItem('hf.mode') === 'island') ? 'island' : 'window';
+  const liveWant = localStorage.getItem('hf.liveOn') !== '0';
   bind();
+  renderLive();
+  toggleLive(liveWant);
   startConstellation(document.querySelector('.stage'));
+
+  window.addEventListener('storage', e => {
+    if (e.key === 'hf.mode') {
+      st.mode = e.newValue === 'island' ? 'island' : 'window';
+      if (st.mode === 'window') pollLive();
+    } else if (e.key === 'hf.v1') {
+      try {
+        const s = JSON.parse(e.newValue || '{}');
+        if (s.theme && s.theme !== st.theme) setTheme(s.theme);
+      } catch (x) { /* ignore */ }
+    }
+  });
+  if (window.__HF_DEBUG) window.__liveDebug = { pad: livePad, selected: () => st.selected, live: () => LIVE, mode: () => st.mode };
+  setInterval(pollLive, 2000);
+  setTimeout(pollLive, 300);
+  if (st.mode === 'island') invoke('set_mode', { mode: 'island' }).catch(() => { st.mode = 'window'; });
 
   if (!isTauri) {
     showFatal('这个页面要跑在 Hermes Flow 桌面应用里（Tauri 运行时不可用）。');

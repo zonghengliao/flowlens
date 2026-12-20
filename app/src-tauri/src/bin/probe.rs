@@ -22,7 +22,8 @@ fn main() {
         "flow" => cmd_flow(&rest),
         "activity" => cmd_activity(&rest),
         "rev" => cmd_rev(&rest),
-        _ => Err("用法：hermes-flow-probe <boards|projects|flow|activity|rev> [--board dev] [--project p_x] [--task t_x] [--limit 6]".into()),
+        "live" => cmd_live(),
+        _ => Err("用法：hermes-flow-probe <boards|projects|flow|activity|rev|live> [--board dev] [--project p_x] [--task t_x] [--limit 6]".into()),
     };
     if let Err(e) = res {
         eprintln!("error: {}", e);
@@ -131,5 +132,19 @@ fn cmd_rev(args: &[String]) -> Result<(), String> {
     let r = hermes::flow_rev(&board, &project)?;
     println!("{}", r);
     eprintln!("rev in {} ms", t.elapsed().as_millis());
+    Ok(())
+}
+
+fn cmd_live() -> Result<(), String> {
+    let t = Instant::now();
+    let d = hermes_flow_lib::live::list_live()?;
+    print_json(&d);
+    eprintln!(
+        "live running={} errors={} profiles={} in {} ms",
+        d.running.len(),
+        d.errors.len(),
+        d.profiles_scanned,
+        t.elapsed().as_millis()
+    );
     Ok(())
 }

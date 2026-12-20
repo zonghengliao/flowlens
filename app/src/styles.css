@@ -15,7 +15,7 @@ html[data-theme="light"]{
   --st-todo:#9FAEBA; --st-todo-ink:#5C6A76;
   --st-scheduled:#5E8FA8; --st-scheduled-ink:#3C6E87;
   --st-ready:#51697C; --st-ready-ink:#41586A;
-  --st-running:#E39B2E; --st-running-ink:#965E0C;
+  --st-running:#E39B2E; --st-running-ink:#965E0C; --err:#C8503F;
   --st-blocked:#C8503F; --st-blocked-ink:#A83C2B;
   --st-review:#7A63A8; --st-review-ink:#634D92;
   --st-done:#2F9E6A; --st-done-ink:#1A7650;
@@ -36,7 +36,7 @@ html[data-theme="dark"]{
   --st-todo:#8D9AA8; --st-todo-ink:#A9B5C1;
   --st-scheduled:#6FA6C2; --st-scheduled-ink:#8BBBD2;
   --st-ready:#7FA0B8; --st-ready-ink:#9AB7CB;
-  --st-running:#F2B14B; --st-running-ink:#F6C06A;
+  --st-running:#F2B14B; --st-running-ink:#F6C06A; --err:#E06B5A;
   --st-blocked:#E06B5A; --st-blocked-ink:#EC8B7C;
   --st-review:#9B85C9; --st-review-ink:#B5A3DA;
   --st-done:#3FBF84; --st-done-ink:#62D49C;
@@ -275,3 +275,46 @@ body.tauri input,body.tauri .dbody,body.tauri .cmd pre,body.tauri .ntext{-webkit
 .fatal{position:absolute;inset:0;display:grid;place-items:center;padding:40px;text-align:center;color:var(--text-2);font-size:13px;line-height:1.8;z-index:30;background:var(--canvas)}
 .fatal code{font:11.5px var(--mono);color:var(--text-3);display:block;margin-top:8px;word-break:break-all}
 .node.orphan{width:216px}
+
+/* ---------- 活动会话：顶栏按钮 + 左侧滑出面板 ---------- */
+.livebtn {
+  display: inline-flex; align-items: center; gap: 5px; height: 30px; padding: 0 10px;
+  border-radius: 15px; border: 1px solid var(--border); background: var(--panel); cursor: pointer;
+  font-size: 11.5px; color: var(--text-2); font-variant-numeric: tabular-nums; white-space: nowrap;
+  transition: border-color .15s, background .15s;
+}
+.livebtn b { font-weight: 700; color: var(--text); }
+.livebtn span { margin-right: 3px; }
+.livebtn .ld { margin-left: 1px; }
+.livebtn .ld.run { box-shadow: none; opacity: .55; }
+.livebtn .ld.err { box-shadow: none; opacity: .55; }
+.livebtn.has-run .ld.run { opacity: 1; animation: lvpulse 1.8s ease-in-out infinite; }
+.livebtn.has-err .ld.err { opacity: 1; box-shadow: 0 0 0 3px rgba(200, 80, 63, .16); }
+.livebtn:hover { border-color: var(--border-2); }
+.livebtn.active { border-color: var(--brand); background: rgba(81, 105, 124, .08); }
+
+.live {
+  position: absolute; left: 0; top: 0; bottom: 0; width: 292px; z-index: 11;
+  background: var(--panel); border-right: 1px solid var(--border); box-shadow: 6px 0 22px rgba(27, 35, 43, .08);
+  display: flex; flex-direction: column;
+  transform: translateX(-103%); transition: transform .22s cubic-bezier(.22, .8, .3, 1);
+}
+.live.open { transform: none; }
+.lv-head {
+  display: flex; align-items: center; gap: 8px; padding: 12px 10px 10px 14px;
+  border-bottom: 1px solid var(--border); flex: none;
+}
+.lv-title { font-size: 13.5px; font-weight: 700; letter-spacing: .01em; }
+.lv-sub { font-size: 10.5px; color: var(--text-3); margin-top: 2px; }
+.lv-x {
+  margin-left: auto; width: 24px; height: 24px; border-radius: 6px; border: 0; background: transparent;
+  color: var(--text-3); cursor: pointer; font-size: 17px; line-height: 1;
+}
+.lv-x:hover { background: var(--subtle); color: var(--text); }
+.live > .lv-body { flex: 1; overflow-y: auto; padding: 12px 10px 14px; gap: 14px; }
+.live > .lv-body::-webkit-scrollbar { width: 7px; }
+.live > .lv-body::-webkit-scrollbar-thumb { background: var(--border-2); border-radius: 4px; border: 2px solid transparent; background-clip: content-box; }
+.lv-foot {
+  flex: none; padding: 8px 13px 10px; border-top: 1px solid var(--border);
+  font-size: 10.5px; color: var(--text-3); line-height: 1.55;
+}

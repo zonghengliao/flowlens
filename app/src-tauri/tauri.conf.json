@@ -22,15 +22,35 @@
         "titleBarStyle": "Overlay",
         "hiddenTitle": true,
         "backgroundColor": "#F2F2EE"
+      },
+      {
+        "label": "island",
+        "title": "Hermes Flow Island",
+        "url": "island.html",
+        "width": 336,
+        "height": 52,
+        "resizable": false,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "shadow": false,
+        "visible": false,
+        "focus": false,
+        "center": false
       }
     ],
     "security": {
       "csp": null
-    }
+    },
+    "macOSPrivateApi": true
   },
   "bundle": {
     "active": true,
-    "targets": ["app", "dmg"],
+    "targets": [
+      "app",
+      "dmg"
+    ],
     "category": "DeveloperTool",
     "shortDescription": "Kanban flow monitor for Hermes",
     "longDescription": "Hermes Flow shows a Hermes kanban project as a live dependency flow chart: every task (including finished ones) is a node coloured by status, and the running task shows its command stream underneath the card.",

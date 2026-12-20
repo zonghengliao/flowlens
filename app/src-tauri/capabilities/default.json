@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Hermes Flow main window: core APIs only (read-only commands are app-defined).",
-  "windows": ["main"],
+  "description": "Hermes Flow: main window + island window. Read-only app commands are app-defined; window position/size/mode is handled by Rust commands.",
+  "windows": ["main", "island"],
   "permissions": ["core:default", "core:window:allow-start-dragging"]
 }

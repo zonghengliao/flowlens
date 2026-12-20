@@ -264,3 +264,32 @@ pub fn run_label(outcome: &str, status: &str) -> String {
         other => other.to_string(),
     }
 }
+
+/// 活动会话（正在运行 / 报错）——跨 profile 扫描 session_admissions 得出。
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveSession {
+    pub profile: String,
+    pub session_id: String,
+    pub title: String,
+    pub source: String,
+    pub model: String,
+    /// "running" | "error"
+    pub state: String,
+    /// running: 当前活动描述；error: 失败原因
+    pub detail: String,
+    pub started_at: i64,
+    pub activity_at: i64,
+    /// kanban 来源的会话可按标题匹配到看板任务（点回流程图节点）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveData {
+    pub running: Vec<LiveSession>,
+    pub errors: Vec<LiveSession>,
+    pub generated_at: i64,
+    pub profiles_scanned: i64,
+}

@@ -13,6 +13,12 @@ export default defineConfig({
     target: 'safari15',
     outDir: 'dist',
     emptyOutDir: true,
-    sourcemap: false
+    sourcemap: false,
+    rollupOptions: {
+      input: {
+        main: 'index.html',
+        island: 'island.html'
+      }
+    }
   }
 });

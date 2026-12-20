@@ -21,6 +21,13 @@
     <div class="spacer" data-tauri-drag-region></div>
     <div class="overview" id="overview" data-tauri-drag-region></div>
     <div class="upd" id="upd" data-tauri-drag-region title="只读直读 kanban.db + 会话库，不写任何 Hermes 数据"><i></i>只读 · <span id="syncTxt">同步中…</span></div>
+    <button class="livebtn" id="liveBtn" title="活动会话：正在运行 / 报错（L）">
+      <i class="ld run"></i><b id="lvRun">0</b><span>运行中</span>
+      <i class="ld err"></i><b id="lvErr">0</b><span>报错</span>
+    </button>
+    <button class="iconbtn" id="islandBtn" title="切换为灵动岛（置顶悬浮，可拖动到任意位置）">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><rect x="2.5" y="7.5" width="19" height="9" rx="4.5"/><circle cx="8" cy="12" r="1.6" fill="currentColor" stroke="none"/><path d="M13.5 12h5"/></svg>
+    </button>
     <button class="iconbtn" id="themeBtn" title="切换主题">☾</button>
   </header>
 
@@ -48,6 +55,17 @@
       <button id="zIn" title="放大">+</button>
       <button id="zFit" title="适应画布 (F)">⛶</button>
     </div>
+    <aside class="live" id="live">
+      <div class="lv-head">
+        <div>
+          <div class="lv-title">活动会话</div>
+          <div class="lv-sub">运行中 / 报错 · 实时</div>
+        </div>
+        <button class="lv-x" id="liveClose" title="收起">×</button>
+      </div>
+      <div class="lv-body" id="liveBody"></div>
+      <div class="lv-foot">只显示运行中与报错的会话，已完成的不显示。看板任务卡片可点击定位到节点。</div>
+    </aside>
     <aside class="drawer" id="drawer"></aside>
   </main>
 </div>
