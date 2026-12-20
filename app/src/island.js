@@ -4,7 +4,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { liveCounts, liveGroupsHtml } from './live-ui.js';
 
-/* Hermes Flow 灵动岛：置顶悬浮小条 + 展开面板（共用主窗口的「活动会话」口径） */
+/* FlowLens 灵动岛：置顶悬浮小条 + 展开面板（共用主窗口的「活动会话」口径） */
 
 const $ = s => document.querySelector(s);
 const $wrap = $('#wrap'), $sum = $('#sum'), $body = $('#liveBody'), $pill = $('#pill');
@@ -23,19 +23,19 @@ let settleT = 0;
 
 function loadPos() {
   try {
-    const p = JSON.parse(localStorage.getItem('hf.island') || 'null');
+    const p = JSON.parse(localStorage.getItem('fl.island') || 'null');
     if (p && typeof p === 'object') return { x: p.x ?? null, y: p.y ?? null, snap: p.snap !== false };
   } catch (e) { /* ignore */ }
   return { x: null, y: null, snap: true };
 }
 let pos = loadPos();
 function savePos() {
-  try { localStorage.setItem('hf.island', JSON.stringify(pos)); } catch (e) { /* ignore */ }
+  try { localStorage.setItem('fl.island', JSON.stringify(pos)); } catch (e) { /* ignore */ }
 }
 
 function syncTheme() {
   try {
-    const s = JSON.parse(localStorage.getItem('hf.v1') || '{}');
+    const s = JSON.parse(localStorage.getItem('fl.v1') || '{}');
     document.documentElement.setAttribute('data-theme', s.theme === 'dark' ? 'dark' : 'light');
   } catch (e) { /* ignore */ }
 }
@@ -129,15 +129,15 @@ async function settle() {
 function wire() {
   $('#chevBtn').addEventListener('click', e => { e.stopPropagation(); setExpanded(!expanded); });
   $('#winBtn').addEventListener('click', async () => {
-    localStorage.setItem('hf.mode', 'window');
+    localStorage.setItem('fl.mode', 'window');
     setActive(false);
     try { await invoke('set_mode', { mode: 'window' }); } catch (e) { /* ignore */ }
   });
   $('#quitBtn').addEventListener('click', () => invoke('quit_app'));
 
   window.addEventListener('storage', e => {
-    if (e.key === 'hf.mode') setActive(e.newValue === 'island');
-    else if (e.key === 'hf.v1') syncTheme();
+    if (e.key === 'fl.mode') setActive(e.newValue === 'island');
+    else if (e.key === 'fl.v1') syncTheme();
   });
   window.addEventListener('blur', () => { if (expanded) setExpanded(false); });
   window.addEventListener('focus', refresh);
@@ -153,8 +153,8 @@ async function boot() {
   wire();
   let vis = false;
   try { vis = await invoke('island_visible'); } catch (e) { /* ignore */ }
-  active = vis || localStorage.getItem('hf.mode') === 'island';
-  if (vis) { try { localStorage.setItem('hf.mode', 'island'); } catch (e) { /* ignore */ } }
+  active = vis || localStorage.getItem('fl.mode') === 'island';
+  if (vis) { try { localStorage.setItem('fl.mode', 'island'); } catch (e) { /* ignore */ } }
   await applyLayout();
   pollTimer = setInterval(refresh, 1500);
   if (active) refresh();

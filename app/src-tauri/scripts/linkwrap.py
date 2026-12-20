@@ -12,14 +12,14 @@ the ad-hoc signature. Anything it does not recognise is left alone.
 
 NOTE: rustc's `strip = "symbols"` profile option runs strip *after* linking
 and re-creates the misalignment, so release profiles must NOT strip.
-Set HERMES_FLOW_LINKWRAP_LOG=<file> to record what the wrapper did.
+Set FLOWLENS_LINKWRAP_LOG=<file> to record what the wrapper did.
 """
 import os
 import struct
 import subprocess
 import sys
 
-REAL_CC = os.environ.get("HERMES_FLOW_REAL_CC", "/usr/bin/cc")
+REAL_CC = os.environ.get("FLOWLENS_REAL_CC", "/usr/bin/cc")
 MH_MAGIC_64 = 0xFEEDFACF
 LC_SYMTAB = 0x2
 LC_SEGMENT_64 = 0x19
@@ -92,7 +92,7 @@ def main():
     out = output_path(args)
     if not out or not os.path.isfile(out):
         return 0
-    log = os.environ.get("HERMES_FLOW_LINKWRAP_LOG")
+    log = os.environ.get("FLOWLENS_LINKWRAP_LOG")
 
     def note(msg):
         if log:

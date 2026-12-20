@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build flow-data.json for the Hermes Flow UI prototype.
+"""Build flow-data.json for the FlowLens UI prototype.
 
 Read-only: opens kanban.db / projects.db / state.db with mode=ro + query_only.
 Usage: python3 build_data.py [--board dev] [--project p_demo] [-o flow-data.json]

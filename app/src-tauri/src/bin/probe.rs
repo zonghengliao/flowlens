@@ -1,11 +1,11 @@
-//! hermes-flow-probe: headless CLI over the same read-only data layer (milestone M0).
+//! flowlens-probe: headless CLI over the same read-only data layer (milestone M0).
 //!
-//!   hermes-flow-probe boards
-//!   hermes-flow-probe projects --board dev
-//!   hermes-flow-probe flow --board dev --project p_demo [--include-archived]
-//!   hermes-flow-probe activity --board dev --task t_demo [--limit 6]
-//!   hermes-flow-probe rev --board dev --project p_demo
-use hermes_flow_lib::{hermes, model};
+//!   flowlens-probe boards
+//!   flowlens-probe projects --board dev
+//!   flowlens-probe flow --board dev --project p_demo [--include-archived]
+//!   flowlens-probe activity --board dev --task t_demo [--limit 6]
+//!   flowlens-probe rev --board dev --project p_demo
+use flowlens_lib::{hermes, model};
 use std::time::Instant;
 
 fn arg(args: &[String], key: &str) -> Option<String> {
@@ -23,7 +23,7 @@ fn main() {
         "activity" => cmd_activity(&rest),
         "rev" => cmd_rev(&rest),
         "live" => cmd_live(),
-        _ => Err("用法：hermes-flow-probe <boards|projects|flow|activity|rev|live> [--board dev] [--project p_x] [--task t_x] [--limit 6]".into()),
+        _ => Err("用法：flowlens-probe <boards|projects|flow|activity|rev|live> [--board dev] [--project p_x] [--task t_x] [--limit 6]".into()),
     };
     if let Err(e) = res {
         eprintln!("error: {}", e);
@@ -93,7 +93,7 @@ fn cmd_activity(args: &[String]) -> Result<(), String> {
     let Some((run_id, db, sid, ws)) = hermes::task_session(&board, &task)? else {
         return Err(format!("任务 {} 没有 owner_admitted 会话记录", task));
     };
-    let (mut items, stats, sess) = hermes_flow_lib::activity::build_activity(&db, &sid, &ws)?;
+    let (mut items, stats, sess) = flowlens_lib::activity::build_activity(&db, &sid, &ws)?;
     let total = items.len();
     let ms = t.elapsed().as_millis();
     if items.len() > limit {
@@ -137,7 +137,7 @@ fn cmd_rev(args: &[String]) -> Result<(), String> {
 
 fn cmd_live() -> Result<(), String> {
     let t = Instant::now();
-    let d = hermes_flow_lib::live::list_live()?;
+    let d = flowlens_lib::live::list_live()?;
     print_json(&d);
     eprintln!(
         "live running={} errors={} profiles={} in {} ms",

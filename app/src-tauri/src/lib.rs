@@ -233,7 +233,7 @@ fn island_state(state: State<IslandState>) -> bool {
     state.0.lock().map(|g| *g).unwrap_or(true)
 }
 
-/// 灵动岛当前是否可见（支持 `hermes-flow --island` 直接以灵动岛形态启动）。
+/// 灵动岛当前是否可见（支持 `flowlens --island` 直接以灵动岛形态启动）。
 #[tauri::command]
 fn island_visible(app: AppHandle) -> bool {
     app.get_webview_window("island").and_then(|w| w.is_visible().ok()).unwrap_or(false)
@@ -277,5 +277,5 @@ pub fn run() {
             Ok(())
         })
         .run(tauri::generate_context!())
-        .expect("error while running Hermes Flow");
+        .expect("error while running FlowLens");
 }

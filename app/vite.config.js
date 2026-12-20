@@ -1,6 +1,6 @@
 import { defineConfig } from 'vite';
 
-// Hermes Flow frontend: plain ES module + CSS, no framework runtime.
+// FlowLens frontend: plain ES module + CSS, no framework runtime.
 export default defineConfig({
   clearScreen: false,
   server: {

@@ -80,11 +80,11 @@ function statusLabel(n) {
 /* ---------- persistence ---------- */
 function saveState() {
   try {
-    localStorage.setItem('hf.v1', JSON.stringify({ board: st.board, project: st.project, theme: st.theme, hidden: Array.from(st.hidden) }));
+    localStorage.setItem('fl.v1', JSON.stringify({ board: st.board, project: st.project, theme: st.theme, hidden: Array.from(st.hidden) }));
   } catch (e) { /* ignore */ }
 }
 function loadState() {
-  try { return JSON.parse(localStorage.getItem('hf.v1') || '{}'); } catch (e) { return {}; }
+  try { return JSON.parse(localStorage.getItem('fl.v1') || '{}'); } catch (e) { return {}; }
 }
 
 /* ---------- theme ---------- */
@@ -739,7 +739,7 @@ function toggleLive(force) {
   const want = force == null ? !el.classList.contains('open') : !!force;
   el.classList.toggle('open', want);
   const btn = $('#liveBtn'); if (btn) btn.classList.toggle('active', want);
-  try { localStorage.setItem('hf.liveOn', want ? '1' : '0'); } catch (e) { /* ignore */ }
+  try { localStorage.setItem('fl.liveOn', want ? '1' : '0'); } catch (e) { /* ignore */ }
   if (D && L.w) fit();
 }
 function renderLive() {
@@ -773,7 +773,7 @@ async function enterIsland() {
   if (!isTauri) return;
   try {
     st.mode = 'island';
-    try { localStorage.setItem('hf.mode', 'island'); } catch (e) { /* ignore */ }
+    try { localStorage.setItem('fl.mode', 'island'); } catch (e) { /* ignore */ }
     await invoke('set_mode', { mode: 'island' });
   } catch (e) {
     st.mode = 'window';
@@ -788,18 +788,18 @@ async function boot() {
   const saved = loadState();
   setTheme(saved.theme === 'dark' ? 'dark' : 'light');
   if (Array.isArray(saved.hidden)) st.hidden = new Set(saved.hidden);
-  st.mode = (localStorage.getItem('hf.mode') === 'island') ? 'island' : 'window';
-  const liveWant = localStorage.getItem('hf.liveOn') !== '0';
+  st.mode = (localStorage.getItem('fl.mode') === 'island') ? 'island' : 'window';
+  const liveWant = localStorage.getItem('fl.liveOn') !== '0';
   bind();
   renderLive();
   toggleLive(liveWant);
   startConstellation(document.querySelector('.stage'));
 
   window.addEventListener('storage', e => {
-    if (e.key === 'hf.mode') {
+    if (e.key === 'fl.mode') {
       st.mode = e.newValue === 'island' ? 'island' : 'window';
       if (st.mode === 'window') pollLive();
-    } else if (e.key === 'hf.v1') {
+    } else if (e.key === 'fl.v1') {
       try {
         const s = JSON.parse(e.newValue || '{}');
         if (s.theme && s.theme !== st.theme) setTheme(s.theme);
@@ -812,7 +812,7 @@ async function boot() {
   if (st.mode === 'island') invoke('set_mode', { mode: 'island' }).catch(() => { st.mode = 'window'; });
 
   if (!isTauri) {
-    showFatal('这个页面要跑在 Hermes Flow 桌面应用里（Tauri 运行时不可用）。');
+    showFatal('这个页面要跑在 FlowLens 桌面应用里（Tauri 运行时不可用）。');
     return;
   }
   try {

@@ -19,7 +19,7 @@ const BAD_OUTCOMES: [&str; 7] = [
 pub fn hermes_home() -> PathBuf {
     // NOTE: Hermes sets HERMES_HOME to the active *profile* dir, which is not where
     // kanban boards live. Only honour our own override; default to ~/.hermes.
-    if let Ok(v) = std::env::var("HERMES_FLOW_HOME") {
+    if let Ok(v) = std::env::var("FLOWLENS_HOME") {
         if !v.trim().is_empty() {
             return PathBuf::from(v.trim());
         }

@@ -1,21 +1,21 @@
 [package]
-name = "hermes-flow"
+name = "flowlens"
 version = "0.1.0"
-description = "Hermes Flow - kanban flow monitor for Hermes Agent"
+description = "FlowLens - dependency flow monitor for AI agent task boards"
 authors = ["laoliu"]
 edition = "2021"
 license = "MIT"
 
 [lib]
-name = "hermes_flow_lib"
+name = "flowlens_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [[bin]]
-name = "hermes-flow"
+name = "flowlens"
 path = "src/main.rs"
 
 [[bin]]
-name = "hermes-flow-probe"
+name = "flowlens-probe"
 path = "src/bin/probe.rs"
 
 [build-dependencies]

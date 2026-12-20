@@ -9,7 +9,7 @@
  *   · prefers-reduced-motion: reduce → 不启动
  *   · 页面切到后台 → 暂停 rAF
  *
- * 配色跟 Hermes Flow 主题走：浅色 深海蓝 #51697C + 漂木棕点缀；
+ * 配色跟 FlowLens 主题走：浅色 深海蓝 #51697C + 漂木棕点缀；
  * 深色 雾蓝 #7FA0B8 + 暖棕点缀（读 CSS 变量 --brand / --star-accent）。
  */
 
