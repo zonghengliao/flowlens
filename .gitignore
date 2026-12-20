@@ -3,3 +3,4 @@ dist/
 target/
 .DS_Store
 prototype/selftest*.html
+prototype/shots/
