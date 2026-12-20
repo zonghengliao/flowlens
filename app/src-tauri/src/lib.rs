@@ -467,11 +467,22 @@ mod export_tests {
     fn writes_png_into_downloads_and_names_it() {
         let home = tmp("names");
         let p = write_png_export(PNG, "FlowLens_demo_20261220-1340.png", Some(&home)).unwrap();
-        assert!(p.ends_with("Downloads/FlowLens_demo_20261220-1340.png"));
+        let pp = std::path::Path::new(&p);
+        assert_eq!(
+            pp.parent().and_then(|d| d.file_name()),
+            Some(std::ffi::OsStr::new("Downloads"))
+        );
+        assert_eq!(
+            pp.file_name(),
+            Some(std::ffi::OsStr::new("FlowLens_demo_20261220-1340.png"))
+        );
         assert_eq!(std::fs::read(&p).unwrap(), PNG);
         // 同名再导一次不覆盖，追加 -1
         let p2 = write_png_export(PNG, "FlowLens_demo_20261220-1340.png", Some(&home)).unwrap();
-        assert!(p2.ends_with("FlowLens_demo_20261220-1340-1.png"));
+        assert_eq!(
+            std::path::Path::new(&p2).file_name(),
+            Some(std::ffi::OsStr::new("FlowLens_demo_20261220-1340-1.png"))
+        );
         assert_eq!(std::fs::read(&p).unwrap(), PNG);
         let _ = std::fs::remove_dir_all(&home);
     }
@@ -480,8 +491,10 @@ mod export_tests {
     fn sanitizes_path_traversal_and_rejects_non_png() {
         let home = tmp("sanitize");
         let p = write_png_export(PNG, "../../evil name;rm.png", Some(&home)).unwrap();
-        assert!(p.contains("Downloads/") && !p.contains("..") && !p.contains(' '));
-        assert!(p.ends_with(".png"));
+        let pp = std::path::Path::new(&p);
+        assert_eq!(pp.parent(), Some(home.join("Downloads").as_path()));
+        let name = pp.file_name().unwrap().to_string_lossy().to_string();
+        assert!(!name.contains("..") && !name.contains(' ') && name.ends_with(".png"));
         let bad = write_png_export(b"not-a-png", "x.png", Some(&home));
         assert!(bad.is_err());
         let _ = std::fs::remove_dir_all(&home);
