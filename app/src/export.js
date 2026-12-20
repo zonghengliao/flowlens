@@ -1,3 +1,5 @@
+import { fmtDur, toMs } from './insights.js';
+
 // 整张流程图的 SVG 构建 + PNG 光栅化。
 // buildDiagramSvg 是纯函数（不碰 DOM，measure 由调用方注入），可以在 Node 里直接测；
 // exportPng 负责 DOM/Canvas 部分与 Tauri 保存调用。
@@ -242,5 +244,138 @@ export async function exportDiagram(opts) {
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 4000);
   opts.toast('已导出 PNG：' + opts.fileName);
+  return opts.fileName;
+}
+
+
+/* ---------- Markdown 项目快照（纯函数，便于单测） ---------- */
+
+const STATUS_ORDER = ['running', 'blocked', 'review', 'ready', 'todo', 'scheduled', 'triage', 'done'];
+
+function mdEsc(s) {
+  return String(s == null ? '' : s).replace(/\r?\n/g, ' ').replace(/\|/g, '\\|').trim();
+}
+
+/**
+ * opts: { board, project, exportedAt, nodes, edges, labels, now }
+ * nodes 传完整任务集（不按筛选/折叠裁剪），统计口径 = 项目内非归档任务。
+ */
+export function buildMarkdown(opts) {
+  const nodes = (opts.nodes || []).filter(n => n && n.status !== 'archived');
+  const edges = opts.edges || [];
+  const labels = opts.labels || {};
+  const nowMs = toMs(opts.now || Date.now()) || Date.now();
+  const scope = nodes.filter(n => !n.boundary);
+  const count = s => scope.filter(n => n.status === s).length;
+  const total = scope.length, done = count('done');
+  const pct = total ? Math.round((done / total) * 100) : 0;
+  const lines = [];
+  lines.push('# FlowLens 项目快照', '');
+  lines.push('- **看板**：' + mdEsc(opts.board || '—'));
+  lines.push('- **项目**：' + mdEsc(opts.project || '—'));
+  lines.push('- **导出时间**：' + mdEsc(opts.exportedAt || ''));
+  lines.push('- **进度**：' + done + ' / ' + total + ' 已完成（' + pct + '%）· 执行中 ' + count('running') + ' · 阻塞 ' + count('blocked') + ' · 待审 ' + count('review') + ' · 就绪 ' + count('ready'));
+  lines.push('');
+
+  const byStatus = s => scope.filter(n => n.status === s);
+  const item = (n, extra) => {
+    const label = labels[n.id] || n.status;
+    const who = n.assignee ? ' — @' + mdEsc(n.assignee) : '';
+    return '- **' + mdEsc(n.id) + '** `' + mdEsc(label) + '` ' + mdEsc(n.title) + who + (extra ? ' · ' + extra : '');
+  };
+
+  const running = byStatus('running');
+  lines.push('## 执行中', '');
+  if (!running.length) lines.push('_无_');
+  for (const n of running) {
+    const el = n.startedAt ? Math.max(0, nowMs - toMs(n.startedAt)) : null;
+    lines.push(item(n, '已运行 ' + (fmtDur(el) || '—') + ' · run #' + (n.runCount || 0) + (n.orphan ? ' · ⚠ 僵尸认领' : '')));
+  }
+  lines.push('');
+
+  lines.push('## 阻塞 / 需要处理', '');
+  const blocked = byStatus('blocked');
+  if (!blocked.length) lines.push('_无_');
+  for (const n of blocked) {
+    const bad = (n.events || []).filter(e => e && (e.tone === 'bad' || /block|gave_up|crash|fail|timeout|lost|reclaim/i.test(e.kind || '')));
+    const last = bad.length ? bad[bad.length - 1] : null;
+    const why = last ? ((last.label || last.kind || '阻塞') + (last.detail ? '：' + last.detail : '')) : '';
+    const sinceTs = toMs(last ? last.ts : (n.startedAt || n.createdAt));
+    const since = sinceTs && nowMs > sinceTs && nowMs - sinceTs < 400 * 24 * 3600 * 1000 ? '已卡 ' + fmtDur(nowMs - sinceTs) : '';
+    lines.push(item(n, [why ? mdEsc(why) : '等待处理', since].filter(Boolean).join(' · ')));
+  }
+  lines.push('');
+
+  const incoming = new Map();
+  for (const e of edges) {
+    if (!e || !e.target) continue;
+    if (!incoming.has(e.target)) incoming.set(e.target, []);
+    incoming.get(e.target).push(e.source);
+  }
+  const idStatus = new Map(nodes.map(n => [n.id, n.status]));
+  const pendingOf = n => (incoming.get(n.id) || []).filter(id => idStatus.has(id) && idStatus.get(id) !== 'done');
+  const next = scope.filter(n => ['ready', 'todo', 'scheduled'].includes(n.status));
+  lines.push('## 下一步', '');
+  if (!next.length) lines.push('_无_');
+  for (const n of next) {
+    const pend = pendingOf(n);
+    const extra = pend.length ? '等 ' + pend.length + ' 个上游：' + pend.join('、') : '上游已满足';
+    lines.push(item(n, extra + ' · 状态 ' + n.status));
+  }
+  lines.push('');
+
+  lines.push('## 全部任务', '');
+  lines.push('| 任务 | 状态 | 责任人 | 耗时 | run | 失败 | 标题 |');
+  lines.push('| --- | --- | --- | --- | --- | --- | --- |');
+  const sorted = nodes.slice().sort((a, b) => {
+    const ia = STATUS_ORDER.indexOf(a.status), ib = STATUS_ORDER.indexOf(b.status);
+    return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib) || (b.id > a.id ? 1 : -1);
+  });
+  for (const n of sorted) {
+    let dur = '';
+    if (n.status === 'running' && n.startedAt) dur = fmtDur(Math.max(0, nowMs - toMs(n.startedAt)));
+    else if (n.status === 'done' && n.startedAt && n.completedAt && toMs(n.completedAt) >= toMs(n.startedAt)) dur = fmtDur(toMs(n.completedAt) - toMs(n.startedAt));
+    const title = mdEsc(n.title) + (n.boundary ? '（项目外）' : '');
+    lines.push('| ' + mdEsc(n.id) + ' | ' + mdEsc(labels[n.id] || n.status) + ' | ' + mdEsc(n.assignee || '—') +
+      ' | ' + (dur || '—') + ' | ' + (n.runCount ? '#' + n.runCount : '—') + ' | ' + (n.failures ? '⚠' + n.failures : '—') + ' | ' + title + ' |');
+  }
+  lines.push('');
+  lines.push('_由 FlowLens 生成 · ' + nodes.length + ' 个节点 / ' + edges.length + ' 条依赖_');
+  lines.push('');
+  return lines.join('\n');
+}
+
+function downloadText(text, fileName, mime) {
+  const a = document.createElement('a');
+  const url = URL.createObjectURL(new Blob([text], { type: mime }));
+  a.href = url; a.download = fileName;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
+/** 导出矢量 SVG（与 PNG 同源，文字可编辑、可无损放大）。 */
+export async function exportSvg(opts) {
+  const o = Object.assign({}, opts, { C: opts.C || readColors(), measure: opts.measure || measureFactory() });
+  const svg = buildDiagramSvg(o);
+  if (opts.invoke) {
+    const path = await opts.invoke('save_text_export', { text: svg, fileName: opts.fileName });
+    opts.toast('已导出 SVG：' + path);
+    return path;
+  }
+  downloadText(svg, opts.fileName, 'image/svg+xml;charset=utf-8');
+  opts.toast('已导出 SVG：' + opts.fileName);
+  return opts.fileName;
+}
+
+/** 导出 Markdown 项目快照（直接可贴进工单 / 飞书 / 复盘文档）。 */
+export async function exportMarkdown(opts) {
+  const md = buildMarkdown(opts);
+  if (opts.invoke) {
+    const path = await opts.invoke('save_text_export', { text: md, fileName: opts.fileName });
+    opts.toast('已导出 Markdown：' + path);
+    return path;
+  }
+  downloadText(md, opts.fileName, 'text/markdown;charset=utf-8');
+  opts.toast('已导出 Markdown：' + opts.fileName);
   return opts.fileName;
 }

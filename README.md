@@ -68,7 +68,7 @@ open index.html
 
 ## 下一步
 
-M0–M2 与 M3 主体已落地（见 `docs/04-路线图与验收.md` 的进度清单）。M3 剩余：SVG 导出、macOS 签名/公证（公开分发再议）、README 截图；之后是远程模式剩余口径缺口与 Codex / DeepSeek harness 适配器。
+M0–M2 与 M3 主体已落地（见 `docs/04-路线图与验收.md` 的进度清单），并已加入缩略图导航、项目体检、依赖关系面板、SVG / Markdown 导出与前端单测。M3 剩余：macOS 签名/公证（公开分发再议）、README 截图；之后是远程模式剩余口径缺口与 Codex / DeepSeek harness 适配器。
 
 ## 许可
 

@@ -28,6 +28,8 @@ jobs:
         working-directory: app
       - run: pnpm build
         working-directory: app
+      - run: pnpm test:js
+        working-directory: app
 
   rust:
     name: Rust tests (${{ matrix.os }})

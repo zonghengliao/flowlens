@@ -337,6 +337,12 @@ fn save_png_export(png_base64: String, file_name: String) -> Result<String, Stri
     write_png_export(&bytes, &file_name, None)
 }
 
+/// 导出 SVG / Markdown：前端把文本传进来，这里落盘到「下载」目录（与 PNG 同口径）。
+#[tauri::command]
+fn save_text_export(text: String, file_name: String) -> Result<String, String> {
+    write_text_export(&text, &file_name, None)
+}
+
 /// 把 PNG 字节写到 <home>/Downloads（没有 Downloads 就写 home），文件名净化 + 重名追加序号。
 fn write_png_export(
     bytes: &[u8],
@@ -346,21 +352,62 @@ fn write_png_export(
     if bytes.len() < 8 || &bytes[..8] != b"\x89PNG\r\n\x1a\n" {
         return Err("导出数据不是有效 PNG".to_string());
     }
+    write_export_file(bytes, file_name, "png", "FlowLens_export", home_override)
+}
+
+/// 写 SVG / Markdown 文本导出；只接受 `.svg` 与 `.md`，内容非空且 ≤ 8MB。
+fn write_text_export(
+    text: &str,
+    file_name: &str,
+    home_override: Option<&std::path::Path>,
+) -> Result<String, String> {
+    if text.trim().is_empty() {
+        return Err("导出内容为空".to_string());
+    }
+    if text.len() > 8 * 1024 * 1024 {
+        return Err("导出内容过大（上限 8MB）".to_string());
+    }
+    let lower = file_name.to_ascii_lowercase();
+    let ext = if lower.ends_with(".svg") {
+        "svg"
+    } else if lower.ends_with(".md") {
+        "md"
+    } else {
+        return Err("不支持的导出格式（只支持 .svg / .md）".to_string());
+    };
+    write_export_file(
+        text.as_bytes(),
+        file_name,
+        ext,
+        "FlowLens_export",
+        home_override,
+    )
+}
+
+/// 通用导出落盘：白名单文件名 + 固定扩展名 + 重名追加序号；不触碰 Hermes 数据目录。
+fn write_export_file(
+    bytes: &[u8],
+    file_name: &str,
+    ext: &str,
+    fallback: &str,
+    home_override: Option<&std::path::Path>,
+) -> Result<String, String> {
     // 文件名白名单：只留字母数字 . _ -，避免路径穿越
     let mut name: String = file_name
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
-        .take(80)
+        .take(90)
         .collect();
     while name.contains("..") {
         name = name.replace("..", ".");
     }
     let mut name = name.trim_start_matches('.').to_string();
-    if name.is_empty() || name == ".png" {
-        name = "FlowLens_export".to_string();
+    let suffix = format!(".{ext}");
+    if name.is_empty() || name == suffix {
+        name = fallback.to_string();
     }
-    if !name.to_ascii_lowercase().ends_with(".png") {
-        name.push_str(".png");
+    if !name.to_ascii_lowercase().ends_with(&suffix) {
+        name.push_str(&suffix);
     }
     let home = match home_override {
         Some(h) => h.to_path_buf(),
@@ -374,13 +421,13 @@ fn write_png_export(
         dir = home;
     }
     let mut path = dir.join(&name);
-    let stem = name.trim_end_matches(".png").to_string();
+    let stem = name[..name.len() - suffix.len()].to_string();
     let mut n = 1;
     while path.exists() {
-        path = dir.join(format!("{stem}-{n}.png"));
+        path = dir.join(format!("{stem}-{n}{suffix}"));
         n += 1;
     }
-    std::fs::write(&path, &bytes).map_err(|e| format!("写入失败：{e}"))?;
+    std::fs::write(&path, bytes).map_err(|e| format!("写入失败：{e}"))?;
     Ok(path.to_string_lossy().to_string())
 }
 
@@ -404,7 +451,8 @@ pub fn run() {
             island_state,
             island_visible,
             quit_app,
-            save_png_export
+            save_png_export,
+            save_text_export
         ])
         .setup(|app| {
             // 启动参数 --island：直接进入灵动岛形态（等价于在主窗口点「灵动岛」按钮）
@@ -497,6 +545,40 @@ mod export_tests {
         assert!(!name.contains("..") && !name.contains(' ') && name.ends_with(".png"));
         let bad = write_png_export(b"not-a-png", "x.png", Some(&home));
         assert!(bad.is_err());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn writes_svg_and_md_with_dedupe_and_guard() {
+        use super::write_text_export;
+        let home = tmp("text");
+        let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>";
+        let p = write_text_export(svg, "FlowLens_demo_20261220-1500.svg", Some(&home)).unwrap();
+        assert_eq!(
+            std::path::Path::new(&p).file_name(),
+            Some(std::ffi::OsStr::new("FlowLens_demo_20261220-1500.svg"))
+        );
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), svg);
+        let p2 = write_text_export(svg, "FlowLens_demo_20261220-1500.svg", Some(&home)).unwrap();
+        assert_eq!(
+            std::path::Path::new(&p2).file_name(),
+            Some(std::ffi::OsStr::new("FlowLens_demo_20261220-1500-1.svg"))
+        );
+        let md = "# 项目简报\n\n- 完成 3 / 5\n";
+        let m = write_text_export(md, "report.md", Some(&home)).unwrap();
+        assert_eq!(
+            std::path::Path::new(&m).file_name(),
+            Some(std::ffi::OsStr::new("report.md"))
+        );
+        assert_eq!(std::fs::read_to_string(&m).unwrap(), md);
+        // 路径穿越 + 少见扩展：净化后仍落 Downloads；扩展名白名单拒绝其它类型
+        let evil = write_text_export("x", "../../evil.html", Some(&home));
+        assert!(evil.is_err());
+        let bad_ext = write_text_export("x", "run.sh", Some(&home));
+        assert!(bad_ext.is_err());
+        let empty = write_text_export("   ", "a.svg", Some(&home));
+        assert!(empty.is_err());
+        // 错误消息不泄露具体内容
         let _ = std::fs::remove_dir_all(&home);
     }
 }

@@ -3,7 +3,8 @@ import './live.css';
 import { startConstellation } from './stars.js';
 import { invoke } from '@tauri-apps/api/core';
 import { liveCounts, liveGroupsHtml } from './live-ui.js';
-import { exportDiagram } from './export.js';
+import { exportDiagram, exportSvg, exportMarkdown } from './export.js';
+import { computeInsights, fmtDur as fmtDurMs } from './insights.js';
 
 /* ---------- tiny dom helpers ---------- */
 const $ = (s, r) => (r || document).querySelector(s);
@@ -234,7 +235,14 @@ function buildNodes() {
     el.className = 'node st-' + n.status + (n.boundary ? ' boundary' : '') + (n.status === 'running' ? ' running' : '') + (n.orphan ? ' orphan' : '');
     el.dataset.id = n.id;
     el.innerHTML = nodeHTML(n);
+    el.tabIndex = 0;
+    el.setAttribute('role', 'button');
+    el.setAttribute('aria-label', statusLabel(n) + ' ' + n.id + ' ' + n.title);
     el.addEventListener('click', ev => { ev.stopPropagation(); selectNode(n.id); });
+    el.addEventListener('keydown', ev => {
+      if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); ev.stopPropagation(); jumpToNode(n.id); }
+      else if (ev.key === 'Escape') { closeDrawer(); }
+    });
     layer.appendChild(el);
     els.set(n.id, el);
   }
@@ -436,6 +444,8 @@ function relayout(refit) {
   updateCollapseChip();
   if (refit !== false) fit();
   if (st.selected) hotEdges(st.selected);
+  applySearch();
+  renderMinimap();
 }
 function updateCollapseChip() {
   const el = $('#collapseChip');
@@ -455,6 +465,7 @@ function applyView() {
   c.style.backgroundSize = (22 * st.k) + 'px ' + (22 * st.k) + 'px';
   c.style.backgroundPosition = st.tx + 'px ' + st.ty + 'px';
   $('#zoomPct').textContent = Math.round(st.k * 100) + '%';
+  updateMinimapView();
 }
 function fit() {
   const c = $('#canvas'), cw = c.clientWidth, ch = c.clientHeight, pad = 26, off = livePad();
@@ -469,8 +480,10 @@ function fit() {
 function centerOn(n, targetK) {
   const p = L.pos[n.id]; if (!p) return;
   const c = $('#canvas'), off = livePad();
+  const dr = document.body.classList.contains('drawer-open') ? 390 : 0;
+  const aw = Math.max(180, c.clientWidth - off - dr);
   if (targetK) st.k = targetK;
-  st.tx = off + (c.clientWidth - off) / 2 - (p.x + p.w / 2) * st.k;
+  st.tx = off + aw / 2 - (p.x + p.w / 2) * st.k;
   st.ty = c.clientHeight / 2 - (p.y + p.h / 2) * st.k;
   const vp = $('#viewport');
   vp.classList.add('anim'); applyView();
@@ -539,6 +552,7 @@ function renderDrawer() {
   $('#dClose').addEventListener('click', closeDrawer);
   $$('#dTabs .tab').forEach(b => b.addEventListener('click', () => { st.tab = b.dataset.k; renderDrawer(); }));
   $('#dBody').innerHTML = st.tab === 'overview' ? tabOverview(n) : (st.tab === 'commands' ? tabCommands() : (st.tab === 'runs' ? tabRuns(n) : tabEvents(n)));
+  $$('#dBody .depchip').forEach(b => b.addEventListener('click', () => jumpToNode(b.dataset.dep)));
 }
 function tabOverview(n) {
   const now = nowS();
@@ -555,6 +569,7 @@ function tabOverview(n) {
     (n.branch ? '<div class="full"><label>分支</label><code>' + esc(n.branch) + '</code></div>' : '') +
     (n.workspace ? '<div class="full"><label>工作区</label><code>' + esc(n.workspace) + '</code></div>' : '') +
     '</div>';
+  h += depSection(n);
   if (n.orphan) h += '<div class="sec"><div class="quote" style="border-left-color:var(--st-blocked)">任务状态仍是 running，但当前 run 已经结束（僵尸 claim）。不显示实时执行流；dispatcher 清理后会恢复。</div></div>';
   if (n.summary) h += '<div class="sec"><h4>最近总结</h4><div class="quote">' + esc(n.summary) + '</div></div>';
   if (n.boundary) h += '<div class="sec"><div class="quote" style="border-left-color:var(--text-3)">该任务属于其它项目（project_id 为空），是因为与项目任务存在父子依赖而被带入本图的边界节点。</div></div>';
@@ -582,6 +597,39 @@ function tabOverview(n) {
       '<div class="cmt"><div class="avatar">' + esc((c.author || '?').slice(0, 1)) + '</div><div style="min-width:0"><div class="meta"><b>' + esc(c.author) + '</b>' + abs(c.ts) + ' · ' + rel(c.ts) + '</div><div class="txt">' + esc(c.body) + '</div></div></div>').join('') + '</div>';
   }
   return h;
+}
+function depSection(n) {
+  const ins = [], outs = [];
+  for (const e of (D.edges || [])) {
+    if (e.target === n.id) { const x = NM.get(e.source); if (x) ins.push(x); }
+    if (e.source === n.id) { const x = NM.get(e.target); if (x) outs.push(x); }
+  }
+  const pending = ins.filter(x => x.status !== 'done' && x.status !== 'archived');
+  let h = '';
+  if (n.orphan || n.status === 'blocked') {
+    const bad = (n.events || []).filter(e => e && (e.tone === 'bad' || /block|gave_up|crash|fail|timeout|lost|reclaim/i.test(e.kind || '')));
+    const ev = bad.length ? bad[bad.length - 1] : null;
+    const reason = ev ? ((ev.label || ev.kind || '阻塞') + (ev.detail ? '：' + ev.detail : '')) : (n.orphan ? '任务仍显示执行中，但当前 run 已结束（僵尸认领）' : '等待处理');
+    const ts = ev ? ev.ts : (n.startedAt || n.createdAt);
+    h += '<div class="sec"><h4>卡点</h4><div class="quote" style="border-left-color:var(--st-blocked)">' + esc(reason) +
+      (ts ? ' <span style="color:var(--text-3);font-size:11px">· ' + rel(ts) + '</span>' : '') + '</div></div>';
+  } else if (pending.length) {
+    h += '<div class="sec"><h4>等待上游</h4><div class="quote" style="border-left-color:var(--st-running)">还有 ' + pending.length +
+      ' 个上游任务未完成：' + pending.map(x => esc(x.id)).join('、') + '</div></div>';
+  }
+  if (ins.length || outs.length) {
+    h += '<div class="sec"><h4>依赖关系</h4>';
+    if (ins.length) h += depRow('上游', ins);
+    if (outs.length) h += depRow('下游', outs);
+    h += '</div>';
+  }
+  return h;
+}
+function depRow(label, arr) {
+  return '<div class="deprow"><label>' + label + ' <b>' + arr.length + '</b></label><div class="deps">' + arr.map(x =>
+    '<button class="depchip" data-dep="' + esc(x.id) + '" style="--dc:var(--st-' + (x.orphan ? 'archived' : x.status) + ')" title="' + esc(x.title) + '">' +
+    '<i></i><b>' + (label === '上游' ? '↑ ' : '↓ ') + esc(x.id) + '</b><span>' + esc(statusLabel(x)) + '</span></button>'
+  ).join('') + '</div></div>';
 }
 function tabCommands() {
   const items = ACT.items.slice().reverse();
@@ -682,41 +730,68 @@ function bind() {
   if (!isTauri) $('#islandBtn').style.display = 'none';
   $('#focusRun').addEventListener('click', focusRunning);
   const eb = $('#exportBtn');
-  if (eb) eb.addEventListener('click', exportPng);
+  if (eb) eb.addEventListener('click', openExportMenu);
+  const mmt = $('#mmToggle');
+  if (mmt) mmt.classList.toggle('on', mmOn);
+  bindMinimap();
+  $('#overview').addEventListener('click', openInsights);
+  $('#overview').addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openInsights(); } });
+  $('#insightX').addEventListener('click', closeInsights);
+  $('#insightMask').addEventListener('pointerdown', e => { if (e.target === $('#insightMask')) closeInsights(); });
   $('#q').addEventListener('input', e => {
     st.q = e.target.value.trim().toLowerCase();
     applySearch();
+  });
+  $('#q').addEventListener('keydown', e => {
+    if (e.key === 'Enter') { e.preventDefault(); jumpFirstMatch(); }
+    else if (e.key === 'Escape' && e.target.value) { e.target.value = ''; st.q = ''; applySearch(); e.stopPropagation(); }
   });
   window.addEventListener('keydown', e => {
     const tag = (e.target.tagName || '').toLowerCase();
     if (tag === 'input' || tag === 'textarea') { if (e.key === 'Escape') { e.target.blur(); } return; }
     if (e.metaKey || e.ctrlKey || e.altKey) return;
-    if (e.key === 'Escape') { if (!$('#connMask').hidden) closeConn(); else if (menuEl) closeMenu(); else closeDrawer(); }
+    if (e.key === 'Escape') { if (!$('#insightMask').hidden) closeInsights(); else if (!$('#connMask').hidden) closeConn(); else if (menuEl) closeMenu(); else closeDrawer(); }
     else if (e.key === 'f' || e.key === 'F') { fit(); }
     else if (e.key === 'r' || e.key === 'R') { focusRunning(); }
     else if (e.key === 'l' || e.key === 'L') { toggleLive(); }
     else if (e.key === '+' || e.key === '=') { const c = canvas.getBoundingClientRect(); zoomAt(c.width / 2, c.height / 2, 1.18); }
     else if (e.key === '-' || e.key === '_') { const c = canvas.getBoundingClientRect(); zoomAt(c.width / 2, c.height / 2, 1 / 1.18); }
     else if (e.key === '/') { e.preventDefault(); $('#q').focus(); }
-    else if (e.key === 'e' || e.key === 'E') { exportPng(); }
+    else if (e.key === 'e' || e.key === 'E') { if (e.shiftKey) exportSvgDiagram(); else exportPng(); }
+    else if (e.key === 'm' || e.key === 'M') { if (e.shiftKey) exportMarkdownReport(); else setMinimap(!mmOn); }
+    else if (e.key === 'i' || e.key === 'I') { openInsights(); }
+    else if (e.key.indexOf('Arrow') === 0 && tag !== 'button' && tag !== 'select' && tag !== 'a') { e.preventDefault(); moveSelection(e.key); }
   });
   window.addEventListener('resize', () => { applyView(); });
   window.addEventListener('focus', () => { poll(true); pollLive(); });
 }
+function matchNode(n, q) {
+  if (!q) return true;
+  return (n.title || '').toLowerCase().includes(q) || String(n.id).toLowerCase().includes(q) || String(n.assignee || '').toLowerCase().includes(q);
+}
 function applySearch() {
+  let hits = 0;
   for (const [id, el] of els) {
     const n = NM.get(id);
     if (!n) continue;
-    const hit = !st.q || (n.title || '').toLowerCase().includes(st.q) || n.id.includes(st.q);
+    if (n.agg) { el.classList.remove('dim'); continue; }
+    const hit = matchNode(n, st.q);
     el.classList.toggle('dim', !hit);
+    if (st.q && hit) hits++;
   }
+  const qc = $('#qCount');
+  if (qc) { qc.textContent = st.q ? String(hits) : ''; qc.classList.toggle('none', !!st.q && !hits); }
+}
+function jumpFirstMatch() {
+  if (!st.q || !D) return;
+  const n = D.nodes.find(x => x.status !== 'archived' && !st.hidden.has(x.status) && !x.boundary && matchNode(x, st.q));
+  if (!n) { toast('没有匹配的可见任务'); return; }
+  jumpToNode(n.id);
 }
 function focusRunning() {
   const n = D && D.nodes.find(x => x.status === 'running' && !x.orphan);
   if (!n) { toast('当前没有执行中的任务'); return; }
-  if (st.hidden.has('running')) { st.hidden.delete('running'); buildChips(); relayout(false); }
-  centerOn(n, Math.max(st.k, 0.95));
-  selectNode(n.id);
+  jumpToNode(n.id);
 }
 
 /* ---------- ticking ---------- */
@@ -1060,13 +1135,22 @@ function exportFeed(n) {
 function exportPng() {
   try { exportPngInner(); } catch (e) { toast('导出失败：' + msgOf(e)); }
 }
-function exportPngInner() {
-  if (!D || !L || !L.w) { toast('还没有可导出的流程图'); return; }
+function exportStamp(d) {
+  const p2 = x => String(x).padStart(2, '0');
+  return d.getFullYear() + p2(d.getMonth() + 1) + p2(d.getDate()) + '-' + p2(d.getHours()) + p2(d.getMinutes());
+}
+function exportFileName(ext, d) {
+  const safe = s => String(s || '').replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'flow';
+  return 'FlowLens_' + safe((D.project && D.project.name) || st.project) + '_' + exportStamp(d) + '.' + ext;
+}
+// 当前可见视图（含折叠聚合）的节点/边/标签/耗时/执行流，PNG 与 SVG 共用。
+function collectVisibleExport() {
+  if (!D || !L || !L.w) return null;
   const vis = (L.vis || D.nodes).filter(n => L.pos[n.id]);
-  if (!vis.length) { toast('当前没有可导出的节点'); return; }
+  if (!vis.length) return null;
   const ids = new Set(vis.map(n => n.id));
   const es = (L.visEdges || D.edges).filter(e => ids.has(e.source) && ids.has(e.target));
-  const labels = {}, feed = {};
+  const labels = {};
   for (const n of vis) {
     labels[n.id] = n.agg ? '已完成' : statusLabel(n);
     const run = n.status === 'running' && !n.orphan;
@@ -1077,19 +1161,216 @@ function exportPngInner() {
     n._dur = dur;
     n._feed = n.agg ? null : exportFeed(n);
   }
-  const d = new Date(), p2 = x => String(x).padStart(2, '0');
-  const stamp = d.getFullYear() + p2(d.getMonth() + 1) + p2(d.getDate()) + '-' + p2(d.getHours()) + p2(d.getMinutes());
-  const safe = s => String(s || '').replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'flow';
-  const fileName = 'FlowLens_' + safe((D.project && D.project.name) || st.project) + '_' + stamp + '.png';
+  return { vis, es, labels };
+}
+function exportPngInner() {
+  const cur = collectVisibleExport();
+  if (!cur) { toast(D && L && L.w ? '当前没有可导出的节点' : '还没有可导出的流程图'); return; }
+  const d = new Date();
   exportDiagram({
-    W: L.w, H: L.h, pos: L.pos, mode: L.mode, nodes: vis, edges: es, labels: labels,
+    W: L.w, H: L.h, pos: L.pos, mode: L.mode, nodes: cur.vis, edges: cur.es, labels: cur.labels,
     board: D.board || st.board || '', project: (D.project && D.project.name) || st.project || '',
     exportedAt: d.toLocaleString('zh-CN', { hour12: false }),
-    fileName: fileName, invoke: isTauri ? invoke : null, toast: toast
+    fileName: exportFileName('png', d), invoke: isTauri ? invoke : null, toast: toast
   }).catch(e => toast('导出失败：' + msgOf(e)));
+}
+function exportSvgDiagram() {
+  try {
+    const cur = collectVisibleExport();
+    if (!cur) { toast(D && L && L.w ? '当前没有可导出的节点' : '还没有可导出的流程图'); return; }
+    const d = new Date();
+    exportSvg({
+      W: L.w, H: L.h, pos: L.pos, mode: L.mode, nodes: cur.vis, edges: cur.es, labels: cur.labels,
+      board: D.board || st.board || '', project: (D.project && D.project.name) || st.project || '',
+      exportedAt: d.toLocaleString('zh-CN', { hour12: false }),
+      fileName: exportFileName('svg', d), invoke: isTauri ? invoke : null, toast: toast
+    }).catch(e => toast('导出失败：' + msgOf(e)));
+  } catch (e) { toast('导出失败：' + msgOf(e)); }
+}
+function exportMarkdownReport() {
+  try {
+    if (!D || !D.nodes || !D.nodes.length) { toast('还没有可导出的任务'); return; }
+    const labels = {};
+    for (const n of D.nodes) labels[n.id] = statusLabel(n);
+    const d = new Date();
+    exportMarkdown({
+      board: D.board || st.board || '', project: (D.project && D.project.name) || st.project || '',
+      exportedAt: d.toLocaleString('zh-CN', { hour12: false }),
+      nodes: D.nodes, edges: D.edges || [], labels: labels, now: d.getTime(),
+      fileName: exportFileName('md', d), invoke: isTauri ? invoke : null, toast: toast
+    }).catch(e => toast('导出失败：' + msgOf(e)));
+  } catch (e) { toast('导出失败：' + msgOf(e)); }
+}
+function openExportMenu() {
+  const anchor = $('#exportBtn');
+  if (!anchor) return;
+  openMenu(anchor, '导出流程图', [
+    { fmt: 'png', html: '<div class="mwrap"><b>PNG 图片</b><span class="msub">位图，适合直接发群 / 贴周报</span></div><span class="kbd">E</span>' },
+    { fmt: 'svg', html: '<div class="mwrap"><b>SVG 矢量图</b><span class="msub">文字可编辑、无损放大</span></div><span class="kbd">⇧E</span>' },
+    { fmt: 'md', html: '<div class="mwrap"><b>Markdown 项目快照</b><span class="msub">执行中 / 阻塞 / 下一步 / 全部任务表格</span></div><span class="kbd">⇧M</span>' }
+  ], it => {
+    if (it.fmt === 'svg') exportSvgDiagram();
+    else if (it.fmt === 'md') exportMarkdownReport();
+    else exportPng();
+  });
+}
+/* ---------- 缩略图（Minimap） ---------- */
+let mmOn = true;
+try { mmOn = localStorage.getItem('fl.minimap') !== '0'; } catch (_) {}
+let mmDrag = false;
+function setMinimap(on) {
+  mmOn = !!on;
+  try { localStorage.setItem('fl.minimap', mmOn ? '1' : '0'); } catch (_) {}
+  const btn = $('#mmToggle'); if (btn) btn.classList.toggle('on', mmOn);
+  renderMinimap();
+}
+function renderMinimap() {
+  const mm = $('#minimap'), svg = $('#mmSvg');
+  if (!mm || !svg) return;
+  mm.hidden = !mmOn;
+  if (!mmOn) return;
+  const vis = (L && L.vis) || [];
+  if (!L || !L.w || !vis.length) { svg.innerHTML = ''; svg.removeAttribute('width'); svg.removeAttribute('height'); return; }
+  const sc = Math.min(176 / Math.max(1, L.w), 110 / Math.max(1, L.h));
+  const mw = Math.max(24, Math.round(L.w * sc)), mh = Math.max(20, Math.round(L.h * sc));
+  svg.setAttribute('width', mw); svg.setAttribute('height', mh);
+  svg.setAttribute('viewBox', '0 0 ' + L.w + ' ' + L.h);
+  let html = '';
+  for (const n of vis) {
+    const p = L.pos[n.id]; if (!p) continue;
+    const cls = n.orphan ? 'archived' : n.status;
+    html += '<rect x="' + p.x + '" y="' + p.y + '" width="' + p.w + '" height="' + p.h + '" rx="10" fill="var(--st-' + cls + ')" fill-opacity="' + (n.agg ? '.35' : '.7') + '"' +
+      (n.agg ? ' stroke="var(--st-done)" stroke-width="10" stroke-dasharray="30 22"' : '') + '/>';
+  }
+  html += '<rect id="mmView" x="0" y="0" width="10" height="10"/>';
+  svg.innerHTML = html;
+  updateMinimapView();
+}
+function updateMinimapView() {
+  const r = $('#mmView'); if (!r || !L || !L.w) return;
+  const c = $('#canvas'); if (!c) return;
+  const off = livePad();
+  const dr = document.body.classList.contains('drawer-open') ? 390 : 0;
+  const vw = Math.max(60, c.clientWidth - off - dr), vh = Math.max(60, c.clientHeight);
+  r.setAttribute('x', (-st.tx) / st.k);
+  r.setAttribute('y', (-st.ty) / st.k);
+  r.setAttribute('width', vw / st.k);
+  r.setAttribute('height', vh / st.k);
+}
+function centerOnPoint(x, y) {
+  const c = $('#canvas'), off = livePad();
+  const dr = document.body.classList.contains('drawer-open') ? 390 : 0;
+  const aw = Math.max(140, c.clientWidth - off - dr);
+  st.tx = off + aw / 2 - x * st.k;
+  st.ty = c.clientHeight / 2 - y * st.k;
+  applyView();
+}
+function bindMinimap() {
+  const mm = $('#minimap'), svg = $('#mmSvg');
+  if (!mm || !svg) return;
+  const pnt = e => {
+    const r = svg.getBoundingClientRect();
+    return { x: (e.clientX - r.left) / Math.max(1, r.width) * L.w, y: (e.clientY - r.top) / Math.max(1, r.height) * L.h };
+  };
+  svg.addEventListener('pointerdown', e => {
+    if (e.button !== 0 || !L || !L.w) return;
+    e.preventDefault(); e.stopPropagation();
+    mmDrag = true;
+    try { svg.setPointerCapture(e.pointerId); } catch (_) {}
+    const p = pnt(e); centerOnPoint(p.x, p.y);
+  });
+  svg.addEventListener('pointermove', e => {
+    if (!mmDrag || !L || !L.w) return;
+    const p = pnt(e); centerOnPoint(p.x, p.y);
+  });
+  const end = e => { mmDrag = false; try { svg.releasePointerCapture(e.pointerId); } catch (_) {} };
+  svg.addEventListener('pointerup', end);
+  svg.addEventListener('pointercancel', end);
+  svg.addEventListener('wheel', e => {
+    e.preventDefault(); e.stopPropagation();
+    const c = $('#canvas').getBoundingClientRect();
+    zoomAt(c.width / 2, c.height / 2, Math.exp(-e.deltaY * 0.012));
+  }, { passive: false });
+}
+
+/* ---------- 跳转 / 键盘导航 ---------- */
+function ensureNodeVisible(id) {
+  const n = NM.get(id);
+  if (!n) return false;
+  let changed = false;
+  if (st.hidden.has(n.status)) { st.hidden.delete(n.status); changed = true; }
+  if (st.collapseDone && L && !L.pos[id] && n.status === 'done') { st.expandedRuns.add(id); changed = true; }
+  if (changed) { buildChips(); relayout(false); }
+  return !!(L && L.pos[id]);
+}
+function jumpToNode(id) {
+  const n = NM.get(id);
+  if (!n) return;
+  if (!ensureNodeVisible(id)) { toast('这个节点当前被折叠在聚合块里，先展开再定位'); return; }
+  selectNode(id);
+  centerOn(n, Math.max(st.k, 0.9));
+}
+function moveSelection(key) {
+  if (!D || !L || !L.pos) return;
+  const items = (L.vis || []).filter(n => L.pos[n.id]);
+  if (!items.length) return;
+  const cur = st.selected && L.pos[st.selected] ? L.pos[st.selected] : null;
+  let best = null, bd = 1e18;
+  if (cur) {
+    const ox = cur.x + cur.w / 2, oy = cur.y + cur.h / 2;
+    for (const n of items) {
+      if (n.id === st.selected) continue;
+      const p = L.pos[n.id];
+      const cx = p.x + p.w / 2, cy = p.y + p.h / 2, dx = cx - ox, dy = cy - oy;
+      let ok = false, primary = 0, secondary = 0;
+      if (key === 'ArrowRight') { ok = dx > 6; primary = dx; secondary = Math.abs(dy); }
+      else if (key === 'ArrowLeft') { ok = dx < -6; primary = -dx; secondary = Math.abs(dy); }
+      else if (key === 'ArrowDown') { ok = dy > 6; primary = dy; secondary = Math.abs(dx); }
+      else if (key === 'ArrowUp') { ok = dy < -6; primary = -dy; secondary = Math.abs(dx); }
+      if (!ok) continue;
+      const score = primary + secondary * 2.4;
+      if (score < bd) { bd = score; best = n; }
+    }
+  } else {
+    best = items.find(n => n.status === 'running' && !n.orphan) || items[0];
+  }
+  if (!best) return;
+  jumpToNode(best.id);
+  const el = els.get(best.id);
+  if (el && el.focus) el.focus({ preventScroll: true });
+}
+
+/* ---------- 项目体检 ---------- */
+function closeInsights() { const m = $('#insightMask'); if (m) m.hidden = true; }
+function fsDur(ms) { return fmtDurMs(ms) || '0s'; }
+function openInsights() {
+  if (!D) { toast('数据还没加载好'); return; }
+  closeMenu();
+  const I = computeInsights(D, Date.now());
+  const sub = (D.board || st.board || '') + ' / ' + ((D.project && D.project.name) || st.project || '') +
+    ' · 共 ' + I.total + ' 个任务（不含归档 · 不含项目外）' + (lastSyncAt ? ' · 更新于 ' + rel(lastSyncAt) : '');
+  $('#insightSub').textContent = sub;
+  const rows = (arr, render, empty) => arr.length ? arr.map(render).join('') : '<div class="iempty">' + empty + '</div>';
+  let h = '<div class="igrid">';
+  h += '<div class="itile' + (I.pct >= 100 ? ' ok' : '') + '"><label>完成率</label><b>' + I.pct + '%</b><small>' + I.done + ' / ' + I.total + ' 已完成 · 待审 ' + I.review + '</small></div>';
+  h += '<div class="itile"><label>平均交付耗时</label><b>' + (I.avgDur != null ? fsDur(I.avgDur) : '—') + '</b><small>已完成且含起止时间的任务</small></div>';
+  h += '<div class="itile' + (I.maxRun != null ? ' warn' : '') + '"><label>最长执行中</label><b>' + (I.maxRun != null ? fsDur(I.maxRun) : '—') + '</b><small>' + (I.runningCount ? I.runningCount + ' 个任务正在执行' : '当前没有执行中任务') + '</small></div>';
+  h += '<div class="itile' + (I.retryCount ? ' bad' : '') + '"><label>返工热点</label><b>' + I.retryCount + ' 个</b><small>累计失败 run ' + I.retryRuns + ' 次</small></div>';
+  h += '</div>';
+  h += '<div class="isec"><h4>正在执行 <em>' + I.running.length + '</em></h4>' + rows(I.running.slice(0, 5), n =>
+    '<button class="irow" data-jump="' + esc(n.id) + '"><span class="idot" style="--ic:var(--st-running)"></span><span class="iid">' + esc(n.id) + '</span><span class="ititle">' + esc(n.title) + '</span><span class="imeta">已运行 ' + fsDur(n.elapsed) + (n.assignee ? ' · ' + esc(n.assignee) : '') + '</span></button>', '没有任务在执行') + '</div>';
+  h += '<div class="isec"><h4>阻塞 / 卡点 <em>' + I.blocked.length + '</em></h4>' + rows(I.blocked.slice(0, 5), n =>
+    '<button class="irow" data-jump="' + esc(n.id) + '" title="' + esc(n.reason || '') + '"><span class="idot" style="--ic:var(--st-blocked)"></span><span class="iid">' + esc(n.id) + '</span><span class="ititle">' + esc(n.title) + '</span><span class="ierr">' + esc(n.reason || '') + '</span><span class="imeta">' + (n.since != null ? '已卡 ' + fsDur(n.since) : '') + '</span></button>', '没有阻塞任务 ✓') + '</div>';
+  h += '<div class="isec"><h4>返工热点 <em>' + I.retryCount + '</em></h4>' + rows(I.retries.slice(0, 5), n =>
+    '<button class="irow" data-jump="' + esc(n.id) + '" title="' + esc(n.error || '') + '"><span class="idot" style="--ic:var(--st-blocked)"></span><span class="iid">' + esc(n.id) + '</span><span class="ititle">' + esc(n.title) + '</span><span class="ierr">' + esc(n.error || '—') + '</span><span class="imeta">⚠ ' + n.failures + ' 次失败</span></button>', '没有失败记录') + '</div>';
+  h += '<div class="isec"><h4>下一步可开工 <em>' + I.next.length + '</em></h4>' + rows(I.next, n =>
+    '<button class="irow" data-jump="' + esc(n.id) + '"><span class="idot" style="--ic:var(--st-' + n.status + ')"></span><span class="iid">' + esc(n.id) + '</span><span class="ititle">' + esc(n.title) + '</span><span class="imeta">' + esc(statusLabel(n)) + ' · ' + (n.pending.length ? ('等 ' + n.pending.length + ' 个上游') : '上游已满足') + '</span></button>', '没有待办任务') + '</div>';
+  $('#insightBody').innerHTML = h;
+  $$('#insightBody .irow').forEach(b => b.addEventListener('click', () => { closeInsights(); jumpToNode(b.dataset.jump); }));
+  $('#insightMask').hidden = false;
 }
 
 window.addEventListener('error', ev => { try { toast('脚本错误：' + (ev.message || ev.error) + ' @' + (ev.filename || '').split('/').pop() + ':' + ev.lineno); } catch (_) {} });
 window.addEventListener('unhandledrejection', ev => { try { toast('异步错误：' + (ev.reason && (ev.reason.message || ev.reason) || '')); } catch (_) {} });
-window.__flow = { st: st, L: () => L, fit: fit, selectNode: selectNode, relayout: relayout, focusRunning: focusRunning, poll: poll, exportPng: exportPng, get data() { return D; } };
+window.__flow = { st: st, L: () => L, fit: fit, selectNode: selectNode, relayout: relayout, focusRunning: focusRunning, poll: poll, exportPng: exportPng, exportSvgDiagram: exportSvgDiagram, exportMarkdownReport: exportMarkdownReport, openInsights: openInsights, closeInsights: closeInsights, jumpToNode: jumpToNode, setMinimap: setMinimap, get data() { return D; } };
 boot();
