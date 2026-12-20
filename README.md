@@ -7,16 +7,25 @@
 
 ## 当前状态
 
-**UI 原型（2026-12-20）**：`prototype/index.html` —— 单文件可交互原型，数据来自本机真机（dev 看板 · Demo Project 项目，22 个可见节点 + 1 个归档 + 边界父节点，运行中任务为 `t_demo`，执行流 110 条）。Tauri 工程还没有搭，这是先用真实数据把界面定下来。
+**Tauri 2 桌面应用可构建、可运行（2026-12-20）**：`app/` 是真正的桌面工程（Rust core 只读 SQLite + 原生 JS 前端），`pnpm tauri build` 产出 `Hermes Flow.app`（13.3 MiB）与 `.dmg`（5.4 MiB），启动即出图（dev 看板 · Demo Project 项目：23 节点 / 22 边，运行中任务 `t_demo`，执行流 133 条）。细节与实测见 `docs/05-工程落地记录.md`。
+
+```bash
+cd app
+pnpm install            # 首装需 pnpm approve-builds 放行 esbuild（已写进 pnpm-workspace.yaml）
+pnpm tauri dev          # 开发
+pnpm tauri build        # 发布：.app + .dmg（产物在 src-tauri/target/release/bundle/）
+```
+
+> macOS 27 构建注意：release 必须 `strip = "none"`，且 Darwin 链接器走 `src-tauri/scripts/linkwrap.py`（绕开 ld-27200 的 Mach-O 字符串表对齐 bug），原因见 `docs/05` 第 5 节。
+
+**UI 原型（保留）**：`prototype/index.html` —— 单文件可交互原型（与桌面端 1:1 同构，用于快速调视觉）：
 
 ```bash
 cd prototype
 python3 build_data.py    # 只读 kanban.db / projects.db / state.db → flow-data.json（快照）
 python3 build_html.py    # 注入 template.html → index.html
-open index.html          # 或直接在 Hermes 预览窗看
+open index.html
 ```
-
-原型已实现：依赖拓扑蛇形布局（6 列 × 4 行，绕行弧线）、按状态着色 + 进度总览、状态勾选过滤、搜索高亮、缩放/拖拽/适应画布（`F`）、聚焦执行中（`R`）、点击卡片开抽屉（概览 / 命令 / Runs / 事件）、运行中卡片内嵌最近 5 条真实执行记录 + 实时「模型响应生成中…」行、深色主题切换。
 
 ## 文档地图
 
@@ -24,9 +33,10 @@ open index.html          # 或直接在 Hermes 预览窗看
 |---|---|
 | [`docs/00-事实核查.md`](docs/00-事实核查.md) | 动笔前真机实测：数据在哪、表结构、状态枚举、run→会话映射、Gateway API 实测结论 |
 | [`docs/01-PRD.md`](docs/01-PRD.md) | 产品定义、用户场景、功能清单（P0/P1/P2）、明确不做的事、验收口径 |
-| [`docs/02-技术设计.md`](docs/02-技术设计.md) | 技术选型（Tauri 2 + React + React Flow + ELK）、数据层、实时刷新、跨平台与开源设计、ADR |
+| [`docs/02-技术设计.md`](docs/02-技术设计.md) | 技术选型（Tauri 2 + Rust + 原生 JS；实施后更正记录）、数据层、实时刷新、跨平台与开源设计、ADR |
 | [`docs/03-视觉与交互规范.md`](docs/03-视觉与交互规范.md) | 流程图布局、节点卡解剖、状态下色 token、执行流条目规范、交互、无障碍 |
 | [`docs/04-路线图与验收.md`](docs/04-路线图与验收.md) | M0–M4 里程碑、每档可验证验收项、风险清单、拆卡建议 |
+| [`docs/05-工程落地记录.md`](docs/05-工程落地记录.md) | Tauri 2 工程实际结构、命令面、Rust 与原型数据对照、本机构建坑（macOS 27 ld）、实测记录 |
 
 ## 三句话说清
 
@@ -40,4 +50,4 @@ open index.html          # 或直接在 Hermes 预览窗看
 
 ## 下一步
 
-项目负责人评审文档 → 按 `docs/04-路线图与验收.md` 拆小卡开工（M0 数据探针）。
+M0/M1 已落地（探针 + 桌面壳出图）。按 `docs/04-路线图与验收.md` 继续：M2 执行流打磨（实时刷新节流、空白/断连兜底）→ M3 打包与首发（签名/公证、README 英文版）→ M4 跨平台 CI 矩阵（Windows/Linux）。

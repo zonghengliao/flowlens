@@ -1,0 +1,266 @@
+//! Serde data model shared by Tauri commands, the probe CLI and (via JSON) the frontend.
+use serde::{Deserialize, Serialize};
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct StatusCount {
+    pub status: String,
+    pub count: i64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardInfo {
+    pub slug: String,
+    pub path: String,
+    pub statuses: Vec<StatusCount>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectInfo {
+    pub id: String,
+    pub slug: String,
+    pub name: String,
+    pub primary_path: String,
+    pub board_slug: String,
+    pub profile: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Run {
+    pub id: i64,
+    pub profile: String,
+    pub status: String,
+    pub outcome: String,
+    pub started_at: Option<i64>,
+    pub ended_at: Option<i64>,
+    pub summary: String,
+    pub error: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Ev {
+    pub kind: String,
+    pub label: String,
+    pub tone: String,
+    pub ts: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<i64>,
+    pub detail: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Comment {
+    pub author: String,
+    pub ts: i64,
+    pub body: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Node {
+    pub id: String,
+    pub title: String,
+    pub status: String,
+    pub assignee: String,
+    pub created_at: i64,
+    pub started_at: Option<i64>,
+    pub completed_at: Option<i64>,
+    pub current_run_id: Option<i64>,
+    pub failures: i64,
+    pub run_count: i64,
+    pub boundary: bool,
+    /// tasks.status says running but the current run is already closed (zombie claim).
+    pub orphan: bool,
+    pub body: String,
+    pub workspace: String,
+    pub branch: String,
+    pub summary: String,
+    pub runs: Vec<Run>,
+    pub events: Vec<Ev>,
+    pub comments: Vec<Comment>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Edge {
+    pub source: String,
+    pub target: String,
+    pub boundary: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct Stats {
+    pub ok: i64,
+    pub failed: i64,
+    pub running: i64,
+    pub note: i64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Info {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exit: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tail: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub added: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub removed: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<i64>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Item {
+    /// "tool" | "note"
+    pub kind: String,
+    pub id: String,
+    pub ts: f64,
+    /// "ok" | "failed" | "running"
+    pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub full: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dur: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub info: Option<Info>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionMeta {
+    pub last_activity_at: f64,
+    pub last_activity_desc: String,
+    pub message_count: i64,
+    pub tool_call_count: i64,
+    pub ended: bool,
+    pub model: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Activity {
+    pub task_id: String,
+    pub run_id: Option<i64>,
+    pub session_id: String,
+    pub db: String,
+    pub items: Vec<Item>,
+    pub stats: Stats,
+    pub total: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session: Option<SessionMeta>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Flow {
+    pub board: String,
+    pub board_path: String,
+    pub project: ProjectInfo,
+    pub generated_at: f64,
+    pub nodes: Vec<Node>,
+    pub edges: Vec<Edge>,
+    pub activity: Option<Activity>,
+}
+
+pub fn now_ts() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
+}
+
+// ---------- human labels (match prototype/build_data.py) ----------
+
+pub fn status_label(s: &str) -> &'static str {
+    match s {
+        "triage" => "待分诊",
+        "todo" => "待办",
+        "scheduled" => "已排期",
+        "ready" => "就绪",
+        "running" => "执行中",
+        "blocked" => "阻塞",
+        "review" => "待审",
+        "done" => "已完成",
+        "archived" => "已归档",
+        _ => "未知",
+    }
+}
+
+pub fn event_label(kind: &str) -> &'static str {
+    match kind {
+        "created" => "创建任务",
+        "dependency_wait" => "等待依赖",
+        "promoted" => "进入就绪",
+        "claimed" => "领取任务",
+        "spawned" => "启动 worker",
+        "owner_admitted" => "会话就绪",
+        "worker_bound" => "绑定 worker",
+        "worker_result" => "worker 返回",
+        "worker_lost" => "worker 失联",
+        "completed" => "完成",
+        "crashed" => "崩溃",
+        "timed_out" => "超时",
+        "gave_up" => "放弃",
+        "reclaimed" => "回收",
+        "rate_limited" => "限流",
+        "blocked" => "阻塞",
+        "unblocked" => "解除阻塞",
+        "block_loop_detected" => "检测到阻塞循环",
+        "commented" => "评论",
+        "edited" => "编辑",
+        "linked" => "建立依赖",
+        "unlinked" => "解除依赖",
+        "specified" => "补充说明",
+        "decomposed" => "拆分子任务",
+        "status" => "状态变更",
+        "attached" => "添加附件",
+        "respawn_guarded" => "重试守卫",
+        "terminal_worker_reaped" => "清理 worker",
+        "archived" => "归档",
+        _ => "事件",
+    }
+}
+
+pub fn event_tone(kind: &str) -> &'static str {
+    match kind {
+        "completed" | "worker_result" => "ok",
+        "crashed" | "timed_out" | "gave_up" | "worker_lost" | "block_loop_detected" | "blocked" => "bad",
+        "dependency_wait" | "reclaimed" | "rate_limited" | "respawn_guarded" | "terminal_worker_reaped" => "warn",
+        "promoted" | "claimed" | "owner_admitted" | "spawned" | "worker_bound" | "status" | "unblocked"
+        | "worker_started" => "info",
+        _ => "neutral",
+    }
+}
+
+pub fn run_label(outcome: &str, status: &str) -> String {
+    let key = if outcome.is_empty() { status } else { outcome };
+    match key {
+        "completed" => "完成".into(),
+        "running" => "执行中".into(),
+        "review_requested" => "待审".into(),
+        "rate_limited" => "限流".into(),
+        "blocked" => "阻塞".into(),
+        "reclaimed" => "回收".into(),
+        "scheduled" => "已排期".into(),
+        "crashed" => "崩溃".into(),
+        "timed_out" => "超时".into(),
+        "gave_up" => "放弃".into(),
+        "spawn_failed" => "启动失败".into(),
+        "cancelled" => "取消".into(),
+        other => other.to_string(),
+    }
+}

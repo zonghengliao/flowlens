@@ -1,0 +1,37 @@
+[package]
+name = "hermes-flow"
+version = "0.1.0"
+description = "Hermes Flow - kanban flow monitor for Hermes Agent"
+authors = ["laoliu"]
+edition = "2021"
+license = "MIT"
+
+[lib]
+name = "hermes_flow_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "hermes-flow"
+path = "src/main.rs"
+
+[[bin]]
+name = "hermes-flow-probe"
+path = "src/bin/probe.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.44", features = ["bundled"] }
+
+# rustc strips after linking when strip != none, and that post-link step
+# re-creates the macOS 27 ld string-pool misalignment fixed by
+# scripts/linkwrap.py. So release must not strip (see docs/05).
+[profile.release]
+strip = "none"
+
+[profile.release.build-override]
+strip = "none"

@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hermes Flow · 流程图监控</title>
+</head>
+<body>
+<div class="app">
+  <header class="topbar" data-tauri-drag-region>
+    <div class="brand" data-tauri-drag-region>
+      <svg class="logo" viewBox="0 0 24 24" width="25" height="25" aria-hidden="true">
+        <defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#4A6274"/><stop offset="1" stop-color="#89ABC2"/></linearGradient></defs>
+        <rect x="1" y="1" width="22" height="22" rx="6.5" fill="url(#lg)"/>
+        <path d="M6 8.4h4.3a2.2 2.2 0 0 1 0 4.4H9.6a2.2 2.2 0 0 0 0 4.4H14" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/>
+        <circle cx="17.3" cy="8.4" r="1.55" fill="#fff"/><circle cx="17.3" cy="17.2" r="1.55" fill="#fff"/>
+      </svg>
+      <span class="brand-name" data-tauri-drag-region>Hermes Flow</span>
+    </div>
+    <div class="crumb" id="crumb"></div>
+    <div class="spacer" data-tauri-drag-region></div>
+    <div class="overview" id="overview" data-tauri-drag-region></div>
+    <div class="upd" id="upd" data-tauri-drag-region title="只读直读 kanban.db + 会话库，不写任何 Hermes 数据"><i></i>只读 · <span id="syncTxt">同步中…</span></div>
+    <button class="iconbtn" id="themeBtn" title="切换主题">☾</button>
+  </header>
+
+  <div class="filterbar">
+    <div class="chips" id="chips"></div>
+    <div class="spacer"></div>
+    <label class="search">
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <input id="q" placeholder="搜索任务标题 / 编号" autocomplete="off" spellcheck="false">
+    </label>
+    <button class="btn" id="focusRun"><span style="color:var(--st-running)">◎</span> 聚焦执行中 <kbd>R</kbd></button>
+  </div>
+
+  <main class="stage">
+    <div class="canvas" id="canvas">
+      <div class="viewport" id="viewport">
+        <svg id="edges" xmlns="http://www.w3.org/2000/svg"></svg>
+        <div id="nodes"></div>
+      </div>
+    </div>
+    <div class="legend" id="legend"></div>
+    <div class="zoomctl">
+      <button id="zOut" title="缩小">−</button>
+      <span class="pct" id="zoomPct">100%</span>
+      <button id="zIn" title="放大">+</button>
+      <button id="zFit" title="适应画布 (F)">⛶</button>
+    </div>
+    <aside class="drawer" id="drawer"></aside>
+  </main>
+</div>
+<div class="toast" id="toast"></div>
+<script type="module" src="/src/main.js"></script>
+</body>
+</html>

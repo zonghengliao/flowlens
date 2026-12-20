@@ -1,0 +1,641 @@
+//! Read-only access to Hermes data: kanban boards, projects, flow graph, activity.
+use crate::activity::build_activity;
+use crate::model::*;
+use crate::text::{ev_detail, trim_chars};
+use rusqlite::{params, Connection, OpenFlags};
+use std::collections::{BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+
+const BAD_OUTCOMES: [&str; 7] = [
+    "crashed",
+    "timed_out",
+    "gave_up",
+    "spawn_failed",
+    "rate_limited",
+    "blocked",
+    "reclaimed",
+];
+
+pub fn hermes_home() -> PathBuf {
+    // NOTE: Hermes sets HERMES_HOME to the active *profile* dir, which is not where
+    // kanban boards live. Only honour our own override; default to ~/.hermes.
+    if let Ok(v) = std::env::var("HERMES_FLOW_HOME") {
+        if !v.trim().is_empty() {
+            return PathBuf::from(v.trim());
+        }
+    }
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/".into());
+    PathBuf::from(home).join(".hermes")
+}
+
+pub fn board_db_path(board: &str) -> PathBuf {
+    let h = hermes_home();
+    if board.is_empty() || board == "default" {
+        h.join("kanban.db")
+    } else {
+        h.join("kanban").join("boards").join(board).join("kanban.db")
+    }
+}
+
+pub fn open_ro(path: &Path) -> Result<Connection, String> {
+    if !path.exists() {
+        return Err(format!("数据库不存在：{}", path.display()));
+    }
+    let c = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)
+        .map_err(|e| format!("打开 {} 失败：{e}", path.display()))?;
+    c.execute_batch("PRAGMA query_only=ON; PRAGMA busy_timeout=3000;")
+        .map_err(|e| format!("设置只读失败：{e}"))?;
+    Ok(c)
+}
+
+fn require_tables(con: &Connection, names: &[&str]) -> Result<(), String> {
+    let mut stmt = con
+        .prepare("SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?")
+        .map_err(|e| e.to_string())?;
+    for n in names {
+        let c: i64 = stmt.query_row(params![n], |r| r.get(0)).unwrap_or(0);
+        if c == 0 {
+            return Err(format!("schema 自检失败：缺少表 {}", n));
+        }
+    }
+    Ok(())
+}
+
+// ---------- boards ----------
+
+pub fn list_boards() -> Result<Vec<BoardInfo>, String> {
+    let h = hermes_home();
+    let mut paths: Vec<(String, PathBuf)> = Vec::new();
+    let def = h.join("kanban.db");
+    if def.exists() {
+        paths.push(("default".into(), def));
+    }
+    if let Ok(rd) = std::fs::read_dir(h.join("kanban").join("boards")) {
+        let mut dirs: Vec<(String, PathBuf)> = rd
+            .filter_map(|e| e.ok())
+            .map(|e| {
+                let p = e.path().join("kanban.db");
+                (e.file_name().to_string_lossy().to_string(), p)
+            })
+            .filter(|(_, p)| p.exists())
+            .collect();
+        dirs.sort_by(|a, b| a.0.cmp(&b.0));
+        paths.extend(dirs);
+    }
+    let mut out = Vec::new();
+    for (slug, path) in paths {
+        let mut statuses = Vec::new();
+        if let Ok(con) = open_ro(&path) {
+            if let Ok(mut stmt) = con.prepare("SELECT status, count(*) FROM tasks GROUP BY status ORDER BY count(*) DESC") {
+                if let Ok(rows) = stmt.query_map([], |r| {
+                    Ok(StatusCount { status: r.get(0)?, count: r.get(1)? })
+                }) {
+                    statuses = rows.flatten().collect();
+                }
+            }
+        }
+        out.push(BoardInfo { slug, path: path.display().to_string(), statuses });
+    }
+    Ok(out)
+}
+
+// ---------- projects ----------
+
+pub fn list_projects(board: &str) -> Result<Vec<ProjectInfo>, String> {
+    let h = hermes_home();
+    let mut out: Vec<ProjectInfo> = Vec::new();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut rd_entries: Vec<PathBuf> = std::fs::read_dir(h.join("profiles"))
+        .map(|rd| rd.filter_map(|e| e.ok()).map(|e| e.path().join("projects.db")).filter(|p| p.exists()).collect())
+        .unwrap_or_default();
+    rd_entries.sort();
+    for pdb in rd_entries {
+        let profile = pdb
+            .parent()
+            .and_then(|p| p.file_name())
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let Ok(con) = open_ro(&pdb) else { continue };
+        let Ok(mut stmt) = con.prepare("SELECT id, slug, name, primary_path, board_slug FROM projects") else {
+            continue;
+        };
+        let Ok(rows) = stmt.query_map([], |r| {
+            Ok(ProjectInfo {
+                id: r.get::<_, String>(0)?,
+                slug: r.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                name: r.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                primary_path: r.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                board_slug: r.get::<_, Option<String>>(4)?.unwrap_or_default(),
+                profile: String::new(),
+            })
+        }) else {
+            continue;
+        };
+        for mut p in rows.flatten() {
+            let bs = if p.board_slug.is_empty() { board.to_string() } else { p.board_slug.clone() };
+            if bs != board && !p.board_slug.is_empty() {
+                continue;
+            }
+            // don't leak projects registered only on other boards
+            if p.board_slug.is_empty() && board != "default" {
+                continue;
+            }
+            if !seen.insert(p.id.clone()) {
+                continue;
+            }
+            p.board_slug = bs;
+            p.profile = profile.clone();
+            out.push(p);
+        }
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(out)
+}
+
+fn find_project(project_id: &str, board: &str) -> ProjectInfo {
+    let fallback = ProjectInfo {
+        id: project_id.to_string(),
+        slug: project_id.to_string(),
+        name: project_id.to_string(),
+        primary_path: String::new(),
+        board_slug: board.to_string(),
+        profile: String::new(),
+    };
+    list_projects(board)
+        .ok()
+        .and_then(|v| v.into_iter().find(|p| p.id == project_id))
+        .unwrap_or(fallback)
+}
+
+// ---------- flow ----------
+
+#[derive(Debug, Clone)]
+struct TaskRow {
+    id: String,
+    title: String,
+    body: String,
+    status: String,
+    assignee: String,
+    created_at: i64,
+    started_at: Option<i64>,
+    completed_at: Option<i64>,
+    current_run_id: Option<i64>,
+    workspace: String,
+    branch: String,
+}
+
+const TASK_COLS: &str = "id,title,coalesce(body,''),status,coalesce(assignee,''),coalesce(created_at,0),\
+started_at,completed_at,current_run_id,\
+coalesce(workspace_path,''),coalesce(branch_name,'')";
+
+fn map_task(r: &rusqlite::Row) -> rusqlite::Result<TaskRow> {
+    Ok(TaskRow {
+        id: r.get(0)?,
+        title: r.get::<_, Option<String>>(1)?.unwrap_or_default(),
+        body: r.get(2)?,
+        status: r.get::<_, Option<String>>(3)?.unwrap_or_default(),
+        assignee: r.get(4)?,
+        created_at: r.get(5)?,
+        started_at: r.get(6)?,
+        completed_at: r.get(7)?,
+        current_run_id: r.get(8)?,
+        workspace: r.get(9)?,
+        branch: r.get(10)?,
+    })
+}
+
+fn qmarks(n: usize) -> String {
+    std::iter::repeat("?").take(n).collect::<Vec<_>>().join(",")
+}
+
+pub fn get_flow(board: &str, project_id: &str) -> Result<Flow, String> {
+    let board_db = board_db_path(board);
+    let k = open_ro(&board_db)?;
+    require_tables(&k, &["tasks", "task_links", "task_runs", "task_events", "task_comments"])?;
+
+    let project = find_project(project_id, board);
+
+    // tasks in project + boundary nodes
+    let trows: Vec<TaskRow> = {
+        let mut stmt = k
+            .prepare(&format!("SELECT {} FROM tasks WHERE project_id=? ORDER BY created_at", TASK_COLS))
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![project_id], map_task)
+            .map_err(|e| format!("tasks 查询失败：{e}"))?;
+        rows.flatten().collect()
+    };
+    let ids: BTreeSet<String> = trows.iter().map(|t| t.id.clone()).collect();
+
+    let mut edges: Vec<Edge> = Vec::new();
+    let mut boundary_ids: BTreeSet<String> = BTreeSet::new();
+    {
+        let mut stmt = k.prepare("SELECT parent_id, child_id FROM task_links").map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .map_err(|e| e.to_string())?;
+        for (p, c) in rows.flatten() {
+            let pi = ids.contains(&p);
+            let ci = ids.contains(&c);
+            if pi || ci {
+                edges.push(Edge { source: p.clone(), target: c.clone(), boundary: pi != ci });
+                if !pi {
+                    boundary_ids.insert(p);
+                }
+                if !ci {
+                    boundary_ids.insert(c);
+                }
+            }
+        }
+    }
+
+    let mut brows: Vec<TaskRow> = Vec::new();
+    if !boundary_ids.is_empty() {
+        let bl: Vec<&String> = boundary_ids.iter().collect();
+        let sql = format!(
+            "SELECT {} FROM tasks WHERE id IN ({})",
+            TASK_COLS,
+            qmarks(bl.len())
+        );
+        let mut stmt = k.prepare(&sql).map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(rusqlite::params_from_iter(bl.iter()), map_task)
+            .map_err(|e| e.to_string())?;
+        brows = rows.flatten().collect();
+    }
+
+    let mut all_ids: Vec<String> = ids.union(&boundary_ids).cloned().collect();
+    all_ids.sort();
+
+    let mut runs_by: HashMap<String, Vec<Run>> = HashMap::new();
+    let mut ev_by: HashMap<String, Vec<Ev>> = HashMap::new();
+    let mut cm_by: HashMap<String, Vec<Comment>> = HashMap::new();
+    let mut owner_adm: HashMap<(String, i64), String> = HashMap::new();
+
+    if !all_ids.is_empty() {
+        let q = qmarks(all_ids.len());
+
+        {
+            let sql = format!(
+                "SELECT id,task_id,coalesce(profile,''),status,coalesce(outcome,''),started_at,ended_at,\
+                 coalesce(summary,''),coalesce(error,'') FROM task_runs WHERE task_id IN ({}) ORDER BY started_at",
+                q
+            );
+            let mut stmt = k.prepare(&sql).map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(rusqlite::params_from_iter(all_ids.iter()), |r| {
+                    Ok((
+                        r.get::<_, String>(1)?,
+                        Run {
+                            id: r.get(0)?,
+                            profile: r.get(2)?,
+                            status: r.get(3)?,
+                            outcome: r.get(4)?,
+                            started_at: r.get(5)?,
+                            ended_at: r.get(6)?,
+                            summary: trim_chars(&r.get::<_, String>(7)?, 600),
+                            error: trim_chars(&r.get::<_, String>(8)?, 300),
+                        },
+                    ))
+                })
+                .map_err(|e| e.to_string())?;
+            for (tid, run) in rows.flatten() {
+                runs_by.entry(tid).or_default().push(run);
+            }
+        }
+
+        {
+            let sql = format!(
+                "SELECT id,task_id,run_id,kind,payload,coalesce(created_at,0) FROM task_events \
+                 WHERE task_id IN ({}) AND kind!='heartbeat' ORDER BY id",
+                q
+            );
+            let mut stmt = k.prepare(&sql).map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(rusqlite::params_from_iter(all_ids.iter()), |r| {
+                    Ok((
+                        r.get::<_, String>(1)?,
+                        r.get::<_, Option<i64>>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, Option<String>>(4)?,
+                        r.get::<_, i64>(5)?,
+                    ))
+                })
+                .map_err(|e| e.to_string())?;
+            for (tid, run_id, kind, payload_raw, ts) in rows.flatten() {
+                let payload: serde_json::Value = payload_raw
+                    .as_deref()
+                    .and_then(|s| serde_json::from_str(s).ok())
+                    .unwrap_or(serde_json::Value::Null);
+                if kind == "owner_admitted" {
+                    if let (Some(rid), Some(raw)) = (run_id, payload_raw.as_deref()) {
+                        owner_adm.insert((tid.clone(), rid), raw.to_string());
+                    }
+                }
+                let map = payload.as_object().cloned().unwrap_or_default();
+                ev_by.entry(tid).or_default().push(Ev {
+                    label: event_label(&kind).to_string(),
+                    tone: event_tone(&kind).to_string(),
+                    ts,
+                    run_id,
+                    detail: ev_detail(&kind, &map),
+                    kind,
+                });
+            }
+        }
+
+        {
+            let sql = format!(
+                "SELECT task_id,coalesce(author,''),coalesce(body,''),coalesce(created_at,0) FROM task_comments \
+                 WHERE task_id IN ({}) ORDER BY created_at",
+                q
+            );
+            let mut stmt = k.prepare(&sql).map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(rusqlite::params_from_iter(all_ids.iter()), |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        Comment {
+                            author: r.get(1)?,
+                            ts: r.get(3)?,
+                            body: trim_chars(&r.get::<_, String>(2)?, 1200),
+                        },
+                    ))
+                })
+                .map_err(|e| e.to_string())?;
+            for (tid, c) in rows.flatten() {
+                cm_by.entry(tid).or_default().push(c);
+            }
+        }
+    }
+
+    let mut nodes: Vec<Node> = Vec::new();
+    for r in trows.iter().chain(brows.iter()) {
+        let runs = runs_by.remove(&r.id).unwrap_or_default();
+        let failures = runs.iter().filter(|x| BAD_OUTCOMES.contains(&x.outcome.as_str())).count() as i64;
+        let summary = runs
+            .iter()
+            .rev()
+            .find(|x| x.outcome == "completed" && !x.summary.is_empty())
+            .map(|x| x.summary.clone())
+            .or_else(|| {
+                runs.last().and_then(|x| {
+                    if BAD_OUTCOMES.contains(&x.outcome.as_str()) && !x.error.is_empty() {
+                        Some(x.error.clone())
+                    } else if !x.summary.is_empty() {
+                        Some(x.summary.clone())
+                    } else {
+                        None
+                    }
+                })
+            })
+            .unwrap_or_default();
+
+        let orphan = r.status == "running"
+            && match r.current_run_id {
+                Some(cr) => runs.iter().find(|x| x.id == cr).map(|x| x.ended_at.is_some()).unwrap_or(false),
+                None => false,
+            };
+
+        let mut events = ev_by.remove(&r.id).unwrap_or_default();
+        if events.len() > 60 {
+            events = events.split_off(events.len() - 60);
+        }
+
+        nodes.push(Node {
+            id: r.id.clone(),
+            title: r.title.clone(),
+            status: r.status.clone(),
+            assignee: r.assignee.clone(),
+            created_at: r.created_at,
+            started_at: r.started_at,
+            completed_at: r.completed_at,
+            current_run_id: r.current_run_id,
+            failures,
+            run_count: runs.len() as i64,
+            boundary: boundary_ids.contains(&r.id),
+            orphan,
+            body: trim_chars(&r.body, 1500),
+            workspace: r.workspace.clone(),
+            branch: r.branch.clone(),
+            summary: trim_chars(&summary, 400),
+            runs,
+            events,
+            comments: cm_by.remove(&r.id).unwrap_or_default(),
+        });
+    }
+
+    // activity for the (single) live running task
+    let mut activity: Option<Activity> = None;
+    for n in &nodes {
+        if n.status != "running" || n.orphan {
+            continue;
+        }
+        let Some(cr) = n.current_run_id else { continue };
+        let Some(raw) = owner_adm.get(&(n.id.clone(), cr)) else { continue };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(raw) else { continue };
+        let db = v.get("db").and_then(|x| x.as_str()).unwrap_or("");
+        let sid = v.get("session_id").and_then(|x| x.as_str()).unwrap_or("");
+        let sdb = PathBuf::from(db);
+        if sid.is_empty() || db.is_empty() || !sdb.exists() {
+            continue;
+        }
+        match build_activity(&sdb, sid, &n.workspace) {
+            Ok((items, stats, sess)) => {
+                activity = Some(Activity {
+                    task_id: n.id.clone(),
+                    run_id: Some(cr),
+                    session_id: sid.to_string(),
+                    db: sdb.display().to_string(),
+                    total: items.len(),
+                    items,
+                    stats,
+                    session: sess,
+                });
+                break;
+            }
+            Err(_) => continue,
+        }
+    }
+
+    Ok(Flow {
+        board: board.to_string(),
+        board_path: board_db.display().to_string(),
+        project,
+        generated_at: now_ts(),
+        nodes,
+        edges,
+        activity,
+    })
+}
+
+// ---------- revision fingerprint (cheap poll) ----------
+
+fn hash_str(s: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    s.hash(&mut h);
+    format!("{:016x}", h.finish())
+}
+
+pub fn flow_rev(board: &str, project_id: &str) -> Result<String, String> {
+    let k = open_ro(&board_db_path(board))?;
+    let mut s = String::new();
+
+    // per-status counts of project tasks
+    let st: Option<String> = k
+        .query_row(
+            "SELECT group_concat(st||':'||c, ',') FROM (SELECT status AS st, count(*) AS c FROM tasks WHERE project_id=? GROUP BY status ORDER BY status)",
+            params![project_id],
+            |r| r.get(0),
+        )
+        .unwrap_or(None);
+    s.push_str(&st.unwrap_or_default());
+    s.push('|');
+
+    for (label, sql) in [
+        ("ev", "SELECT count(*)||':'||coalesce(max(id),0) FROM task_events"),
+        ("run", "SELECT count(*)||':'||coalesce(max(id),0) FROM task_runs"),
+        ("cm", "SELECT count(*)||':'||coalesce(max(id),0) FROM task_comments"),
+        ("lk", "SELECT count(*)||':'||coalesce(max(rowid),0) FROM task_links"),
+        ("tk", "SELECT count(*)||':'||coalesce(max(length(coalesce(title,''))+length(coalesce(completed_at,''))+length(coalesce(result,''))),0) FROM tasks"),
+    ] {
+        let v: String = k.query_row(sql, [], |r| r.get(0)).unwrap_or_default();
+        s.push_str(label);
+        s.push('=');
+        s.push_str(&v);
+        s.push('|');
+    }
+
+    // live session delta
+    let live: Option<(String, Option<i64>, String)> = k
+        .query_row(
+            "SELECT id, current_run_id, coalesce(workspace_path,'') FROM tasks WHERE project_id=? AND status='running' AND current_run_id IS NOT NULL",
+            params![project_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .ok();
+    if let Some((tid, Some(crid), _ws)) = live {
+        let raw: Option<String> = k
+            .query_row(
+                "SELECT payload FROM task_events WHERE task_id=? AND kind='owner_admitted' AND run_id=? ORDER BY id DESC LIMIT 1",
+                params![tid, crid],
+                |r| r.get(0),
+            )
+            .ok();
+        if let Some(raw) = raw {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+                let db = v.get("db").and_then(|x| x.as_str()).unwrap_or("");
+                let sid = v.get("session_id").and_then(|x| x.as_str()).unwrap_or("");
+                if !sid.is_empty() && !db.is_empty() {
+                    let sdb = PathBuf::from(db);
+                    if sdb.exists() {
+                        if let Ok(sc) = open_ro(&sdb) {
+                            let m: String = sc
+                                .query_row(
+                                    "SELECT count(*)||':'||coalesce(max(id),0) FROM messages WHERE session_id=? AND active=1",
+                                    params![sid],
+                                    |r| r.get(0),
+                                )
+                                .unwrap_or_default();
+                            let sr: String = sc
+                                .query_row(
+                                    "SELECT coalesce(last_activity_at,0)||':'||coalesce(last_activity_description,'')||':'||coalesce(message_count,0)||':'||coalesce(ended_at,'') FROM sessions WHERE id=?",
+                                    params![sid],
+                                    |r| r.get(0),
+                                )
+                                .unwrap_or_default();
+                            s.push_str("ms=");
+                            s.push_str(&m);
+                            s.push_str("|se=");
+                            s.push_str(&sr);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(hash_str(&s))
+}
+
+// ---------- probe helpers ----------
+
+/// Latest owner_admitted session for a task (any run), used by the probe CLI.
+pub fn task_session(board: &str, task_id: &str) -> Result<Option<(i64, PathBuf, String, String)>, String> {
+    let k = open_ro(&board_db_path(board))?;
+    let row: Option<(Option<i64>, String)> = k
+        .query_row(
+            "SELECT run_id, payload FROM task_events WHERE task_id=? AND kind='owner_admitted' ORDER BY id DESC LIMIT 1",
+            params![task_id],
+            |r| Ok((r.get(0)?, r.get::<_, Option<String>>(1)?.unwrap_or_default())),
+        )
+        .ok();
+    let workspace: String = k
+        .query_row("SELECT coalesce(workspace_path,'') FROM tasks WHERE id=?", params![task_id], |r| r.get(0))
+        .unwrap_or_default();
+    if let Some((run_id, raw)) = row {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+            let db = v.get("db").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            let sid = v.get("session_id").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            if !db.is_empty() && !sid.is_empty() {
+                return Ok(Some((run_id.unwrap_or(0), PathBuf::from(db), sid, workspace)));
+            }
+        }
+    }
+    Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    fn home_or_skip() -> Option<PathBuf> {
+        let h = hermes_home().join("kanban/boards/dev/kanban.db");
+        if h.exists() { Some(h) } else { None }
+    }
+
+    #[test]
+    fn flow_shape_matches_live_board() {
+        let Some(_) = home_or_skip() else { return };
+        let boards = list_boards().unwrap();
+        assert!(boards.iter().any(|b| b.slug == "dev"));
+        let projects = list_projects("dev").unwrap();
+        let Some(p) = projects.iter().find(|p| p.id == "p_demo") else { return };
+        assert_eq!(p.name, "Demo Project");
+        let f = get_flow("dev", "p_demo").unwrap();
+        let boundary = f.nodes.iter().filter(|n| n.boundary).count();
+        let archived = f.nodes.iter().filter(|n| !n.boundary && n.status == "archived").count();
+        let visible = f.nodes.len() - archived;
+        eprintln!(
+            "nodes={} boundary={} archived={} visible={} edges={} projectEdges={} activity={:?}",
+            f.nodes.len(),
+            boundary,
+            archived,
+            visible,
+            f.edges.len(),
+            f.edges.iter().filter(|e| !e.boundary).count(),
+            f.activity.as_ref().map(|a| (a.total, a.stats.clone()))
+        );
+        assert_eq!(boundary, 1);
+        assert_eq!(archived, 1);
+        assert_eq!(visible, 22);
+        assert_eq!(f.edges.iter().filter(|e| !e.boundary).count(), 20);
+        if let Some(a) = &f.activity {
+            assert!(a.total > 0);
+            assert!(a.session.is_some());
+        }
+    }
+
+    #[test]
+    fn flow_rev_changes_on_nothing_is_stable_and_is_fast() {
+        let Some(_) = home_or_skip() else { return };
+        let t = Instant::now();
+        let a = flow_rev("dev", "p_demo").unwrap();
+        let b = flow_rev("dev", "p_demo").unwrap();
+        let ms = t.elapsed().as_millis();
+        eprintln!("flow_rev pair took {} ms", ms);
+        assert_eq!(a, b);
+        assert!(ms < 2000, "flow_rev too slow: {} ms", ms);
+    }
+}
