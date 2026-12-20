@@ -20,7 +20,7 @@
     <div class="crumb" id="crumb"></div>
     <div class="spacer" data-tauri-drag-region></div>
     <div class="overview" id="overview" role="button" tabindex="0" title="项目进度 · 点击查看项目体检（I）"></div>
-    <div class="upd" id="upd" data-tauri-drag-region title="只读：不写任何 Hermes 数据"><i></i><span id="srcTxt">本地只读</span> · <span id="syncTxt">同步中…</span></div>
+    <div class="upd" id="upd" data-tauri-drag-region title="默认只读；只有在「新建任务」对话框里提交时，才会经本机 Hermes 写入 kanban"><i></i><span id="srcTxt">本地只读</span> · <span id="syncTxt">同步中…</span></div>
     <button class="livebtn alertbtn" id="alertBtn" title="动态与提醒：任务开始 / 阻塞 / 完成 / 超时（N）">
       <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 8-3 8h18s-3-1-3-8"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg>
       <b id="alertCnt" hidden>0</b><span>动态</span>
@@ -56,6 +56,7 @@
       <span class="qcount" id="qCount"></span>
     </label>
     <button class="btn" id="focusRun" title="聚焦执行中任务（R）"><span style="color:var(--st-running)">◎</span> 聚焦执行中 <kbd>R</kbd></button>
+    <button class="btn primary" id="newTaskBtn" title="新建 kanban 任务：填写对话框，由本机 Hermes 写入当前看板（C）"><span>＋</span> 新建任务 <kbd>C</kbd></button>
     <button class="btn" id="exportBtn" title="导出流程图：PNG (E) / SVG (⇧E) / Markdown (⇧M) / Mermaid / CSV">⤓ 导出 <kbd>E</kbd></button>
   </div>
 
@@ -203,7 +204,7 @@
     <div class="mh">
       <div>
         <div class="mt" id="helpTitle">快捷键与操作帮助</div>
-        <div class="ms">FlowLens 流镜 · 只读监控 Hermes kanban 流程</div>
+        <div class="ms">FlowLens 流镜 · 监控 Hermes kanban 流程（默认只读，新建任务经本机 Hermes 写入）</div>
       </div>
       <button class="mx" id="helpX" title="关闭 (Esc)">×</button>
     </div>
@@ -218,6 +219,7 @@
         <div class="krow"><kbd>O</kbd><span>项目总览（跨项目）</span></div>
         <div class="krow"><kbd>N</kbd><span>动态与提醒</span></div>
         <div class="krow"><kbd>M</kbd><span>缩略图开关</span></div>
+        <div class="krow"><kbd>C</kbd><span>新建 kanban 任务（填写对话框 → 由本机 Hermes 创建）</span></div>
         <div class="krow"><kbd>方向键</kbd><span>在节点间移动并查看详情</span></div>
         <div class="krow"><kbd>Enter</kbd><span>定位当前节点并居中</span></div>
         <div class="krow"><kbd>Esc</kbd><span>关闭弹窗 / 抽屉 / 菜单</span></div>
@@ -245,9 +247,10 @@
         <div class="krow"><kbd>执行流</kbd><span>运行中任务卡片下方显示实时执行流末尾 5 条；僵尸认领不显示</span></div>
         <div class="krow"><kbd>连接</kbd><span>右上角「本地 / 远程」可切换数据源；远程只走 HTTP API，令牌仅存本地 600 权限文件</span></div>
         <div class="krow"><kbd>灵动岛</kbd><span>顶栏「灵动岛」切换为置顶悬浮小窗，可拖动到任意位置</span></div>
+        <div class="krow"><kbd>新建任务</kbd><span>筛选栏「＋ 新建任务」：标题必填，可选负责人 / 项目 / 说明；提交时调用本机 Hermes 官方 kanban 命令写入并自动定位新节点。仅本地模式可用，远程模式只读</span></div>
       </div>
     </div>
-    <div class="mf"><span class="ihint">只读 · 不写任何 Hermes 数据 · 按 ? 或 Esc 关闭</span></div>
+    <div class="mf"><span class="ihint">默认只读 · 仅「新建任务」经本机 Hermes 写入 · 按 ? 或 Esc 关闭</span></div>
   </div>
 </div>
 <div class="modal-mask" id="insightMask" hidden>
@@ -318,6 +321,42 @@
       <div class="gsres" id="gsBody"></div>
     </div>
     <div class="mf"><span class="ihint">只读 · 点击结果切换项目并定位 · 按 G 或 Esc 关闭</span></div>
+  </div>
+</div>
+<div class="modal-mask" id="newMask" hidden>
+  <div class="modal newtask" role="dialog" aria-modal="true" aria-labelledby="newTitle">
+    <div class="mh">
+      <div>
+        <div class="mt" id="newTitle">新建 kanban 任务</div>
+        <div class="ms" id="newSub">由本机 Hermes 写入当前看板</div>
+      </div>
+      <button class="mx" id="newX" title="关闭 (Esc)">×</button>
+    </div>
+    <div class="mb">
+      <div class="fields">
+        <label>标题 <span class="hint">必填 · 最多 200 字</span>
+          <input id="newTaskTitle" maxlength="200" placeholder="一句话说清要做什么" autocomplete="off" spellcheck="false">
+        </label>
+        <label>说明 <span class="hint">可选 · 背景 / 验收标准 / 相关文件</span>
+          <textarea id="newTaskBody" rows="4" maxlength="4000" placeholder="写清楚交付物和验收口径，Hermes 执行卡时会读到" spellcheck="false"></textarea>
+        </label>
+        <div class="frow">
+          <label>负责人 <span class="hint">可选</span>
+            <select id="newTaskAssignee"></select>
+          </label>
+          <label>项目 <span class="hint">可选 · 关联后自动建 worktree</span>
+            <select id="newTaskProject"></select>
+          </label>
+        </div>
+      </div>
+      <div class="testres" id="newTaskRes" hidden></div>
+    </div>
+    <div class="mf">
+      <span class="ihint" id="newTaskHint">写入目标：当前看板 · 提交后由本机 Hermes（hermes kanban create）创建</span>
+      <div class="spacer"></div>
+      <button class="btn" id="newTaskCancel">取消</button>
+      <button class="btn primary" id="newTaskGo">创建任务</button>
+    </div>
   </div>
 </div>
 <div class="toast" id="toast"></div>

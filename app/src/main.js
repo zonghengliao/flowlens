@@ -1114,6 +1114,14 @@ function bind() {
   $('#portMask').addEventListener('pointerdown', e => { if (e.target === $('#portMask')) closePortfolio(); });
   updateBell();
   $('#connBtn').addEventListener('click', openConn);
+  const ntb = $('#newTaskBtn'); if (ntb) ntb.addEventListener('click', openNewTask);
+  $('#newX').addEventListener('click', closeNewTask);
+  $('#newTaskCancel').addEventListener('click', closeNewTask);
+  $('#newMask').addEventListener('pointerdown', e => { if (e.target === $('#newMask')) closeNewTask(); });
+  $('#newTaskGo').addEventListener('click', submitNewTask);
+  $('#newMask .modal').addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); closeNewTask(); } });
+  $('#newTaskTitle').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); submitNewTask(); } });
+  $('#newTaskTitle').addEventListener('input', () => { const r = $('#newTaskRes'); if (r && !r.hidden) r.hidden = true; });
   $('#connX').addEventListener('click', closeConn);
   $('#connCancel').addEventListener('click', closeConn);
   $('#connMask').addEventListener('pointerdown', e => { if (e.target === $('#connMask')) closeConn(); });
@@ -1197,7 +1205,7 @@ function bind() {
     const tag = (e.target.tagName || '').toLowerCase();
     if (tag === 'input' || tag === 'textarea') { if (e.key === 'Escape') { e.target.blur(); } return; }
     if (e.metaKey || e.ctrlKey || e.altKey) return;
-    if (e.key === 'Escape') { if (!$('#insightMask').hidden) closeInsights(); else if (!$('#alertMask').hidden) closeAlerts(); else if (!$('#portMask').hidden) closePortfolio(); else if (!$('#gsMask').hidden) closeGlobalSearch(); else if (!$('#watchMask').hidden) closeWatch(); else if (!$('#viewMask').hidden) closeSaveView(); else if (!$('#helpMask').hidden) closeHelp(); else if (!$('#connMask').hidden) closeConn(); else if (menuEl) closeMenu(); else closeDrawer(); }
+    if (e.key === 'Escape') { if (!$('#newMask').hidden) closeNewTask(); else if (!$('#insightMask').hidden) closeInsights(); else if (!$('#alertMask').hidden) closeAlerts(); else if (!$('#portMask').hidden) closePortfolio(); else if (!$('#gsMask').hidden) closeGlobalSearch(); else if (!$('#watchMask').hidden) closeWatch(); else if (!$('#viewMask').hidden) closeSaveView(); else if (!$('#helpMask').hidden) closeHelp(); else if (!$('#connMask').hidden) closeConn(); else if (menuEl) closeMenu(); else closeDrawer(); }
     else if (e.key === '?') { openHelp(); }
     else if (e.key === 'g' || e.key === 'G') { openGlobalSearch(); }
     else if (e.key === 'w' || e.key === 'W') { openWatch(); }
@@ -1212,6 +1220,7 @@ function bind() {
     else if (e.key === 'e' || e.key === 'E') { if (e.shiftKey) exportSvgDiagram(); else exportPng(); }
     else if (e.key === 'm' || e.key === 'M') { if (e.shiftKey) exportMarkdownReport(); else setMinimap(!mmOn); }
     else if (e.key === 'i' || e.key === 'I') { openInsights(); }
+    else if (e.key === 'c' || e.key === 'C') { openNewTask(); }
     else if (e.key.indexOf('Arrow') === 0 && tag !== 'button' && tag !== 'select' && tag !== 'a') { e.preventDefault(); moveSelection(e.key); }
   });
   window.addEventListener('resize', () => { applyView(); });
@@ -1421,6 +1430,66 @@ async function enterIsland() {
 /* ---------- 连接设置（本地 / 远程 Hermes） ---------- */
 let connMode = 'local';
 function msgOf(e) { return String(e && e.message ? e.message : e); }
+/* ---------- 新建 kanban 任务（对话框 → 本机 Hermes 官方 kanban CLI） ---------- */
+const KNOWN_ASSIGNEES = ['laoliu', 'manong', 'architect', 'backend-developer', 'frontend-developer', 'test-enginner', 'information-security', 'product-manager', 'jiucai', 'chief-writer'];
+let newBusy = false;
+function openNewTask() {
+  if (!isTauri) return;
+  const cb = $('#connBtn');
+  if (cb && cb.classList.contains('remote')) { toast('远程模式下只读：新建任务只在本地模式可用'); return; }
+  const selA = $('#newTaskAssignee');
+  const seen = new Set(KNOWN_ASSIGNEES);
+  for (const n of ((D && D.nodes) || [])) if (n.assignee) seen.add(n.assignee);
+  const cur = selA.value;
+  selA.innerHTML = '<option value="">不指派（稍后分配）</option>' + [...seen].sort().map(a => '<option value="' + esc(a) + '">' + esc(a) + '</option>').join('');
+  selA.value = seen.has(cur) ? cur : '';
+  const selP = $('#newTaskProject');
+  const ps = projects || [];
+  selP.innerHTML = '<option value="">不关联项目</option>' + ps.map(p => '<option value="' + esc(p.id) + '">' + esc(p.name || p.slug || p.id) + '</option>').join('');
+  selP.value = ps.some(p => p.id === st.project) ? st.project : '';
+  $('#newTaskTitle').value = '';
+  $('#newTaskBody').value = '';
+  const r = $('#newTaskRes'); r.hidden = true; r.className = 'testres'; r.textContent = '';
+  const go = $('#newTaskGo'); go.disabled = false; go.textContent = '创建任务';
+  newBusy = false;
+  const b = st.board || '';
+  $('#newSub').textContent = '由本机 Hermes 写入看板 ' + b;
+  $('#newTaskHint').textContent = '写入目标：看板 ' + b + ' · 提交后由本机 Hermes（hermes kanban create）创建';
+  $('#newMask').hidden = false;
+  setTimeout(() => { const t = $('#newTaskTitle'); if (t) t.focus(); }, 40);
+}
+function closeNewTask() {
+  $('#newMask').hidden = true;
+  newBusy = false;
+  const go = $('#newTaskGo'); if (go) { go.disabled = false; go.textContent = '创建任务'; }
+}
+async function submitNewTask() {
+  if (!isTauri || newBusy) return;
+  const res = $('#newTaskRes');
+  const show = (cls, text) => { res.hidden = false; res.className = 'testres ' + cls; res.textContent = text; };
+  const title = $('#newTaskTitle').value.trim();
+  if (!title) { show('bad', '标题不能为空'); $('#newTaskTitle').focus(); return; }
+  const body = $('#newTaskBody').value.trim();
+  const assignee = $('#newTaskAssignee').value || null;
+  const project = $('#newTaskProject').value || null;
+  newBusy = true;
+  const go = $('#newTaskGo'); go.disabled = true; go.textContent = '创建中…';
+  res.hidden = true;
+  try {
+    const r = await invoke('create_task', { board: st.board, title, body: body || null, assignee, project });
+    show('ok', '✓ 已创建 ' + r.id + ' · ' + (r.title || title) + ' · 状态 ' + r.status + (r.assignee ? ' · 负责人 ' + r.assignee : ''));
+    newBusy = false; go.disabled = false; go.textContent = '创建任务';
+    toast('已创建任务 ' + r.id);
+    await poll(true);
+    closeNewTask();
+    const jump = () => { if (D && D.nodes && NM.has(r.id)) jumpToNode(r.id); };
+    jump();
+    setTimeout(jump, 700);
+  } catch (e) {
+    newBusy = false; go.disabled = false; go.textContent = '创建任务';
+    show('bad', '创建失败：' + msgOf(e));
+  }
+}
 function openConn() {
   if (!isTauri) return;
   invoke('get_settings').then(s => {

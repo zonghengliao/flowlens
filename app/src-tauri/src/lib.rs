@@ -7,6 +7,7 @@ pub mod live;
 pub mod model;
 pub mod remote;
 pub mod settings;
+pub mod task_create;
 pub mod text;
 pub mod window_state;
 
@@ -59,6 +60,27 @@ fn flow_rev(board: String, project: String) -> Result<String, String> {
         Some(r) => remote::flow_rev(&r, &board, &project),
         None => hermes::flow_rev(&board, &project),
     }
+}
+
+/// 新建 kanban 任务：唯一写入路径，仅本地模式；走本机 Hermes 官方 kanban CLI。
+#[tauri::command]
+fn create_task(
+    board: String,
+    title: String,
+    body: Option<String>,
+    assignee: Option<String>,
+    project: Option<String>,
+) -> Result<task_create::CreatedTask, String> {
+    if remote_or_none()?.is_some() {
+        return Err("远程模式下不支持新建任务（仅本地模式通过本机 Hermes 创建）".to_string());
+    }
+    task_create::create(
+        &board,
+        &title,
+        body.as_deref(),
+        assignee.as_deref(),
+        project.as_deref(),
+    )
 }
 
 #[tauri::command]
@@ -635,6 +657,7 @@ pub fn run() {
             list_projects,
             get_flow,
             flow_rev,
+            create_task,
             list_live,
             get_settings,
             save_settings,

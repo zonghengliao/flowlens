@@ -494,3 +494,25 @@ test('窗口：默认尺寸加大、顶栏按钮不压缩换行、几何记忆�
   assert.ok(rs.includes('window.json') && rs.includes('position_visible'));
   assert.ok(lib.includes('restore_window_geom') && lib.includes('save_main_geom') && lib.includes('throttled_save_main_geom'));
 });
+
+test('流程页新建任务：对话框 + 通过本机 Hermes kanban CLI 创建', () => {
+  const fs = require('node:fs');
+  const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const js = fs.readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
+  const css = fs.readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  const rs = fs.readFileSync(new URL('../src-tauri/src/task_create.rs', import.meta.url), 'utf8');
+  const lib = fs.readFileSync(new URL('../src-tauri/src/lib.rs', import.meta.url), 'utf8');
+  assert.ok(html.includes('id="newTaskBtn"') && html.includes('id="newMask"'));
+  for (const id of ['newTaskTitle', 'newTaskBody', 'newTaskAssignee', 'newTaskProject', 'newTaskGo', 'newTaskCancel', 'newTaskRes']) {
+    assert.ok(html.includes('id="' + id + '"'), '缺少 #' + id);
+  }
+  assert.ok(js.includes("invoke('create_task'") && js.includes('function openNewTask') && js.includes('async function submitNewTask'));
+  assert.ok(js.includes("e.key === 'c' || e.key === 'C'"));
+  assert.ok(css.includes('.modal.newtask') && css.includes('.fields textarea'));
+  // 写入只走官方 CLI、argv 传参（不拼 shell 字符串）
+  assert.ok(rs.includes('"kanban"') && rs.includes('"create"') && rs.includes('"--json"') && rs.includes('"flowlens"'));
+  assert.ok(!rs.includes('sh -c') && !rs.includes('"bash"'));
+  assert.ok(lib.includes('mod task_create') && lib.includes('fn create_task') && lib.includes('create_task,'));
+  // 远程模式必须拒绝写入
+  assert.ok(lib.includes('远程模式下不支持新建任务'));
+});

@@ -376,6 +376,14 @@ body.tauri input,body.tauri .dbody,body.tauri .cmd pre,body.tauri .ntext{-webkit
 .modal .btn.primary:hover{filter:brightness(1.08)}
 .modal .btn.primary:disabled{opacity:.55;cursor:default}
 .btn.ibtn{width:29px;padding:0;justify-content:center;font-size:15px;line-height:1;flex:none}
+.modal.newtask{width:min(580px,calc(100vw - 32px))}
+.fields textarea{padding:9px 11px;border-radius:9px;border:1px solid var(--border);background:var(--bg);color:var(--text);font:12.5px/1.65 var(--mono);outline:none;resize:vertical;min-height:84px}
+.fields textarea:focus,.fields select:focus{border-color:var(--brand-2);box-shadow:0 0 0 3px color-mix(in srgb,var(--brand-2) 20%,transparent)}
+.fields select{height:34px;padding:0 8px;border-radius:9px;border:1px solid var(--border);background:var(--bg);color:var(--text);font:12.5px var(--mono);outline:none}
+.frow{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.filterbar .btn.primary,.btn.primary{background:var(--brand);border-color:var(--brand);color:#fff;font-weight:600}
+.filterbar .btn.primary:hover,.btn.primary:hover{filter:brightness(1.08)}
+.filterbar .btn.primary kbd{background:rgba(255,255,255,.18);color:#fff;border-color:transparent}
 .modal.views{width:min(440px,calc(100vw - 32px))}
 .modal.watch{width:min(560px,calc(100vw - 32px))}
 .modal.watch .mb{max-height:56vh;overflow:auto;padding:10px 14px 6px}
