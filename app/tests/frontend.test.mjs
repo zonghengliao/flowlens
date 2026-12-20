@@ -1,6 +1,8 @@
 // 前端纯函数单测：node --test tests/  （全部使用虚构 fixture，不含真实看板数据）
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+const require = createRequire(import.meta.url);
 import { computeInsights, fmtDur } from '../src/insights.js';
 import { buildMarkdown, buildDiagramSvg, buildMermaid, buildCsv } from '../src/export.js';
 import { diffAlerts, mergeAlerts, fmtAgo } from '../src/alerts.js';
@@ -454,4 +456,11 @@ test('折叠：连续已完成区段整段收起，点击聚合节点整段展�
   const vis3 = [mk('a', 'done'), mk('b', 'done'), mk('c', 'done')];
   const es3 = [{ source: 'a', target: 'b' }, { source: 'a', target: 'c' }];
   assert.equal(collapseChain(vis3, es3, { expanded: new Set() }), null);
+});
+
+test('回归：卡片内动态行的类名不得撞上左侧活动会话侧栏 .live', () => {
+  const fs = require('node:fs');
+  const src = fs.readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
+  assert.ok(!/class="fi[^"]*\blive\b/.test(src), '动态行 class 里不能再有 live');
+  assert.ok(src.includes("querySelector('.fi.cur .dur')"), '计时刷新要跟着新类名走');
 });

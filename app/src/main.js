@@ -363,7 +363,8 @@ function liveRow() {
   const since = ACT.session.lastActivityAt;
   const desc = (ACT.session.lastActivityDesc || '').toLowerCase();
   const text = desc.indexOf('receiving') >= 0 ? '模型响应生成中…' : (desc.indexOf('tool') >= 0 ? '正在执行工具…' : '等待模型响应…');
-  return '<div class="fi running live"><span class="ic"><span class="spin"></span></span><span class="tx">' + esc(text) + '</span><span class="dur" data-live="' + since + '">' + fmtClock(nowS() - since) + '</span></div>';
+  // 注意：类名不能用 live —— 会撞上左侧活动会话侧栏的 .live（position:absolute/width:292px）样式
+  return '<div class="fi running cur"><span class="ic"><span class="spin"></span></span><span class="tx">' + esc(text) + '</span><span class="dur" data-live="' + since + '">' + fmtClock(nowS() - since) + '</span></div>';
 }
 function fiRow(it) {
   if (it.kind === 'note') {
@@ -1251,7 +1252,7 @@ function tick() {
     const d = el.querySelector('.ndur');
     if (d) d.textContent = fmtClock(now - n.startedAt);
   }
-  const live = document.querySelector('.fi.live .dur');
+  const live = document.querySelector('.fi.cur .dur');
   if (live) {
     const since = parseFloat(live.dataset.live);
     if (isFinite(since)) live.textContent = fmtClock(now - since);
