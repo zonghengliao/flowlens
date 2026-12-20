@@ -915,6 +915,14 @@ async function boot() {
   toggleLive(liveWant);
   startConstellation(document.querySelector('.stage'));
 
+  // Dock 图标 / reopen 把隐藏的主窗调出来时：从灵动岛形态切回窗口形态，保持状态一致
+  window.addEventListener('focus', () => {
+    if (!isTauri || st.mode !== 'island') return;
+    st.mode = 'window';
+    try { localStorage.setItem('fl.mode', 'window'); } catch (e) { /* ignore */ }
+    invoke('set_mode', { mode: 'window' }).catch(() => { /* ignore */ });
+    pollLive();
+  });
   window.addEventListener('storage', e => {
     if (e.key === 'fl.mode') {
       st.mode = e.newValue === 'island' ? 'island' : 'window';

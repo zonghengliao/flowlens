@@ -306,7 +306,7 @@ fn quit_app(app: AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .manage(IslandState(Mutex::new(true)))
         .invoke_handler(tauri::generate_handler![
             list_boards,
@@ -338,6 +338,32 @@ pub fn run() {
             }
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running FlowLens");
+        // 主窗口红叉 = 真正退出（灵动岛窗口隐藏时否则进程会挂着，Dock 点不开）
+        .on_window_event(|window, event| {
+            if window.label() == "main" {
+                if let tauri::WindowEvent::CloseRequested { .. } = event {
+                    window.app_handle().exit(0);
+                }
+            }
+        })
+        .build(tauri::generate_context!())
+        .expect("error while building FlowLens");
+    app.run(|app, event| {
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Reopen { .. } = event {
+            // 点 Dock 图标 / AppleEvents reopen：把主窗口调出来；灵动岛形态时收起岛回到窗口形态
+            if let Some(main) = app.get_webview_window("main") {
+                let _ = main.show();
+                let _ = main.unminimize();
+                let _ = main.set_focus();
+            }
+            if let Some(island) = app.get_webview_window("island") {
+                if island.is_visible().unwrap_or(false) {
+                    let _ = island.hide();
+                }
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = (app, event);
+    });
 }
