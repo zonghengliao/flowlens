@@ -7,3 +7,5 @@ prototype/shots/
 app/src-tauri/gen/
 __pycache__/
 *.pyc
+prototype/flow-data.json
+prototype/index.html

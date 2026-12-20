@@ -24,10 +24,12 @@ pnpm tauri build        # 发布：.app + .dmg（产物在 src-tauri/target/rele
 
 ```bash
 cd prototype
-python3 build_data.py    # 只读 kanban.db / projects.db / state.db → flow-data.json（快照）
-python3 build_html.py    # 注入 template.html → index.html
+python3 build_data.py    # 只读本机 kanban.db / projects.db / state.db → flow-data.json（快照，不入库）
+python3 build_html.py    # 注入 template.html → index.html（不入库）
 open index.html
 ```
+
+> 原型生成的 `flow-data.json` / `index.html` 含本机真实任务数据，已在 `.gitignore` 中排除，不随仓库发布。
 
 ## 文档地图
 
@@ -40,6 +42,7 @@ open index.html
 | [`docs/04-路线图与验收.md`](docs/04-路线图与验收.md) | M0–M4 里程碑、每档可验证验收项、风险清单、拆卡建议 |
 | [`docs/05-工程落地记录.md`](docs/05-工程落地记录.md) | Tauri 2 工程实际结构、命令面、Rust 与原型数据对照、本机构建坑（macOS 27 ld）、实测记录 |
 | [`docs/06-活动会话与灵动岛.md`](docs/06-活动会话与灵动岛.md) | 运行中/报错会话口径（`session_admissions`）、侧栏 UI、灵动岛窗口（拖动 / 顶部居中吸附 / 刘海避让）、验收清单 |
+| [`docs/07-连接本地与远程-Hermes.md`](docs/07-连接本地与远程-Hermes.md) | 连接设置：本地只读直连 / 远程 Hermes HTTP API（Bearer 令牌、端点清单、口径差异） |
 
 ## 三句话说清
 
@@ -54,3 +57,7 @@ open index.html
 ## 下一步
 
 M0/M1 已落地（探针 + 桌面壳出图）。按 `docs/04-路线图与验收.md` 继续：M2 执行流打磨（实时刷新节流、空白/断连兜底）→ M3 打包与首发（签名/公证、README 英文版）→ M4 跨平台 CI 矩阵（Windows/Linux）。
+
+## 许可
+
+[MIT](LICENSE) © 2026 zonghengliao

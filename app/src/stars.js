@@ -1,5 +1,5 @@
 /**
- * 画布背景「星座连线」——移植自Demo品牌视觉（use-constellation-fx.ts）。
+ * 画布背景「星座连线」——品牌星座连线风格（原稿 use-constellation-fx.ts）。
  *
  * 语义与原版一致：
  *   · 星点极慢漂移（0.22px/帧），看着几乎静止
