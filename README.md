@@ -7,7 +7,16 @@
 
 ## 当前状态
 
-**文档阶段（2026-12-20）**：已完成真机事实核查 + PRD + 技术设计 + 视觉/交互规范 + 路线图。还没有代码。
+**UI 原型（2026-12-20）**：`prototype/index.html` —— 单文件可交互原型，数据来自本机真机（dev 看板 · Demo Project 项目，22 个可见节点 + 1 个归档 + 边界父节点，运行中任务为 `t_demo`，执行流 110 条）。Tauri 工程还没有搭，这是先用真实数据把界面定下来。
+
+```bash
+cd prototype
+python3 build_data.py    # 只读 kanban.db / projects.db / state.db → flow-data.json（快照）
+python3 build_html.py    # 注入 template.html → index.html
+open index.html          # 或直接在 Hermes 预览窗看
+```
+
+原型已实现：依赖拓扑蛇形布局（6 列 × 4 行，绕行弧线）、按状态着色 + 进度总览、状态勾选过滤、搜索高亮、缩放/拖拽/适应画布（`F`）、聚焦执行中（`R`）、点击卡片开抽屉（概览 / 命令 / Runs / 事件）、运行中卡片内嵌最近 5 条真实执行记录 + 实时「模型响应生成中…」行、深色主题切换。
 
 ## 文档地图
 
