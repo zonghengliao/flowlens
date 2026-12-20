@@ -241,6 +241,7 @@ pub fn list_live() -> Result<LiveData, String> {
         errors,
         generated_at: now,
         profiles_scanned: scanned,
+        errors_note: None,
     })
 }
 

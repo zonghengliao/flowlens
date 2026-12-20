@@ -221,7 +221,7 @@ pub fn list_projects(r: &Remote, board: &str) -> Result<Vec<ProjectInfo>, String
         .and_then(|p| p.as_array())
         .cloned()
         .unwrap_or_default();
-    let mut out: Vec<ProjectInfo> = Vec::new();
+    let mut all: Vec<ProjectInfo> = Vec::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
     for p in arr {
         let id = js(&p, "id");
@@ -244,17 +244,42 @@ pub fn list_projects(r: &Remote, board: &str) -> Result<Vec<ProjectInfo>, String
                 n
             }
         };
-        out.push(ProjectInfo {
+        all.push(ProjectInfo {
             id,
             slug,
             name,
             primary_path: js(&p, "primary_path"),
-            board_slug: board.to_string(),
+            board_slug: String::new(),
             profile: js(&p, "profile"),
         });
     }
-    out.sort_by(|a, b| a.name.cmp(&b.name));
-    Ok(out)
+    let boards = r.get("/api/plugins/kanban/boards", None)?;
+    let meta = boards
+        .get("boards")
+        .and_then(|b| b.as_array())
+        .and_then(|bs| bs.iter().find(|b| js(b, "slug") == board));
+    let mut task_projects: Vec<String> = Vec::new();
+    if let Ok(bd) = r.get(
+        &format!(
+            "/api/plugins/kanban/board?board={}&include_archived=1",
+            enc(board)
+        ),
+        Some(Duration::from_secs(15)),
+    ) {
+        if let Some(cols) = bd.get("columns").and_then(|c| c.as_array()) {
+            for col in cols {
+                if let Some(ts) = col.get("tasks").and_then(|t| t.as_array()) {
+                    for t in ts {
+                        let pid = js(t, "project_id");
+                        if !pid.is_empty() && !task_projects.contains(&pid) {
+                            task_projects.push(pid);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(filter_projects_for_board(&all, board, meta, &task_projects))
 }
 
 /// 从 owner_admitted 的 db 路径里取 profile 名：.../profiles/<name>/state.db
@@ -809,7 +834,81 @@ pub fn flow_rev(r: &Remote, board: &str, project_id: &str) -> Result<String, Str
             }
         }
     }
+    // counts 只在状态/数量变化时变；改标题、改描述等编辑要另看事件号，否则非运行任务改字不会刷新。
+    if let Some(ev) = board_event_id(r, board) {
+        parts.push(format!("ev={ev}"));
+    }
     Ok(hash_str(&parts.join("|")))
+}
+
+/// 看板最新事件号（每 20 秒最多拉一次 board，避免 1.5 秒轮询把整板拖垮）。
+fn board_event_id(r: &Remote, board: &str) -> Option<i64> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<String, (Instant, i64)>>> =
+        std::sync::OnceLock::new();
+    let key = format!("{}|{}", r.base, board);
+    let cache = CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some((at, id)) = guard.get(&key) {
+            if at.elapsed() < Duration::from_secs(20) {
+                return Some(*id);
+            }
+        }
+    }
+    let path = format!("/api/plugins/kanban/board?board={}", enc(board));
+    let id = match r.get(&path, Some(Duration::from_secs(15))) {
+        Ok(v) => ji(&v, "latest_event_id").unwrap_or(0),
+        Err(_) => return None,
+    };
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(key, (Instant::now(), id));
+    }
+    Some(id)
+}
+
+/// 远程项目列表拿不到 board_slug；用板元数据 project_id + 该板任务里出现的 project_id 分板。
+pub fn filter_projects_for_board(
+    all: &[ProjectInfo],
+    board: &str,
+    meta: Option<&Value>,
+    task_projects: &[String],
+) -> Vec<ProjectInfo> {
+    let mut want: BTreeSet<String> = task_projects.iter().cloned().collect();
+    let mut board_pid = String::new();
+    let mut board_pname = String::new();
+    let mut board_prof = String::new();
+    if let Some(m) = meta {
+        board_pid = js(m, "project_id");
+        board_pname = js(m, "project_name");
+        board_prof = js(m, "project_profile");
+        if !board_pid.is_empty() {
+            want.insert(board_pid.clone());
+        }
+    }
+    let mut out: Vec<ProjectInfo> = all
+        .iter()
+        .filter(|p| want.contains(&p.id))
+        .cloned()
+        .collect();
+    for p in &mut out {
+        p.board_slug = board.to_string();
+    }
+    if out.is_empty() && !board_pname.is_empty() {
+        let id = if !board_pid.is_empty() {
+            board_pid
+        } else {
+            format!("board:{board}")
+        };
+        out.push(ProjectInfo {
+            id: id.clone(),
+            slug: id,
+            name: board_pname,
+            primary_path: String::new(),
+            board_slug: board.to_string(),
+            profile: board_prof,
+        });
+    }
+    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out
 }
 
 pub fn list_live(r: &Remote, boards: &[String]) -> Result<LiveData, String> {
@@ -935,6 +1034,7 @@ pub fn list_live(r: &Remote, boards: &[String]) -> Result<LiveData, String> {
         errors,
         generated_at: now,
         profiles_scanned: scanned,
+        errors_note: Some("远程接口不提供失败回合明细，报错会话仅本地模式可见".to_string()),
     })
 }
 
@@ -958,5 +1058,32 @@ mod tests {
     #[test]
     fn url_encode() {
         assert_eq!(enc("a b/c"), "a%20b%2Fc");
+    }
+
+    #[test]
+    fn remote_projects_scoped_to_board() {
+        let mk = |id: &str, name: &str| ProjectInfo {
+            id: id.into(),
+            slug: id.into(),
+            name: name.into(),
+            primary_path: String::new(),
+            board_slug: String::new(),
+            profile: String::new(),
+        };
+        let all = vec![mk("p1", "云枢"), mk("p2", "股票"), mk("p3", "写作")];
+        let meta =
+            serde_json::json!({"slug":"dev","project_id":"p1","project_name":"云枢 CloudPivot"});
+        let got = filter_projects_for_board(&all, "dev", Some(&meta), &[]);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].id, "p1");
+        assert_eq!(got[0].board_slug, "dev");
+
+        let meta2 = serde_json::json!({"slug":"stock-analysis","project_id":null});
+        let got2 = filter_projects_for_board(&all, "stock-analysis", Some(&meta2), &["p2".into()]);
+        assert_eq!(got2.len(), 1);
+        assert_eq!(got2[0].id, "p2");
+
+        let meta3 = serde_json::json!({"slug":"writing","project_id":null});
+        assert!(filter_projects_for_board(&all, "writing", Some(&meta3), &[]).is_empty());
     }
 }

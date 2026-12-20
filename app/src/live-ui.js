@@ -58,9 +58,10 @@ function cardHtml(it) {
 export function liveGroupsHtml(d, opts = {}) {
   const run = (d && d.running) || [];
   const err = (d && d.errors) || [];
+  const note = opts.remoteNote || (d && d.errorsNote) || '';
   let h = '';
   if (!run.length && !err.length) {
-    return '<div class="lv-empty"><span class="lv-empty-ic">◌</span><div>当前没有运行中或报错的会话</div><em>已完成的会话不在这里显示</em></div>';
+    return '<div class="lv-empty"><span class="lv-empty-ic">◌</span><div>当前没有运行中或报错的会话</div><em>' + esc(note || '已完成的会话不在这里显示') + '</em></div>';
   }
   if (run.length && opts.only !== 'err') {
     h += '<section class="lv-sec"><div class="lv-h"><i class="lv-dot run"></i>运行中<b>' + run.length + '</b></div>' +
@@ -70,8 +71,8 @@ export function liveGroupsHtml(d, opts = {}) {
     h += '<section class="lv-sec err"><div class="lv-h"><i class="lv-dot err"></i>报错<b>' + err.length + '</b></div>' +
       err.map(cardHtml).join('') + '</section>';
   }
-  if (!err.length && opts.showEmptyErr && run.length) {
-    h += '<div class="lv-none"><i class="lv-dot ok"></i>没有报错的会话</div>';
+  if (!err.length && (opts.showEmptyErr || note) && run.length) {
+    h += '<div class="lv-none"><i class="lv-dot ok"></i>' + esc(note || '没有报错的会话') + '</div>';
   }
   return h;
 }

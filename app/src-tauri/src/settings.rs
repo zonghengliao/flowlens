@@ -5,9 +5,87 @@
 //! - Linux:   $XDG_CONFIG_HOME/flowlens/settings.json（默认 ~/.config/flowlens）
 //! - Windows: %APPDATA%\FlowLens\settings.json
 //! - 环境变量 FLOWLENS_SETTINGS 可整体覆盖（测试用）
+//!
+//! macOS 上远程令牌默认存系统 Keychain（service `dev.laoliu.flowlens.remote`，account `remote-token`），
+//! settings.json 只留模式与地址；旧配置里的明文令牌会在首次加载时自动迁移进 Keychain。
+//! FLOWLENS_NO_KEYCHAIN=1 可关闭（单元测试 / 无 Keychain 环境）。
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+
+const KC_SERVICE: &str = "dev.laoliu.flowlens.remote";
+const KC_ACCOUNT: &str = "remote-token";
+
+fn kc_service() -> String {
+    std::env::var("FLOWLENS_KEYCHAIN_SERVICE")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| KC_SERVICE.to_string())
+}
+
+fn keychain_enabled() -> bool {
+    cfg!(target_os = "macos") && std::env::var("FLOWLENS_NO_KEYCHAIN").ok().as_deref() != Some("1")
+}
+
+#[cfg(target_os = "macos")]
+fn keychain_get() -> Option<String> {
+    let out = std::process::Command::new("/usr/bin/security")
+        .args([
+            "find-generic-password",
+            "-s",
+            &kc_service(),
+            "-a",
+            KC_ACCOUNT,
+            "-w",
+        ])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let v = String::from_utf8_lossy(&out.stdout)
+        .trim_end_matches(['\r', '\n'])
+        .to_string();
+    if v.is_empty() {
+        None
+    } else {
+        Some(v)
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn keychain_get() -> Option<String> {
+    None
+}
+
+#[cfg(target_os = "macos")]
+fn keychain_set(token: &str) -> Result<(), String> {
+    let out = std::process::Command::new("/usr/bin/security")
+        .args([
+            "add-generic-password",
+            "-U",
+            "-a",
+            KC_ACCOUNT,
+            "-s",
+            &kc_service(),
+            "-w",
+            token,
+        ])
+        .output()
+        .map_err(|e| format!("调用 Keychain 失败：{e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        let msg = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        Err(format!("写入 macOS Keychain 失败：{msg}"))
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn keychain_set(_token: &str) -> Result<(), String> {
+    Ok(())
+}
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(default)]
@@ -103,6 +181,14 @@ pub fn load() -> Settings {
     s.mode = normalize_mode(&s.mode);
     s.remote.url = s.remote.url.trim().trim_end_matches('/').to_string();
     s.remote.token = s.remote.token.trim().to_string();
+    if keychain_enabled() {
+        if let Some(k) = keychain_get() {
+            s.remote.token = k;
+        } else if !s.remote.token.is_empty() && keychain_set(&s.remote.token).is_ok() {
+            // 旧版本把令牌明文放在 settings.json：迁进 Keychain 后立即清掉文件里的明文。
+            let _ = write(&s);
+        }
+    }
     s
 }
 
@@ -136,6 +222,9 @@ pub fn save(mode: &str, url: &str, token: Option<&str>) -> Result<Settings, Stri
         mode,
         remote: RemoteCfg { url, token },
     };
+    if keychain_enabled() && !s.remote.token.is_empty() {
+        keychain_set(&s.remote.token)?;
+    }
     write(&s)?;
     Ok(s)
 }
@@ -147,7 +236,11 @@ fn write(s: &Settings) -> Result<(), String> {
         std::fs::create_dir_all(dir).map_err(|e| format!("创建配置目录失败：{e}"))?;
     }
     let tmp = p.with_extension("json.tmp");
-    let body = serde_json::to_string_pretty(s).map_err(|e| e.to_string())?;
+    let mut persisted = s.clone();
+    if keychain_enabled() {
+        persisted.remote.token.clear();
+    }
+    let body = serde_json::to_string_pretty(&persisted).map_err(|e| e.to_string())?;
     {
         let mut f = std::fs::File::create(&tmp).map_err(|e| format!("写配置失败：{e}"))?;
         f.write_all(body.as_bytes())
@@ -177,6 +270,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("fl_settings_test_{}", std::process::id()));
         std::env::set_var("FLOWLENS_CONFIG_DIR", &dir);
         std::env::remove_var("FLOWLENS_SETTINGS");
+        std::env::set_var("FLOWLENS_NO_KEYCHAIN", "1");
         let s = save("remote", "http://127.0.0.1:59894/", Some("tok-abc")).unwrap();
         assert_eq!(s.remote.url, "http://127.0.0.1:59894");
         let l = load();
@@ -193,6 +287,26 @@ mod tests {
         assert_eq!(load().mode, "local");
         let v = load().view();
         assert!(v.has_token);
+
+        #[cfg(target_os = "macos")]
+        {
+            // 真 Keychain 路径：用独立 service 名，验证令牌落 Keychain、settings.json 不留明文。
+            let svc = format!("dev.laoliu.flowlens.remote.test.{}", std::process::id());
+            std::env::set_var("FLOWLENS_KEYCHAIN_SERVICE", &svc);
+            std::env::remove_var("FLOWLENS_NO_KEYCHAIN");
+            let s4 = save("remote", "http://127.0.0.1:59895", Some("tok-kc")).unwrap();
+            assert_eq!(s4.remote.token, "tok-kc");
+            let raw = std::fs::read_to_string(dir.join("settings.json")).unwrap();
+            assert!(!raw.contains("tok-kc"), "settings.json 不应含令牌明文");
+            assert_eq!(load().remote.token, "tok-kc");
+            let _ = std::process::Command::new("/usr/bin/security")
+                .args(["delete-generic-password", "-s", &svc, "-a", KC_ACCOUNT])
+                .output();
+            std::env::remove_var("FLOWLENS_KEYCHAIN_SERVICE");
+            std::env::set_var("FLOWLENS_NO_KEYCHAIN", "1");
+        }
+
         let _ = std::fs::remove_dir_all(&dir);
+        std::env::remove_var("FLOWLENS_NO_KEYCHAIN");
     }
 }

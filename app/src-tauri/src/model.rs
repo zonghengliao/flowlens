@@ -298,4 +298,7 @@ pub struct LiveData {
     pub errors: Vec<LiveSession>,
     pub generated_at: i64,
     pub profiles_scanned: i64,
+    /// 当前数据源对「报错会话」的说明（远程接口拿不到失败回合明细时给前端提示）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub errors_note: Option<String>,
 }

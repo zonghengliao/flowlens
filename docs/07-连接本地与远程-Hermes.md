@@ -21,12 +21,12 @@
   | 执行流 | `GET /api/sessions/<id>/messages?profile=<p>&limit=500&order=oldest`，`GET /api/sessions/<id>?profile=<p>` |
 - 执行流：在流图里由任务事件 `owner_admitted` 的 `payload.session_id` + `payload.db` 取 profile（`.../profiles/<profile>/state.db`），再走 HTTP 拉消息；`db` 是对方机器的本地路径，远程不读盘。
 - 已知口径差异：
-  - 远程没有 `PRAGMA data_version`，轮询指纹改为 `stats` 计数 + 活跃 worker + 看板计数的哈希；纯文案改动（如任务标题）不触发指纹，下个计数变化或切换项目时才刷新。
-  - 远程 `/api/profiles/sessions` 的 `is_active` 是 300 s 活动窗口；「报错」按 `end_reason` 为 `error`/`failed` 判定（对方语义里很少有这个值，所以远程报错列表通常为空，不会乱报）。
-  - 项目列表来自 `projects?all_agents=true`，没有 `board_slug`，所有看板都展示同一份项目列表。
+  - 远程没有 `PRAGMA data_version`，轮询指纹为 `stats` 计数 + 活跃 worker + 看板计数 + 看板 `latest_event_id` 的哈希；事件号最多 20 秒拉一次 `/api/plugins/kanban/board`，任务改标题等纯文案编辑也能在约 20 秒内刷新。
+  - 远程 `/api/profiles/sessions` 的 `is_active` 是 300 s 活动窗口；Hermes HTTP API 不暴露 `session_admissions`，远程无法可靠判定失败回合，故报错会话仅在本地模式显示，远程活动会话面板会明确提示「远程接口不提供失败回合明细」。
+  - 项目列表来自 `projects?all_agents=true`（没有 `board_slug`），按「看板元数据 `project_id` + 该看板任务里出现的 `project_id`」过滤后再展示，不再把全部项目铺到每个看板。
 
 ## 安全
-- 令牌只存在本机用户配置文件（权限 600），前端只拿 `hasToken`，不回显明文；不写进仓库、日志、`localStorage`。
+- macOS 令牌存系统 Keychain（service `dev.laoliu.flowlens.remote`，account `remote-token`），`settings.json` 只留模式与地址且权限 600；旧配置里的明文令牌在首次加载时自动迁进 Keychain。前端只拿 `hasToken`，不回显明文；不写进仓库、日志、`localStorage`。Linux/Windows 仍写配置文件。
   - macOS: `~/Library/Application Support/dev.laoliu.flowlens/settings.json`
   - Linux: `$XDG_CONFIG_HOME/flowlens/settings.json`
   - Windows: `%APPDATA%\FlowLens\settings.json`

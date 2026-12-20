@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { computeInsights, fmtDur } from '../src/insights.js';
 import { buildMarkdown, buildDiagramSvg, buildMermaid, buildCsv } from '../src/export.js';
 import { diffAlerts, mergeAlerts, fmtAgo } from '../src/alerts.js';
+import { liveGroupsHtml } from '../src/live-ui.js';
 
 const NOW = 1_800_000_000_000;
 const H = 3600_000;
@@ -274,4 +275,11 @@ test('CSV 导出：BOM / 12 列 / 转义 / 耗时与上游 / 阻塞原因', () =
   assert.match(rows[1], /^a,"标题,带逗号 ""引号""",已完成,manong,1,/);
   assert.match(rows[1], /,3600,0,,$/);
   assert.match(rows[2], /,2,缺依赖：等上游,a$/);
+});
+
+
+test('远程模式活动会话带报错口径说明', () => {
+  const html = liveGroupsHtml({ running: [{ state: 'running', profile: 'dev', title: '跑任务', startedAt: 1, detail: '执行中' }], errors: [], errorsNote: '远程接口不提供失败回合明细', generatedAt: 1 }, { showEmptyErr: true });
+  assert.match(html, /远程接口不提供失败回合明细/);
+  assert.doesNotMatch(html, /没有报错的会话/);
 });
