@@ -20,7 +20,7 @@
     <div class="crumb" id="crumb"></div>
     <div class="spacer" data-tauri-drag-region></div>
     <div class="overview" id="overview" data-tauri-drag-region></div>
-    <div class="upd" id="upd" data-tauri-drag-region title="只读直读 kanban.db + 会话库，不写任何 Hermes 数据"><i></i>只读 · <span id="syncTxt">同步中…</span></div>
+    <div class="upd" id="upd" data-tauri-drag-region title="只读：不写任何 Hermes 数据"><i></i><span id="srcTxt">本地只读</span> · <span id="syncTxt">同步中…</span></div>
     <button class="livebtn" id="liveBtn" title="活动会话：正在运行 / 报错（L）">
       <i class="ld run"></i><b id="lvRun">0</b><span>运行中</span>
       <i class="ld err"></i><b id="lvErr">0</b><span>报错</span>
@@ -28,6 +28,10 @@
     <button class="livebtn" id="islandBtn" title="切换为灵动岛（置顶悬浮，可拖动到任意位置）">
       <svg class="isl-ico" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><rect x="1.5" y="6" width="21" height="12" rx="6" fill="currentColor"/><circle cx="7.6" cy="12" r="2.1" fill="var(--st-running)"/><rect x="11.6" y="11" width="7" height="2" rx="1" fill="var(--panel)"/></svg>
       <b>灵动岛</b>
+    </button>
+    <button class="connbtn" id="connBtn" title="连接设置：本地 Hermes 直读，或远程 Hermes HTTP API">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 7H6a5 5 0 0 0 0 10h3"/><path d="M15 7h3a5 5 0 0 1 0 10h-3"/><path d="M8 12h8"/></svg>
+      <b id="connTxt">本地</b>
     </button>
     <button class="iconbtn" id="themeBtn" title="切换主题">☾</button>
   </header>
@@ -69,6 +73,45 @@
     </aside>
     <aside class="drawer" id="drawer"></aside>
   </main>
+</div>
+<div class="modal-mask" id="connMask" hidden>
+  <div class="modal" id="connModal" role="dialog" aria-modal="true" aria-labelledby="connTitle">
+    <div class="mh">
+      <div>
+        <div class="mt" id="connTitle">连接设置</div>
+        <div class="ms">选择 FlowLens 从哪个 Hermes 读取数据</div>
+      </div>
+      <button class="mx" id="connX" title="关闭">×</button>
+    </div>
+    <div class="mb">
+      <div class="modes">
+        <button class="mode" data-mode="local">
+          <span class="mo on-dot"></span>
+          <span class="mn"><b>本地 Hermes</b><em>直读本机 kanban.db 与会话库（只读）</em></span>
+        </button>
+        <button class="mode" data-mode="remote">
+          <span class="mo on-dot"></span>
+          <span class="mn"><b>远程 Hermes</b><em>通过 Hermes HTTP API 连接，不用 SSH</em></span>
+        </button>
+      </div>
+      <div class="fields" id="connFields">
+        <label>地址
+          <input id="connUrl" placeholder="http://192.168.1.10:59894" spellcheck="false" autocomplete="off">
+        </label>
+        <label>访问令牌 <span class="hint" id="connTokHint"></span>
+          <input id="connToken" type="password" placeholder="Dashboard session token" spellcheck="false" autocomplete="new-password">
+        </label>
+        <div class="tip">地址指向对方机器上的 Hermes dashboard（<code>hermes serve</code> 或正在运行的桌面网关），令牌是它的 dashboard session token。令牌只保存在本机配置文件（权限 600），不写进仓库、日志或浏览器存储。</div>
+      </div>
+      <div class="testres" id="connTest" hidden></div>
+    </div>
+    <div class="mf">
+      <button class="btn" id="connTestBtn">测试连接</button>
+      <div class="spacer"></div>
+      <button class="btn" id="connCancel">取消</button>
+      <button class="btn primary" id="connSave">保存并切换</button>
+    </div>
+  </div>
 </div>
 <div class="toast" id="toast"></div>
 <script type="module" src="/src/main.js"></script>

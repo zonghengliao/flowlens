@@ -6,15 +6,22 @@ use rusqlite::Connection;
 use serde_json::Value;
 use std::path::Path;
 
+pub struct MsgRow {
+    pub mid: i64,
+    pub role: String,
+    pub tool_call_id: Option<String>,
+    pub content: Option<String>,
+    pub tool_calls: Option<String>,
+    pub ts: f64,
+}
+
 pub fn build_activity(
     state_db: &Path,
     session_id: &str,
     workspace: &str,
 ) -> Result<(Vec<Item>, Stats, Option<SessionMeta>), String> {
     let con = open_ro(state_db)?;
-    let mut items: Vec<Item> = Vec::new();
-    let mut by_call: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-
+    let mut rows_v: Vec<MsgRow> = Vec::new();
     {
         let mut stmt = con
             .prepare(
@@ -27,7 +34,6 @@ pub fn build_activity(
                 Ok((
                     r.get::<_, i64>(0)?,
                     r.get::<_, Option<String>>(1)?.unwrap_or_default(),
-                    r.get::<_, Option<String>>(2)?,
                     r.get::<_, Option<String>>(3)?,
                     r.get::<_, Option<String>>(4)?,
                     r.get::<_, Option<String>>(5)?,
@@ -35,9 +41,24 @@ pub fn build_activity(
                 ))
             })
             .map_err(|e| format!("messages 查询失败：{e}"))?;
-
         for row in rows.flatten() {
-            let (mid, role, _tool_name, tool_call_id, content, tool_calls, ts) = row;
+            let (mid, role, tool_call_id, content, tool_calls, ts) = row;
+            rows_v.push(MsgRow { mid, role, tool_call_id, content, tool_calls, ts });
+        }
+    }
+    let (items, stats) = build_items(rows_v, workspace);
+    let sess = session_meta(&con, session_id);
+    Ok((items, stats, sess))
+}
+
+/// 纯函数：消息行 → 活动条目 + 统计（本地 SQLite 与远程 HTTP 共用）。
+pub fn build_items(rows: Vec<MsgRow>, workspace: &str) -> (Vec<Item>, Stats) {
+    let mut items: Vec<Item> = Vec::new();
+    let mut by_call: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+
+    for m in rows {
+        let (mid, role, _tool_name, tool_call_id, content, tool_calls, ts) =
+            (m.mid, m.role, None::<String>, m.tool_call_id, m.content, m.tool_calls, m.ts);
             if role == "assistant" {
                 let text = content.unwrap_or_default().trim().to_string();
                 if !text.is_empty() {
@@ -111,7 +132,6 @@ pub fn build_activity(
                 it.info = Some(info);
             }
         }
-    }
 
     let mut stats = Stats::default();
     for it in &items {
@@ -123,9 +143,9 @@ pub fn build_activity(
         }
     }
 
-    let sess = session_meta(&con, session_id);
-    Ok((items, stats, sess))
+    (items, stats)
 }
+
 
 pub fn session_meta(con: &Connection, session_id: &str) -> Option<SessionMeta> {
     let mut stmt = con

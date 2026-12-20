@@ -573,6 +573,15 @@ function bind() {
   $('#zOut').addEventListener('click', () => { const c = canvas.getBoundingClientRect(); zoomAt(c.width / 2, c.height / 2, 1 / 1.18); });
   $('#zFit').addEventListener('click', fit);
   $('#themeBtn').addEventListener('click', () => { setTheme(st.theme === 'light' ? 'dark' : 'light'); saveState(); });
+  $('#connBtn').addEventListener('click', openConn);
+  $('#connX').addEventListener('click', closeConn);
+  $('#connCancel').addEventListener('click', closeConn);
+  $('#connMask').addEventListener('pointerdown', e => { if (e.target === $('#connMask')) closeConn(); });
+  document.querySelectorAll('#connModal .mode').forEach(b => b.addEventListener('click', () => { connMode = b.dataset.mode === 'remote' ? 'remote' : 'local'; syncConnMode(); }));
+  $('#connTestBtn').addEventListener('click', testConn);
+  $('#connSave').addEventListener('click', saveConn);
+  $('#connUrl').addEventListener('keydown', e => { if (e.key === 'Enter') $('#connToken').focus(); });
+  $('#connToken').addEventListener('keydown', e => { if (e.key === 'Enter') testConn(); });
   $('#liveBtn').addEventListener('click', () => toggleLive());
   $('#liveClose').addEventListener('click', () => toggleLive(false));
   $('#islandBtn').addEventListener('click', enterIsland);
@@ -590,7 +599,7 @@ function bind() {
     const tag = (e.target.tagName || '').toLowerCase();
     if (tag === 'input' || tag === 'textarea') { if (e.key === 'Escape') { e.target.blur(); } return; }
     if (e.metaKey || e.ctrlKey || e.altKey) return;
-    if (e.key === 'Escape') { if (menuEl) closeMenu(); else closeDrawer(); }
+    if (e.key === 'Escape') { if (!$('#connMask').hidden) closeConn(); else if (menuEl) closeMenu(); else closeDrawer(); }
     else if (e.key === 'f' || e.key === 'F') { fit(); }
     else if (e.key === 'r' || e.key === 'R') { focusRunning(); }
     else if (e.key === 'l' || e.key === 'L') { toggleLive(); }
@@ -781,6 +790,117 @@ async function enterIsland() {
   }
 }
 
+/* ---------- 连接设置（本地 / 远程 Hermes） ---------- */
+let connMode = 'local';
+function msgOf(e) { return String(e && e.message ? e.message : e); }
+function openConn() {
+  if (!isTauri) return;
+  invoke('get_settings').then(s => {
+    connMode = s.mode === 'remote' ? 'remote' : 'local';
+    $('#connUrl').value = s.url || '';
+    $('#connToken').value = '';
+    $('#connToken').placeholder = s.hasToken ? '已保存 · 留空则沿用现有令牌' : 'Dashboard session token';
+    $('#connTokHint').textContent = s.hasToken ? '（已保存，留空不改）' : '';
+    $('#connTest').hidden = true;
+    $('#connTest').className = 'testres';
+    $('#connSave').disabled = false;
+    syncConnMode();
+    $('#connMask').hidden = false;
+    setTimeout(() => { if (connMode === 'remote') $('#connUrl').focus(); }, 40);
+  }).catch(e => toast('读取连接设置失败：' + msgOf(e)));
+}
+function closeConn() { $('#connMask').hidden = true; }
+function syncConnMode() {
+  document.querySelectorAll('#connModal .mode').forEach(b => b.classList.toggle('on', b.dataset.mode === connMode));
+  $('#connFields').style.display = connMode === 'remote' ? '' : 'none';
+  $('#connTestBtn').style.display = connMode === 'remote' ? '' : 'none';
+  $('#connTest').hidden = true;
+}
+function connTestLine(ok, msg) {
+  const el = $('#connTest');
+  el.hidden = false; el.className = 'testres ' + (ok === null ? '' : (ok ? 'ok' : 'bad'));
+  el.textContent = msg;
+}
+async function testConn() {
+  if (connMode !== 'remote') return;
+  const url = $('#connUrl').value.trim(), token = $('#connToken').value.trim();
+  if (!url) { connTestLine(false, '先填地址，例如 http://192.168.1.10:59894'); return; }
+  connTestLine(null, '正在测试连接…');
+  $('#connTestBtn').disabled = true;
+  try {
+    const r = await invoke('test_connection', { url, token: token || null });
+    connTestLine(true, '✓ ' + r.detail);
+  } catch (e) { connTestLine(false, '✗ ' + msgOf(e)); }
+  finally { $('#connTestBtn').disabled = false; }
+}
+async function saveConn() {
+  const url = $('#connUrl').value.trim(), token = $('#connToken').value.trim();
+  if (connMode === 'remote' && !url) { connTestLine(false, '远程模式必须填写地址，例如 http://192.168.1.10:59894'); return; }
+  $('#connSave').disabled = true;
+  try {
+    const s = await invoke('save_settings', { mode: connMode, url: connMode === 'remote' ? url : '', token: token || null });
+    closeConn();
+    const ok = await reconnect();
+    if (ok) toast(connMode === 'remote' ? '已切换到远程 Hermes：' + s.url : '已切换到本地 Hermes（只读直读）');
+  } catch (e) { connTestLine(false, '✗ ' + msgOf(e)); }
+  finally { $('#connSave').disabled = false; }
+}
+function renderConnBadge(mode) {
+  const b = $('#connTxt'), btn = $('#connBtn'), src = $('#srcTxt');
+  const remote = mode === 'remote';
+  if (b) b.textContent = remote ? '远程' : '本地';
+  if (btn) {
+    btn.classList.toggle('remote', remote);
+    btn.title = remote ? '连接设置 · 当前：远程 Hermes（HTTP API）' : '连接设置 · 当前：本地 Hermes（只读直读）';
+  }
+  if (src) src.textContent = remote ? '远程 API · 只读' : '本地只读';
+}
+
+/* 切换连接 / 首次加载数据：boards → projects → flow */
+async function initData(first) {
+  document.querySelectorAll('.fatal').forEach(x => x.remove());
+  try { const s = await invoke('get_settings'); renderConnBadge(s.mode); } catch (e) { /* ignore */ }
+  const saved = loadState();
+  try {
+    boards = await invoke('list_boards');
+  } catch (e) {
+    showFatal('连接 Hermes 失败', msgOf(e));
+    openConn();
+    return false;
+  }
+  if (!boards.length) {
+    showFatal('没有找到任何 Kanban 看板', st.board ? '' : '~/.hermes/kanban/boards/<slug>/kanban.db');
+    return false;
+  }
+  const board = (st.board && boards.some(b => b.slug === st.board)) ? st.board
+    : (saved.board && boards.some(b => b.slug === saved.board)) ? saved.board
+    : (boards.some(b => b.slug === 'dev') ? 'dev' : boards[0].slug);
+  st.board = board;
+  try { projects = await invoke('list_projects', { board }); } catch (e) { projects = []; }
+  if (!projects.length) {
+    showFatal('看板 ' + board + ' 下没有注册项目', '在 Hermes 工作区里注册项目（profiles/<profile>/projects.db）后会出现在这里');
+    return false;
+  }
+  const wantProject = st.project || saved.project;
+  st.project = projects.some(p => p.id === wantProject) ? wantProject : projects[0].id;
+  await loadFlow(true);
+  if (first) {
+    setInterval(tick, 1000);
+    setTimeout(() => poll(false), 600);
+    setInterval(() => poll(false), 1500);
+  }
+  return true;
+}
+async function reconnect() {
+  closeMenu(); closeDrawer();
+  D = null; NM = new Map(); ACT = null; rev = ''; liveSig = '';
+  LIVE = { running: [], errors: [] }; renderLive();
+  st.selected = null;
+  const ok = await initData(false);
+  setTimeout(pollLive, 200);
+  return ok;
+}
+
 /* ---------- boot ---------- */
 async function boot() {
   if (isTauri) document.body.classList.add('tauri');
@@ -815,29 +935,7 @@ async function boot() {
     showFatal('这个页面要跑在 FlowLens 桌面应用里（Tauri 运行时不可用）。');
     return;
   }
-  try {
-    boards = await invoke('list_boards');
-  } catch (e) {
-    showFatal('读取看板列表失败', String(e));
-    return;
-  }
-  if (!boards.length) {
-    showFatal('没有找到任何 Kanban 看板', '~/.hermes/kanban/boards/<slug>/kanban.db');
-    return;
-  }
-  const board = (saved.board && boards.some(b => b.slug === saved.board)) ? saved.board
-    : (boards.some(b => b.slug === 'dev') ? 'dev' : boards[0].slug);
-  st.board = board;
-  try { projects = await invoke('list_projects', { board }); } catch (e) { projects = []; }
-  if (!projects.length) {
-    showFatal('看板 ' + board + ' 下没有注册项目', '在 Hermes 工作区里注册项目（profiles/<profile>/projects.db）后会出现在这里');
-    return;
-  }
-  st.project = projects.some(p => p.id === saved.project) ? saved.project : projects[0].id;
-  await loadFlow(true);
-  setInterval(tick, 1000);
-  setTimeout(() => poll(false), 600);
-  setInterval(() => poll(false), 1500);
+  await initData(true);
 }
 
 window.__flow = { st: st, L: () => L, fit: fit, selectNode: selectNode, relayout: relayout, focusRunning: focusRunning, poll: poll, get data() { return D; } };

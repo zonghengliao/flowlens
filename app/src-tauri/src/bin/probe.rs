@@ -23,7 +23,14 @@ fn main() {
         "activity" => cmd_activity(&rest),
         "rev" => cmd_rev(&rest),
         "live" => cmd_live(),
-        _ => Err("用法：flowlens-probe <boards|projects|flow|activity|rev|live> [--board dev] [--project p_x] [--task t_x] [--limit 6]".into()),
+        "test" => cmd_test(&rest),
+        "rboards" => cmd_rboards(&rest),
+        "rprojects" => cmd_rprojects(&rest),
+        "rflow" => cmd_rflow(&rest),
+        "rrev" => cmd_rrev(&rest),
+        "rlive" => cmd_rlive(&rest),
+        "settings" => cmd_settings(&rest),
+        _ => Err("用法：flowlens-probe <boards|projects|flow|activity|rev|live|test|rboards|rprojects|rflow|rrev|rlive|settings> [--board dev] [--project p_x] [--task t_x] [--limit 6]".into()),
     };
     if let Err(e) = res {
         eprintln!("error: {}", e);
@@ -146,5 +153,87 @@ fn cmd_live() -> Result<(), String> {
         d.profiles_scanned,
         t.elapsed().as_millis()
     );
+    Ok(())
+}
+
+fn remote_from(args: &[String]) -> Result<flowlens_lib::remote::Remote, String> {
+    let url = arg(args, "--url")
+        .or_else(|| std::env::var("FLOWLENS_REMOTE_URL").ok())
+        .unwrap_or_default();
+    let tok = arg(args, "--token")
+        .or_else(|| std::env::var("FLOWLENS_REMOTE_TOKEN").ok())
+        .unwrap_or_default();
+    flowlens_lib::remote::Remote::new(&url, &tok)
+}
+
+fn cmd_test(args: &[String]) -> Result<(), String> {
+    let url = arg(args, "--url").or_else(|| std::env::var("FLOWLENS_REMOTE_URL").ok()).unwrap_or_default();
+    let tok = arg(args, "--token").or_else(|| std::env::var("FLOWLENS_REMOTE_TOKEN").ok()).unwrap_or_default();
+    let rep = flowlens_lib::remote::test(&url, &tok)?;
+    print_json(&rep);
+    Ok(())
+}
+
+fn cmd_rboards(args: &[String]) -> Result<(), String> {
+    let r = remote_from(args)?;
+    print_json(&flowlens_lib::remote::list_boards(&r)?);
+    Ok(())
+}
+
+fn cmd_rprojects(args: &[String]) -> Result<(), String> {
+    let r = remote_from(args)?;
+    let board = arg(args, "--board").unwrap_or_else(|| "dev".into());
+    print_json(&flowlens_lib::remote::list_projects(&r, &board)?);
+    Ok(())
+}
+
+fn cmd_rrev(args: &[String]) -> Result<(), String> {
+    let r = remote_from(args)?;
+    let board = arg(args, "--board").unwrap_or_else(|| "dev".into());
+    let project = arg(args, "--project").ok_or("rrev 需要 --project")?;
+    let t = Instant::now();
+    println!("{}", flowlens_lib::remote::flow_rev(&r, &board, &project)?);
+    eprintln!("rrev in {} ms", t.elapsed().as_millis());
+    Ok(())
+}
+
+fn cmd_rflow(args: &[String]) -> Result<(), String> {
+    let r = remote_from(args)?;
+    let board = arg(args, "--board").unwrap_or_else(|| "dev".into());
+    let project = arg(args, "--project").ok_or("rflow 需要 --project")?;
+    let t = Instant::now();
+    let f = flowlens_lib::remote::get_flow(&r, &board, &project)?;
+    let ms = t.elapsed().as_millis();
+    let boundary = f.nodes.iter().filter(|n| n.boundary).count();
+    let pe = f.edges.iter().filter(|e| !e.boundary).count();
+    print_json(&f);
+    eprintln!(
+        "remote nodes={} boundary={} projectEdges={} edges={} activity={} in {} ms",
+        f.nodes.len(), boundary, pe, f.edges.len(),
+        f.activity.as_ref().map(|a| a.total).unwrap_or(0), ms
+    );
+    Ok(())
+}
+
+fn cmd_rlive(args: &[String]) -> Result<(), String> {
+    let r = remote_from(args)?;
+    let boards: Vec<String> = flowlens_lib::remote::list_boards(&r)?.into_iter().map(|b| b.slug).collect();
+    let t = Instant::now();
+    let d = flowlens_lib::remote::list_live(&r, &boards)?;
+    print_json(&d);
+    eprintln!("rlive running={} errors={} profiles={} in {} ms", d.running.len(), d.errors.len(), d.profiles_scanned, t.elapsed().as_millis());
+    Ok(())
+}
+
+fn cmd_settings(args: &[String]) -> Result<(), String> {
+    if args.iter().any(|a| a == "--save") {
+        let mode = arg(args, "--mode").unwrap_or_else(|| "local".into());
+        let url = arg(args, "--url").unwrap_or_default();
+        let tok = arg(args, "--token");
+        let s = flowlens_lib::settings::save(&mode, &url, tok.as_deref())?;
+        print_json(&s.view());
+    } else {
+        print_json(&flowlens_lib::settings::load().view());
+    }
     Ok(())
 }

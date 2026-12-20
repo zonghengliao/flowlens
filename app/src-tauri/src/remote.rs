@@ -1,0 +1,770 @@
+//! 远程 Hermes 数据源：走 hermes 自带 HTTP API（Bearer session token），不用 SSH。
+//!
+//! 端点（hermes serve / dashboard 网关）：
+//!   GET /api/plugins/kanban/boards
+//!   GET /api/plugins/kanban/board?board=X&include_archived=1
+//!   GET /api/plugins/kanban/projects?all_agents=true
+//!   GET /api/plugins/kanban/tasks/{id}?board=X
+//!   GET /api/plugins/kanban/stats?board=X
+//!   GET /api/sessions/{id}
+//!   GET /api/sessions/{id}/messages?limit=500&order=oldest
+//!   GET /api/profiles/sessions?profile=all&order=recent&limit=200&archived=exclude&exclude_sources=cron
+use crate::activity::{build_items, MsgRow};
+use crate::model::*;
+use crate::text::{ev_detail, trim_chars};
+use serde::Serialize;
+use serde_json::Value;
+use std::collections::{BTreeSet, HashMap};
+use std::time::{Duration, Instant};
+
+const BAD_OUTCOMES: [&str; 7] = ["crashed", "timed_out", "gave_up", "spawn_failed", "rate_limited", "blocked", "reclaimed"];
+const ERROR_WINDOW_SECS: i64 = 24 * 3600;
+
+pub struct Remote {
+    pub base: String,
+    pub token: String,
+    client: reqwest::blocking::Client,
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct TestReport {
+    pub ok: bool,
+    pub latency_ms: u64,
+    pub boards: i64,
+    pub detail: String,
+    pub base: String,
+}
+
+fn enc(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            _ => out.push_str(&format!("%{:02X}", b)),
+        }
+    }
+    out
+}
+
+fn js(v: &Value, k: &str) -> String {
+    match v.get(k) {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Null) | None => String::new(),
+        Some(other) => other.to_string(),
+    }
+}
+
+fn ji(v: &Value, k: &str) -> Option<i64> {
+    match v.get(k) {
+        Some(Value::Number(n)) => n.as_i64().or_else(|| n.as_f64().map(|f| f as i64)),
+        Some(Value::String(s)) => s.parse::<i64>().ok(),
+        _ => None,
+    }
+}
+
+fn jf(v: &Value, k: &str) -> f64 {
+    match v.get(k) {
+        Some(Value::Number(n)) => n.as_f64().unwrap_or(0.0),
+        Some(Value::String(s)) => s.parse::<f64>().unwrap_or(0.0),
+        _ => 0.0,
+    }
+}
+
+impl Remote {
+    pub fn new(base: &str, token: &str) -> Result<Remote, String> {
+        let base = base.trim().trim_end_matches('/').to_string();
+        if base.is_empty() {
+            return Err("远程模式未配置地址".to_string());
+        }
+        if !(base.starts_with("http://") || base.starts_with("https://")) {
+            return Err("远程地址必须以 http:// 或 https:// 开头".to_string());
+        }
+        let client = reqwest::blocking::Client::builder()
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(30))
+            .no_proxy()
+            .user_agent(format!("FlowLens/{}", env!("CARGO_PKG_VERSION")))
+            .build()
+            .map_err(|e| format!("初始化 HTTP 客户端失败：{e}"))?;
+        Ok(Remote { base, token: token.trim().to_string(), client })
+    }
+
+    fn get(&self, path: &str, timeout: Option<Duration>) -> Result<Value, String> {
+        let url = format!("{}{}", self.base, path);
+        let mut req = self.client.get(&url).header("Accept", "application/json");
+        if !self.token.is_empty() {
+            req = req.bearer_auth(&self.token);
+        }
+        if let Some(t) = timeout {
+            req = req.timeout(t);
+        }
+        let resp = req.send().map_err(|e| {
+            if e.is_connect() || e.is_timeout() {
+                format!("无法连接远程 Hermes（{}）：连接失败或超时", self.base)
+            } else {
+                format!("请求远程 Hermes 失败：{e}")
+            }
+        })?;
+        let st = resp.status();
+        let code = st.as_u16();
+        if code == 401 || code == 403 {
+            return Err("远程 Hermes 拒绝访问（401）：令牌无效或已过期，请在「连接设置」里更新".to_string());
+        }
+        if code == 404 {
+            return Err(format!("远程 Hermes 不支持该接口（404）：{path}"));
+        }
+        if !st.is_success() {
+            let body = resp.text().unwrap_or_default();
+            return Err(format!("远程 Hermes 返回 {}：{}", code, trim_chars(body.trim(), 200)));
+        }
+        resp.json::<Value>().map_err(|e| format!("解析远程响应失败：{e}"))
+    }
+}
+
+/// 试连：校验地址 + 令牌，返回耗时和看板数。
+pub fn test(url: &str, token: &str) -> Result<TestReport, String> {
+    let r = Remote::new(url, token)?;
+    let t = Instant::now();
+    let v = r.get("/api/plugins/kanban/boards", Some(Duration::from_secs(8)))?;
+    let ms = t.elapsed().as_millis() as u64;
+    let boards = v.get("boards").and_then(|b| b.as_array()).map(|a| a.len()).unwrap_or(0) as i64;
+    if v.get("boards").and_then(|b| b.as_array()).is_none() {
+        return Err("远程响应不是 kanban 看板接口（缺少 boards 字段）——地址是否指向 Hermes dashboard？".to_string());
+    }
+    Ok(TestReport {
+        ok: true,
+        latency_ms: ms,
+        boards,
+        detail: format!("已连接 · {} 个看板 · {} ms", boards, ms),
+        base: r.base.clone(),
+    })
+}
+
+pub fn list_boards(r: &Remote) -> Result<Vec<BoardInfo>, String> {
+    let v = r.get("/api/plugins/kanban/boards", None)?;
+    let arr = v.get("boards").and_then(|b| b.as_array()).cloned().unwrap_or_default();
+    let mut out: Vec<BoardInfo> = Vec::new();
+    for b in arr {
+        if b.get("archived").and_then(|x| x.as_bool()).unwrap_or(false) {
+            continue;
+        }
+        let slug = js(&b, "slug");
+        if slug.is_empty() {
+            continue;
+        }
+        let mut statuses: Vec<StatusCount> = Vec::new();
+        if let Some(map) = b.get("counts").and_then(|c| c.as_object()) {
+            for (k, val) in map {
+                let c = val.as_i64().unwrap_or(0);
+                if c > 0 {
+                    statuses.push(StatusCount { status: k.clone(), count: c });
+                }
+            }
+        }
+        statuses.sort_by(|a, b| b.count.cmp(&a.count));
+        out.push(BoardInfo { slug, path: format!("{} · 远程", r.base), statuses });
+    }
+    Ok(out)
+}
+
+pub fn list_projects(r: &Remote, board: &str) -> Result<Vec<ProjectInfo>, String> {
+    let mut v = r.get("/api/plugins/kanban/projects?all_agents=true", None)?;
+    if v.get("projects").and_then(|p| p.as_array()).map(|a| a.is_empty()).unwrap_or(true) {
+        v = r.get("/api/plugins/kanban/projects", None)?;
+    }
+    let arr = v.get("projects").and_then(|p| p.as_array()).cloned().unwrap_or_default();
+    let mut out: Vec<ProjectInfo> = Vec::new();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    for p in arr {
+        let id = js(&p, "id");
+        if id.is_empty() || !seen.insert(id.clone()) {
+            continue;
+        }
+        let slug = {
+            let s = js(&p, "slug");
+            if s.is_empty() { id.clone() } else { s }
+        };
+        let name = {
+            let n = js(&p, "name");
+            if n.is_empty() { id.clone() } else { n }
+        };
+        out.push(ProjectInfo {
+            id,
+            slug,
+            name,
+            primary_path: js(&p, "primary_path"),
+            board_slug: board.to_string(),
+            profile: js(&p, "profile"),
+        });
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(out)
+}
+
+/// 从 owner_admitted 的 db 路径里取 profile 名：.../profiles/<name>/state.db
+fn profile_from_db(db: &str) -> String {
+    let norm = db.replace('\\', "/");
+    let parts: Vec<&str> = norm.split('/').collect();
+    for i in 0..parts.len() {
+        if parts[i] == "profiles" && i + 1 < parts.len() {
+            return parts[i + 1].to_string();
+        }
+    }
+    String::new()
+}
+
+struct Row {
+    id: String,
+    title: String,
+    body: String,
+    status: String,
+    assignee: String,
+    created_at: i64,
+    started_at: Option<i64>,
+    completed_at: Option<i64>,
+    current_run_id: Option<i64>,
+    workspace: String,
+    branch: String,
+    project_id: String,
+    has_links: bool,
+}
+
+fn parse_row(v: &Value) -> Row {
+    let lc = v.get("link_counts");
+    let has_links = match lc {
+        Some(x) => ji(x, "parents").unwrap_or(0) + ji(x, "children").unwrap_or(0) > 0,
+        None => true,
+    };
+    Row {
+        id: js(v, "id"),
+        title: js(v, "title"),
+        body: js(v, "body"),
+        status: js(v, "status"),
+        assignee: js(v, "assignee"),
+        created_at: ji(v, "created_at").unwrap_or(0),
+        started_at: ji(v, "started_at"),
+        completed_at: ji(v, "completed_at"),
+        current_run_id: ji(v, "current_run_id"),
+        workspace: js(v, "workspace_path"),
+        branch: js(v, "branch_name"),
+        project_id: js(v, "project_id"),
+        has_links,
+    }
+}
+
+struct Detail {
+    runs: Vec<Run>,
+    events: Vec<Value>,
+    comments: Vec<Value>,
+    parents: Vec<String>,
+    children: Vec<String>,
+}
+
+fn fetch_detail(r: &Remote, board: &str, task_id: &str) -> Result<Detail, String> {
+    let v = r.get(
+        &format!("/api/plugins/kanban/tasks/{}?board={}", enc(task_id), enc(board)),
+        None,
+    )?;
+    let runs: Vec<Run> = v
+        .get("runs")
+        .and_then(|x| x.as_array())
+        .map(|a| {
+            a.iter()
+                .map(|x| Run {
+                    id: ji(x, "id").unwrap_or(0),
+                    profile: js(x, "profile"),
+                    status: js(x, "status"),
+                    outcome: js(x, "outcome"),
+                    started_at: ji(x, "started_at"),
+                    ended_at: ji(x, "ended_at"),
+                    summary: trim_chars(&js(x, "summary"), 600),
+                    error: trim_chars(&js(x, "error"), 300),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let events = v.get("events").and_then(|x| x.as_array()).cloned().unwrap_or_default();
+    let comments = v.get("comments").and_then(|x| x.as_array()).cloned().unwrap_or_default();
+    let links = v.get("links");
+    let parents = links
+        .and_then(|l| l.get("parents"))
+        .and_then(|x| x.as_array())
+        .map(|a| a.iter().filter_map(|s| s.as_str().map(|s| s.to_string())).collect())
+        .unwrap_or_default();
+    let children = links
+        .and_then(|l| l.get("children"))
+        .and_then(|x| x.as_array())
+        .map(|a| a.iter().filter_map(|s| s.as_str().map(|s| s.to_string())).collect())
+        .unwrap_or_default();
+    Ok(Detail { runs, events, comments, parents, children })
+}
+
+fn payload_obj(v: Option<&Value>) -> serde_json::Map<String, Value> {
+    match v {
+        Some(Value::Object(m)) => m.clone(),
+        Some(Value::String(s)) => serde_json::from_str::<Value>(s)
+            .ok()
+            .and_then(|x| x.as_object().cloned())
+            .unwrap_or_default(),
+        _ => serde_json::Map::new(),
+    }
+}
+
+fn build_remote_activity(r: &Remote, sid: &str, profile: &str, db: &str, task_id: &str, run_id: i64, workspace: &str) -> Result<Activity, String> {
+    let pq = if profile.is_empty() { String::new() } else { format!("profile={}&", enc(profile)) };
+    let msgs = r.get(
+        &format!("/api/sessions/{}/messages?{}limit=500&order=oldest", enc(sid), pq),
+        None,
+    )?;
+    let rows: Vec<MsgRow> = msgs
+        .get("messages")
+        .and_then(|m| m.as_array())
+        .map(|a| {
+            a.iter()
+                .filter(|m| m.get("active").and_then(|x| x.as_bool()).unwrap_or(true))
+                .map(|m| MsgRow {
+                    mid: ji(m, "id").unwrap_or(0),
+                    role: js(m, "role"),
+                    tool_call_id: m.get("tool_call_id").and_then(|x| x.as_str()).map(|s| s.to_string()),
+                    content: m.get("content").and_then(|x| x.as_str()).map(|s| s.to_string()),
+                    tool_calls: m
+                        .get("tool_calls")
+                        .and_then(|x| x.as_array())
+                        .filter(|a| !a.is_empty())
+                        .map(|a| Value::Array(a.clone()).to_string()),
+                    ts: jf(m, "timestamp"),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let (items, stats) = build_items(rows, workspace);
+    let total = items.len();
+
+    let meta = r
+        .get(&format!("/api/sessions/{}{}", enc(sid), if profile.is_empty() { String::new() } else { format!("?profile={}", enc(profile)) }), None)
+        .ok()
+        .and_then(|v| {
+            // 可能包了一层 {session: {...}}，也可能直接是会话对象
+            let s = v.get("session").cloned().unwrap_or(v.clone());
+            let has_any = s.get("id").is_some() || s.get("message_count").is_some();
+            if !has_any {
+                return None;
+            }
+            Some(SessionMeta {
+                last_activity_at: jf(&s, "last_activity_at"),
+                last_activity_desc: js(&s, "last_activity_description"),
+                message_count: ji(&s, "message_count").unwrap_or(0),
+                tool_call_count: ji(&s, "tool_call_count").unwrap_or(0),
+                ended: s.get("ended_at").map(|x| !x.is_null()).unwrap_or(false),
+                model: js(&s, "model"),
+            })
+        });
+
+    Ok(Activity {
+        task_id: task_id.to_string(),
+        run_id: Some(run_id),
+        session_id: sid.to_string(),
+        db: db.to_string(),
+        items,
+        stats,
+        total,
+        session: meta,
+    })
+}
+
+pub fn get_flow(r: &Remote, board: &str, project_id: &str) -> Result<Flow, String> {
+    let project = list_projects(r, board)
+        .ok()
+        .and_then(|v| v.into_iter().find(|p| p.id == project_id))
+        .unwrap_or_else(|| ProjectInfo {
+            id: project_id.to_string(),
+            slug: project_id.to_string(),
+            name: project_id.to_string(),
+            primary_path: String::new(),
+            board_slug: board.to_string(),
+            profile: String::new(),
+        });
+
+    let bv = r.get(
+        &format!("/api/plugins/kanban/board?board={}&include_archived=1", enc(board)),
+        None,
+    )?;
+    let mut all_rows: HashMap<String, Row> = HashMap::new();
+    if let Some(cols) = bv.get("columns").and_then(|c| c.as_array()) {
+        for c in cols {
+            if let Some(tasks) = c.get("tasks").and_then(|t| t.as_array()) {
+                for t in tasks {
+                    let row = parse_row(t);
+                    if !row.id.is_empty() {
+                        all_rows.insert(row.id.clone(), row);
+                    }
+                }
+            }
+        }
+    }
+
+    let mut trows: Vec<Row> = all_rows
+        .values()
+        .filter(|x| x.project_id == project_id)
+        .map(|x| Row {
+            id: x.id.clone(),
+            title: x.title.clone(),
+            body: x.body.clone(),
+            status: x.status.clone(),
+            assignee: x.assignee.clone(),
+            created_at: x.created_at,
+            started_at: x.started_at,
+            completed_at: x.completed_at,
+            current_run_id: x.current_run_id,
+            workspace: x.workspace.clone(),
+            branch: x.branch.clone(),
+            project_id: x.project_id.clone(),
+            has_links: x.has_links,
+        })
+        .collect();
+    trows.sort_by_key(|x| x.created_at);
+
+    // 链接：看板行不带 link id，只有 link_counts —— 对可能有链接的任务逐个取详情
+    let mut edges: Vec<Edge> = Vec::new();
+    let mut boundary_ids: BTreeSet<String> = BTreeSet::new();
+    let ids: BTreeSet<String> = trows.iter().map(|t| t.id.clone()).collect();
+
+    // 详情：项目内任务全取（runs/events/comments/links）；边界节点单独补齐
+    let mut details: HashMap<String, Detail> = HashMap::new();
+    for t in &trows {
+        if !t.has_links {
+            // 没有链接的子任务也仍需要 runs/events/comments → 一样取详情，但数据量小
+        }
+        match fetch_detail(r, board, &t.id) {
+            Ok(d) => {
+                for p in &d.parents {
+                    let pi = ids.contains(p);
+                    let ci = true;
+                    edges.push(Edge { source: p.clone(), target: t.id.clone(), boundary: !pi && ci });
+                    if !pi {
+                        boundary_ids.insert(p.clone());
+                    }
+                }
+                for c in &d.children {
+                    let ci = ids.contains(c);
+                    edges.push(Edge { source: t.id.clone(), target: c.clone(), boundary: !ci });
+                    if !ci {
+                        boundary_ids.insert(c.clone());
+                    }
+                }
+                details.insert(t.id.clone(), d);
+            }
+            Err(e) => {
+                // 单个任务详情失败不阻断整图，但如果是鉴权/连接错误就直接上报
+                if e.contains("401") || e.contains("无法连接") {
+                    return Err(e);
+                }
+            }
+        }
+    }
+    // 去重（同一对父子可能从两边各看一遍）
+    let mut seen_edge: BTreeSet<(String, String)> = BTreeSet::new();
+    edges.retain(|e| seen_edge.insert((e.source.clone(), e.target.clone())));
+
+    let mut brows: Vec<Row> = Vec::new();
+    for bid in &boundary_ids {
+        if ids.contains(bid) {
+            continue;
+        }
+        if let Some(x) = all_rows.get(bid) {
+            brows.push(Row {
+                id: x.id.clone(),
+                title: x.title.clone(),
+                body: x.body.clone(),
+                status: x.status.clone(),
+                assignee: x.assignee.clone(),
+                created_at: x.created_at,
+                started_at: x.started_at,
+                completed_at: x.completed_at,
+                current_run_id: x.current_run_id,
+                workspace: x.workspace.clone(),
+                branch: x.branch.clone(),
+                project_id: x.project_id.clone(),
+                has_links: x.has_links,
+            });
+        }
+    }
+    brows.sort_by_key(|x| x.created_at);
+
+    let mut owner_adm: HashMap<(String, i64), serde_json::Map<String, Value>> = HashMap::new();
+    let mut nodes: Vec<Node> = Vec::new();
+    for (r_i, row) in trows.iter().chain(brows.iter()).enumerate() {
+        let is_boundary = r_i >= trows.len();
+        let det = details.get(&row.id);
+        let runs: Vec<Run> = det.map(|d| d.runs.clone()).unwrap_or_default();
+        let failures = runs.iter().filter(|x| BAD_OUTCOMES.contains(&x.outcome.as_str())).count() as i64;
+        let summary = runs
+            .iter()
+            .rev()
+            .find(|x| x.outcome == "completed" && !x.summary.is_empty())
+            .map(|x| x.summary.clone())
+            .or_else(|| {
+                runs.last().and_then(|x| {
+                    if BAD_OUTCOMES.contains(&x.outcome.as_str()) && !x.error.is_empty() {
+                        Some(x.error.clone())
+                    } else if !x.summary.is_empty() {
+                        Some(x.summary.clone())
+                    } else {
+                        None
+                    }
+                })
+            })
+            .unwrap_or_default();
+        let orphan = row.status == "running"
+            && match row.current_run_id {
+                Some(cr) => runs.iter().find(|x| x.id == cr).map(|x| x.ended_at.is_some()).unwrap_or(false),
+                None => false,
+            };
+
+        let mut events: Vec<Ev> = Vec::new();
+        let mut comments: Vec<Comment> = Vec::new();
+        if let Some(d) = det {
+            let mut evs: Vec<&Value> = d
+                .events
+                .iter()
+                .filter(|e| js(e, "kind") != "heartbeat")
+                .filter(|e| e.get("active").and_then(|x| x.as_bool()).unwrap_or(true))
+                .collect();
+            evs.sort_by_key(|e| ji(e, "id").unwrap_or(0));
+            for e in evs {
+                let kind = js(&e, "kind");
+                let run_id = ji(e, "run_id");
+                let map = payload_obj(e.get("payload"));
+                if kind == "owner_admitted" {
+                    if let Some(rid) = run_id {
+                        owner_adm.insert((row.id.clone(), rid), map.clone());
+                    }
+                }
+                events.push(Ev {
+                    label: event_label(&kind).to_string(),
+                    tone: event_tone(&kind).to_string(),
+                    ts: ji(e, "created_at").unwrap_or(0),
+                    run_id,
+                    detail: ev_detail(&kind, &map),
+                    kind,
+                });
+            }
+            if events.len() > 60 {
+                events = events.split_off(events.len() - 60);
+            }
+            for c in &d.comments {
+                comments.push(Comment {
+                    author: js(c, "author"),
+                    ts: ji(c, "created_at").unwrap_or(0),
+                    body: trim_chars(&js(c, "body"), 1200),
+                });
+            }
+        }
+
+        nodes.push(Node {
+            id: row.id.clone(),
+            title: row.title.clone(),
+            status: row.status.clone(),
+            assignee: row.assignee.clone(),
+            created_at: row.created_at,
+            started_at: row.started_at,
+            completed_at: row.completed_at,
+            current_run_id: row.current_run_id,
+            failures,
+            run_count: runs.len() as i64,
+            boundary: is_boundary,
+            orphan,
+            body: trim_chars(&row.body, 1500),
+            workspace: row.workspace.clone(),
+            branch: row.branch.clone(),
+            summary: trim_chars(&summary, 400),
+            runs,
+            events,
+            comments,
+        });
+    }
+
+    // 运行中任务的活动流：owner_admitted → HTTP 拉会话消息
+    let mut activity: Option<Activity> = None;
+    for n in &nodes {
+        if n.status != "running" || n.orphan {
+            continue;
+        }
+        let Some(cr) = n.current_run_id else { continue };
+        let Some(payload) = owner_adm.get(&(n.id.clone(), cr)) else { continue };
+        let db = payload.get("db").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        let sid = payload.get("session_id").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        if sid.is_empty() || db.is_empty() {
+            continue;
+        }
+        let prof = profile_from_db(&db);
+        if let Ok(act) = build_remote_activity(r, &sid, &prof, &db, &n.id, cr, &n.workspace) {
+            if !act.items.is_empty() || act.session.is_some() {
+                activity = Some(act);
+                break;
+            }
+        }
+    }
+
+    Ok(Flow {
+        board: board.to_string(),
+        board_path: format!("{} · 远程", r.base),
+        project,
+        generated_at: now_ts(),
+        nodes,
+        edges,
+        activity,
+    })
+}
+
+fn hash_str(s: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    s.hash(&mut h);
+    format!("{:016x}", h.finish())
+}
+
+/// 远程轮询指纹：只打小接口（/stats + /workers/active + /boards），不拉整板。
+pub fn flow_rev(r: &Remote, board: &str, project_id: &str) -> Result<String, String> {
+    let stats = r.get(&format!("/api/plugins/kanban/stats?board={}", enc(board)), None)?;
+    let workers = r.get(&format!("/api/plugins/kanban/workers/active?board={}", enc(board)), None)?;
+    let boards = r.get("/api/plugins/kanban/boards", None)?;
+    let mut parts: Vec<String> = Vec::new();
+    parts.push(format!("p={}", project_id));
+    parts.push(format!("s={}", stats.get("by_status").cloned().unwrap_or(Value::Null)));
+    parts.push(format!("a={}", stats.get("by_assignee").cloned().unwrap_or(Value::Null)));
+    if let Some(ws) = workers.get("workers").and_then(|w| w.as_array()) {
+        for w in ws {
+            parts.push(format!(
+                "w={},{},{},{}",
+                js(w, "task_id"),
+                js(w, "run_id"),
+                js(w, "task_status"),
+                js(w, "last_heartbeat_at")
+            ));
+        }
+    }
+    if let Some(bs) = boards.get("boards").and_then(|b| b.as_array()) {
+        for b in bs {
+            if js(b, "slug") == board {
+                parts.push(format!("c={}", b.get("counts").cloned().unwrap_or(Value::Null)));
+            }
+        }
+    }
+    Ok(hash_str(&parts.join("|")))
+}
+
+pub fn list_live(r: &Remote, boards: &[String]) -> Result<LiveData, String> {
+    let now = now_ts() as i64;
+    let cutoff = now - ERROR_WINDOW_SECS;
+    let pq = if boards.is_empty() {
+        "/api/plugins/kanban/workers/active".to_string()
+    } else {
+        format!("/api/plugins/kanban/workers/active?board={}", enc(&boards[0]))
+    };
+    let mut title_task: HashMap<String, String> = HashMap::new();
+    let mut btitles: Vec<String> = boards.to_vec();
+    if btitles.is_empty() {
+        btitles.push(String::new());
+    }
+    for b in &btitles {
+        let path = if b.is_empty() {
+            "/api/plugins/kanban/workers/active".to_string()
+        } else {
+            format!("/api/plugins/kanban/workers/active?board={}", enc(b))
+        };
+        if let Ok(w) = r.get(&path, Some(Duration::from_secs(8))) {
+            if let Some(arr) = w.get("workers").and_then(|x| x.as_array()) {
+                for x in arr {
+                    let t = js(x, "task_title").trim().to_string();
+                    let id = js(x, "task_id");
+                    if !t.is_empty() && !id.is_empty() {
+                        title_task.entry(t).or_insert(id);
+                    }
+                }
+            }
+        }
+    }
+    let _ = pq;
+
+    let v = r.get(
+        "/api/profiles/sessions?profile=all&order=recent&limit=200&archived=exclude&exclude_sources=cron",
+        None,
+    )?;
+    let arr = v.get("sessions").and_then(|s| s.as_array()).cloned().unwrap_or_default();
+    let mut running: Vec<LiveSession> = Vec::new();
+    let mut errors: Vec<LiveSession> = Vec::new();
+    for s in arr {
+        let is_active = s.get("is_active").and_then(|x| x.as_bool()).unwrap_or(false);
+        let sid = js(&s, "id");
+        if sid.is_empty() {
+            continue;
+        }
+        let title = js(&s, "title").trim().to_string();
+        let source = js(&s, "source");
+        let started_at = jf(&s, "started_at") as i64;
+        let activity_at = {
+            let a = jf(&s, "last_activity_at") as i64;
+            if a > 0 { a } else { started_at }
+        };
+        let end_reason = js(&s, "end_reason");
+        let task_id = if source == "kanban" && !title.is_empty() { title_task.get(&title).cloned() } else { None };
+        if is_active {
+            let d = js(&s, "last_activity_description").trim().to_string();
+            running.push(LiveSession {
+                profile: js(&s, "profile"),
+                session_id: sid,
+                title,
+                source,
+                model: js(&s, "model"),
+                state: "running".to_string(),
+                detail: if d.is_empty() { "运行中…".to_string() } else { d },
+                started_at,
+                activity_at,
+                task_id,
+            });
+        } else if end_reason.eq_ignore_ascii_case("error") || end_reason.eq_ignore_ascii_case("failed") {
+            if activity_at < cutoff {
+                continue;
+            }
+            errors.push(LiveSession {
+                profile: js(&s, "profile"),
+                session_id: sid,
+                title,
+                source,
+                model: js(&s, "model"),
+                state: "error".to_string(),
+                detail: "运行失败".to_string(),
+                started_at,
+                activity_at,
+                task_id,
+            });
+        }
+    }
+    running.sort_by(|a, b| b.activity_at.cmp(&a.activity_at));
+    errors.sort_by(|a, b| b.activity_at.cmp(&a.activity_at));
+    let scanned = v
+        .get("profile_totals")
+        .and_then(|p| p.as_object())
+        .map(|m| m.len() as i64)
+        .unwrap_or(0);
+    Ok(LiveData { running, errors, generated_at: now, profiles_scanned: scanned })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn profile_parse() {
+        assert_eq!(profile_from_db("/Users/x/.hermes/profiles/backend-developer/state.db"), "backend-developer");
+        assert_eq!(profile_from_db("/home/u/.hermes/profiles/laoliu/state.db"), "laoliu");
+        assert_eq!(profile_from_db(""), "");
+    }
+
+    #[test]
+    fn url_encode() {
+        assert_eq!(enc("a b/c"), "a%20b%2Fc");
+    }
+}

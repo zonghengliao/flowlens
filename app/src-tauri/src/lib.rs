@@ -2,6 +2,8 @@ pub mod activity;
 pub mod hermes;
 pub mod live;
 pub mod model;
+pub mod remote;
+pub mod settings;
 pub mod text;
 
 use model::{BoardInfo, Flow, LiveData, ProjectInfo};
@@ -9,29 +11,86 @@ use serde::Serialize;
 use std::sync::Mutex;
 use tauri::{AppHandle, LogicalSize, Manager, PhysicalPosition, State, WebviewWindow};
 
+/// 当前生效的连接：本地直连只读 SQLite，或远程走 Hermes HTTP API。
+fn remote_or_none() -> Result<Option<remote::Remote>, String> {
+    let s = settings::load();
+    if s.mode == "remote" {
+        if s.remote.url.trim().is_empty() {
+            return Err("远程模式未配置地址，请打开「连接设置」填写".to_string());
+        }
+        Ok(Some(remote::Remote::new(&s.remote.url, &s.remote.token)?))
+    } else {
+        Ok(None)
+    }
+}
+
 #[tauri::command]
 fn list_boards() -> Result<Vec<BoardInfo>, String> {
-    hermes::list_boards()
+    match remote_or_none()? {
+        Some(r) => remote::list_boards(&r),
+        None => hermes::list_boards(),
+    }
 }
 
 #[tauri::command]
 fn list_projects(board: String) -> Result<Vec<ProjectInfo>, String> {
-    hermes::list_projects(&board)
+    match remote_or_none()? {
+        Some(r) => remote::list_projects(&r, &board),
+        None => hermes::list_projects(&board),
+    }
 }
 
 #[tauri::command]
 fn get_flow(board: String, project: String) -> Result<Flow, String> {
-    hermes::get_flow(&board, &project)
+    match remote_or_none()? {
+        Some(r) => remote::get_flow(&r, &board, &project),
+        None => hermes::get_flow(&board, &project),
+    }
 }
 
 #[tauri::command]
 fn flow_rev(board: String, project: String) -> Result<String, String> {
-    hermes::flow_rev(&board, &project)
+    match remote_or_none()? {
+        Some(r) => remote::flow_rev(&r, &board, &project),
+        None => hermes::flow_rev(&board, &project),
+    }
 }
 
 #[tauri::command]
 fn list_live() -> Result<LiveData, String> {
-    live::list_live()
+    match remote_or_none()? {
+        Some(r) => {
+            let boards: Vec<String> = match remote::list_boards(&r) {
+                Ok(b) => b.into_iter().map(|x| x.slug).collect(),
+                Err(_) => Vec::new(),
+            };
+            remote::list_live(&r, &boards)
+        }
+        None => live::list_live(),
+    }
+}
+
+#[tauri::command]
+fn get_settings() -> settings::SettingsView {
+    settings::load().view()
+}
+
+/// 保存连接设置；`token` 为空表示沿用已存令牌（只改地址/模式时不强制重填）。
+#[tauri::command]
+fn save_settings(mode: String, url: String, token: Option<String>) -> Result<settings::SettingsView, String> {
+    let s = settings::save(&mode, &url, token.as_deref())?;
+    Ok(s.view())
+}
+
+/// 测试连接：不落盘；令牌留空则用已保存的令牌。
+#[tauri::command]
+fn test_connection(url: String, token: Option<String>) -> Result<remote::TestReport, String> {
+    let t = token.map(|x| x.trim().to_string()).filter(|x| !x.is_empty());
+    let tok = match t {
+        Some(t) => t,
+        None => settings::load().remote.token,
+    };
+    remote::test(&url, &tok)
 }
 
 /* ---------- 窗口 / 灵动岛 ---------- */
@@ -255,6 +314,9 @@ pub fn run() {
             get_flow,
             flow_rev,
             list_live,
+            get_settings,
+            save_settings,
+            test_connection,
             set_mode,
             island_layout,
             island_after_move,
