@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "Hermes Flow main window: core APIs only (read-only commands are app-defined).",
   "windows": ["main"],
-  "permissions": ["core:default"]
+  "permissions": ["core:default", "core:window:allow-start-dragging"]
 }

@@ -123,7 +123,7 @@ marker.m-muted path{stroke:var(--edge)}
 
 /* ---------- node ---------- */
 .node{position:absolute;width:216px;background:var(--node);border:1px solid var(--border);border-radius:12px;box-shadow:var(--shadow-1);padding:9px 11px 9px 15px;cursor:pointer;transition:box-shadow .15s,border-color .15s,opacity .18s,left .22s ease,top .22s ease}
-.node::before{content:"";position:absolute;left:0;top:0;bottom:0;width:4px;background:var(--sc)}
+.node::before{content:"";position:absolute;left:0;top:0;bottom:0;width:4px;background:var(--sc);border-radius:11px 0 0 11px}
 .node:hover{box-shadow:var(--shadow-2);border-color:var(--border-2);z-index:2}
 .node.sel{border-color:var(--sc);box-shadow:0 0 0 3px color-mix(in srgb,var(--sc) 24%,transparent),var(--shadow-2);z-index:4}
 .node.dim{opacity:.22;filter:saturate(.4)}
