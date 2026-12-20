@@ -9,8 +9,8 @@ html[data-theme="light"]{
   --brand:#51697C;
   --st-running:#E39B2E; --err:#C8503F;
   --glass:rgba(252,252,249,.93);
-  /* 窗口只比胶囊大 6px（wrap padding）：任何外扩阴影都会被窗口边界硬切成一条灰框，直接不要阴影 */
-  --island-shadow:none;
+  /* 窗口比胶囊大 14px（wrap padding）：投影 blur 12 + offset 2 = 14，正好在窗口内淡出，不会被边界硬切 */
+  --island-shadow:0 2px 12px rgba(25,35,45,.20),0 1px 2px rgba(25,35,45,.10);
 }
 html[data-theme="dark"]{
   --panel:#19212A; --node:#1B242D; --subtle:#232E38;
@@ -19,7 +19,7 @@ html[data-theme="dark"]{
   --brand:#7FA0B8;
   --st-running:#F2B14B; --err:#E06B5A;
   --glass:rgba(22,29,37,.93);
-  --island-shadow:none;
+  --island-shadow:0 2px 12px rgba(0,0,0,.55),0 1px 2px rgba(0,0,0,.35);
 }
 *{box-sizing:border-box}
 html,body{margin:0;padding:0;background:transparent;overflow:hidden}
@@ -29,7 +29,7 @@ body{
 }
 button{font:inherit;color:inherit}
 
-#wrap{width:100%; padding:6px; display:flex; flex-direction:column}
+#wrap{width:100%; padding:14px; display:flex; flex-direction:column}
 
 .pill{
   height:40px; flex:none; display:flex; align-items:center; gap:8px;

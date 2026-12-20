@@ -8,8 +8,8 @@ import { liveCounts, liveGroupsHtml } from './live-ui.js';
 
 const $ = s => document.querySelector(s);
 const $wrap = $('#wrap'), $sum = $('#sum'), $body = $('#liveBody'), $pill = $('#pill');
-const W_COLLAPSED = 332; // 含 6px 外边距（留给投影）
-const W_EXPANDED = 392;
+const W_COLLAPSED = 348; // 含 14px 外边距（留给投影）
+const W_EXPANDED = 408;
 
 let expanded = false;
 let active = false;
