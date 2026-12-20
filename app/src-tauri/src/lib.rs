@@ -323,6 +323,67 @@ fn quit_app(app: AppHandle) {
     app.exit(0);
 }
 
+/// 导出 PNG：前端把整张流程图光栅化后以 base64 传进来，这里落盘到「下载」目录。
+/// 只写用户主动触发的导出文件，不碰 Hermes 数据目录。
+#[tauri::command]
+fn save_png_export(png_base64: String, file_name: String) -> Result<String, String> {
+    use base64::Engine as _;
+    let raw = png_base64
+        .strip_prefix("data:image/png;base64,")
+        .unwrap_or(&png_base64);
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(raw)
+        .map_err(|e| format!("导出数据解码失败：{e}"))?;
+    write_png_export(&bytes, &file_name, None)
+}
+
+/// 把 PNG 字节写到 <home>/Downloads（没有 Downloads 就写 home），文件名净化 + 重名追加序号。
+fn write_png_export(
+    bytes: &[u8],
+    file_name: &str,
+    home_override: Option<&std::path::Path>,
+) -> Result<String, String> {
+    if bytes.len() < 8 || &bytes[..8] != b"\x89PNG\r\n\x1a\n" {
+        return Err("导出数据不是有效 PNG".to_string());
+    }
+    // 文件名白名单：只留字母数字 . _ -，避免路径穿越
+    let mut name: String = file_name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        .take(80)
+        .collect();
+    while name.contains("..") {
+        name = name.replace("..", ".");
+    }
+    let mut name = name.trim_start_matches('.').to_string();
+    if name.is_empty() || name == ".png" {
+        name = "FlowLens_export".to_string();
+    }
+    if !name.to_ascii_lowercase().ends_with(".png") {
+        name.push_str(".png");
+    }
+    let home = match home_override {
+        Some(h) => h.to_path_buf(),
+        None => std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(std::path::PathBuf::from)
+            .ok_or_else(|| "找不到用户目录，无法保存导出文件".to_string())?,
+    };
+    let mut dir = home.join("Downloads");
+    if !dir.is_dir() {
+        dir = home;
+    }
+    let mut path = dir.join(&name);
+    let stem = name.trim_end_matches(".png").to_string();
+    let mut n = 1;
+    while path.exists() {
+        path = dir.join(format!("{stem}-{n}.png"));
+        n += 1;
+    }
+    std::fs::write(&path, &bytes).map_err(|e| format!("写入失败：{e}"))?;
+    Ok(path.to_string_lossy().to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
@@ -342,7 +403,8 @@ pub fn run() {
             island_restore,
             island_state,
             island_visible,
-            quit_app
+            quit_app,
+            save_png_export
         ])
         .setup(|app| {
             // 启动参数 --island：直接进入灵动岛形态（等价于在主窗口点「灵动岛」按钮）
@@ -385,4 +447,43 @@ pub fn run() {
         #[cfg(not(target_os = "macos"))]
         let _ = (app, event);
     });
+}
+
+#[cfg(test)]
+mod export_tests {
+    use super::write_png_export;
+
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\nrest-of-file";
+
+    fn tmp(tag: &str) -> std::path::PathBuf {
+        let d =
+            std::env::temp_dir().join(format!("flowlens-export-test-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("Downloads")).unwrap();
+        d
+    }
+
+    #[test]
+    fn writes_png_into_downloads_and_names_it() {
+        let home = tmp("names");
+        let p = write_png_export(PNG, "FlowLens_demo_20261220-1340.png", Some(&home)).unwrap();
+        assert!(p.ends_with("Downloads/FlowLens_demo_20261220-1340.png"));
+        assert_eq!(std::fs::read(&p).unwrap(), PNG);
+        // 同名再导一次不覆盖，追加 -1
+        let p2 = write_png_export(PNG, "FlowLens_demo_20261220-1340.png", Some(&home)).unwrap();
+        assert!(p2.ends_with("FlowLens_demo_20261220-1340-1.png"));
+        assert_eq!(std::fs::read(&p).unwrap(), PNG);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn sanitizes_path_traversal_and_rejects_non_png() {
+        let home = tmp("sanitize");
+        let p = write_png_export(PNG, "../../evil name;rm.png", Some(&home)).unwrap();
+        assert!(p.contains("Downloads/") && !p.contains("..") && !p.contains(' '));
+        assert!(p.ends_with(".png"));
+        let bad = write_png_export(b"not-a-png", "x.png", Some(&home));
+        assert!(bad.is_err());
+        let _ = std::fs::remove_dir_all(&home);
+    }
 }

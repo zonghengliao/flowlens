@@ -3,6 +3,7 @@ import './live.css';
 import { startConstellation } from './stars.js';
 import { invoke } from '@tauri-apps/api/core';
 import { liveCounts, liveGroupsHtml } from './live-ui.js';
+import { exportDiagram } from './export.js';
 
 /* ---------- tiny dom helpers ---------- */
 const $ = (s, r) => (r || document).querySelector(s);
@@ -591,6 +592,8 @@ function bind() {
   });
   if (!isTauri) $('#islandBtn').style.display = 'none';
   $('#focusRun').addEventListener('click', focusRunning);
+  const eb = $('#exportBtn');
+  if (eb) eb.addEventListener('click', exportPng);
   $('#q').addEventListener('input', e => {
     st.q = e.target.value.trim().toLowerCase();
     applySearch();
@@ -606,6 +609,7 @@ function bind() {
     else if (e.key === '+' || e.key === '=') { const c = canvas.getBoundingClientRect(); zoomAt(c.width / 2, c.height / 2, 1.18); }
     else if (e.key === '-' || e.key === '_') { const c = canvas.getBoundingClientRect(); zoomAt(c.width / 2, c.height / 2, 1 / 1.18); }
     else if (e.key === '/') { e.preventDefault(); $('#q').focus(); }
+    else if (e.key === 'e' || e.key === 'E') { exportPng(); }
   });
   window.addEventListener('resize', () => { applyView(); });
   window.addEventListener('focus', () => { poll(true); pollLive(); });
@@ -949,5 +953,47 @@ async function boot() {
   await initData(true);
 }
 
-window.__flow = { st: st, L: () => L, fit: fit, selectNode: selectNode, relayout: relayout, focusRunning: focusRunning, poll: poll, get data() { return D; } };
+/* ---------- 导出整张流程图 PNG ---------- */
+function exportFeed(n) {
+  if (!(n.status === 'running' && !n.orphan && ACT && ACT.taskId === n.id)) return null;
+  const rows = ACT.items.slice(-5).map(it => {
+    if (it.kind === 'note') return { kind: 'note', note: true, text: it.text, dur: null, mono: false };
+    return { kind: it.status === 'ok' ? 'ok' : (it.status === 'failed' ? 'failed' : 'running'), text: it.summary || it.tool, mono: it.kind === 'tool', dur: it.dur != null ? itemDur(it.dur) : null };
+  });
+  if (ACT.session && !ACT.session.ended) {
+    const desc = String(ACT.session.lastActivityDesc || '').toLowerCase();
+    const text = desc.indexOf('receiving') >= 0 ? '模型响应生成中…' : (desc.indexOf('tool') >= 0 ? '正在执行工具…' : '等待模型响应…');
+    rows.push({ kind: 'running', text: text, dur: ACT.session.lastActivityAt ? fmtClock(nowS() - ACT.session.lastActivityAt) : null, mono: false });
+  }
+  return rows.length ? rows : null;
+}
+function exportPng() {
+  if (!D || !L || !L.w) { toast('还没有可导出的流程图'); return; }
+  const vis = D.nodes.filter(n => !st.hidden.has(n.status) && L.pos[n.id]);
+  if (!vis.length) { toast('当前没有可导出的节点'); return; }
+  const ids = new Set(vis.map(n => n.id));
+  const es = D.edges.filter(e => ids.has(e.source) && ids.has(e.target));
+  const labels = {}, feed = {};
+  for (const n of vis) {
+    labels[n.id] = statusLabel(n);
+    const run = n.status === 'running' && !n.orphan;
+    let dur = '';
+    if (run && n.startedAt) dur = fmtClock(nowS() - n.startedAt);
+    else if (n.startedAt && n.completedAt) dur = fmtDur(n.completedAt - n.startedAt);
+    n._dur = dur;
+    n._feed = exportFeed(n);
+  }
+  const d = new Date(), p2 = x => String(x).padStart(2, '0');
+  const stamp = d.getFullYear() + p2(d.getMonth() + 1) + p2(d.getDate()) + '-' + p2(d.getHours()) + p2(d.getMinutes());
+  const safe = s => String(s || '').replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'flow';
+  const fileName = 'FlowLens_' + safe(st.project) + '_' + stamp + '.png';
+  exportDiagram({
+    W: L.w, H: L.h, pos: L.pos, mode: L.mode, nodes: vis, edges: es, labels: labels,
+    board: st.board || '', project: (projects.find(p => p.id === st.project) || {}).name || st.project || '',
+    exportedAt: d.toLocaleString('zh-CN', { hour12: false }),
+    fileName: fileName, invoke: isTauri ? invoke : null, toast: toast
+  }).catch(e => toast('导出失败：' + msgOf(e)));
+}
+
+window.__flow = { st: st, L: () => L, fit: fit, selectNode: selectNode, relayout: relayout, focusRunning: focusRunning, poll: poll, exportPng: exportPng, get data() { return D; } };
 boot();
