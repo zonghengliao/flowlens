@@ -86,7 +86,7 @@ Hermes 内置看板是**按状态分栏的列视图**：一眼看到每张卡在
 
 | # | 标准 | 如何验证 |
 |---|---|---|
-| A1 | 选中 `dev` 板 → `Demo Project` 项目，画出的节点数 = `SELECT count(*) FROM tasks WHERE project_id='p_demo'`（当前 22），边数 = 对应 `task_links` 数（当前 21 条项目内边 + 1 条跨项目边界边） | App 内节点计数 vs sqlite3 直查 |
+| A1 | 选中 `dev` 板 → `Demo Project` 项目，画出的节点数 = `SELECT count(*) FROM tasks WHERE project_id='p_demo'`（当前 22；默认隐藏 archived 时可见 22 = 21 项目节点 + 1 边界节点），边数 = 对应 `task_links`（项目内 20 条 + 跨项目边界 2 条；默认可见 21 条） | App 内节点计数 vs sqlite3 直查 |
 | A2 | 节点颜色与状态一致；running 节点有动效 | 截图对照 03 文档色表 |
 | A3 | running 节点（`t_demo`）卡下 5 秒内出现最新工具调用（terminal/patch 摘要），状态色与 `messages` 表最近一条工具结果一致 | 对照 `sqlite3 state.db` 最近 3 条消息 |
 | A4 | 任务从 running → done 后 ≤ 2 s 卡片变绿、执行区收起/标记完成 | 等真实任务流转或手工改 fixture 验证 |
