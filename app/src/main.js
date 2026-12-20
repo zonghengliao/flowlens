@@ -517,7 +517,7 @@ function tabRuns(n) {
   return n.runs.slice().reverse().map(r => {
     const [cls, lab] = spillCls(r.outcome || r.status);
     const dur = (r.startedAt && r.endedAt) ? fmtDur(r.endedAt - r.startedAt) : (r.startedAt ? '已运行 ' + fmtClock(now - r.startedAt) : '');
-    return '<div class="run"><div class="rrow"><span class="roid">#' + r.id + '</span><span class="spill ' + cls + '"><i></i>' + esc(lab) + '</span><span class="rdur">' + esc(dur) + '</span></div>' +
+    return '<div class="runlog"><div class="rrow"><span class="roid">#' + r.id + '</span><span class="spill ' + cls + '"><i></i>' + esc(lab) + '</span><span class="rdur">' + esc(dur) + '</span></div>' +
       (r.summary ? '<div class="rsum">' + esc(r.summary) + '</div>' : '') +
       (r.error ? '<div class="rsum err">' + esc(r.error) + '</div>' : '') +
       '<div class="rtime">' + (r.startedAt ? abs(r.startedAt) : '') + (r.endedAt ? (' → ' + abs(r.endedAt)) : '') + '</div></div>';

@@ -233,14 +233,14 @@ body.drawer-open .zoomctl{right:408px}
 .cmd pre.ok{background:var(--subtle)}
 .cmd .ntext{font-size:12px;line-height:1.65;color:var(--text-2);white-space:pre-wrap;word-break:break-word;padding:2px 0 2px 21px}
 
-.run{padding:9px 0;border-top:1px solid color-mix(in srgb,var(--border) 55%,transparent)}
-.run:first-child{border-top:0}
-.run .rrow{display:flex;align-items:center;gap:8px}
-.run .roid{font:11px var(--mono);color:var(--text-2);font-weight:600}
-.run .rdur{margin-left:auto;font:10.5px var(--mono);color:var(--text-3);font-variant-numeric:tabular-nums}
-.run .rsum{font-size:11.5px;line-height:1.6;color:var(--text-2);margin-top:5px;word-break:break-word}
-.run .rsum.err{color:var(--st-blocked-ink)}
-.run .rtime{font-size:10.5px;color:var(--text-3);margin-top:4px;font-variant-numeric:tabular-nums}
+.runlog{padding:9px 0;border-top:1px solid color-mix(in srgb,var(--border) 55%,transparent)}
+.runlog:first-child{border-top:0}
+.runlog .rrow{display:flex;align-items:center;gap:8px}
+.runlog .roid{font:11px var(--mono);color:var(--text-2);font-weight:600}
+.runlog .rdur{margin-left:auto;font:10.5px var(--mono);color:var(--text-3);font-variant-numeric:tabular-nums}
+.runlog .rsum{font-size:11.5px;line-height:1.6;color:var(--text-2);margin-top:5px;word-break:break-word}
+.runlog .rsum.err{color:var(--st-blocked-ink)}
+.runlog .rtime{font-size:10.5px;color:var(--text-3);margin-top:4px;font-variant-numeric:tabular-nums}
 .spill{display:inline-flex;align-items:center;gap:4px;height:19px;padding:0 7px;border-radius:999px;font-size:10.5px;font-weight:600;background:color-mix(in srgb,var(--c) 13%,transparent);color:var(--ci)}
 .spill i{width:5px;height:5px;border-radius:50%;background:var(--c)}
 .s-ok{--c:var(--ac-ok);--ci:var(--ac-ok-ink)}
