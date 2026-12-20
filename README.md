@@ -1,5 +1,7 @@
 # FlowLens · 智能体任务流监控
 
+[![CI](https://github.com/zonghengliao/flowlens/actions/workflows/ci.yml/badge.svg)](https://github.com/zonghengliao/flowlens/actions/workflows/ci.yml) · [English](README.en.md)
+
 > 把 AI 智能体任务看板里一个项目的任务依赖画成流程图（首个数据源是 Hermes kanban，后续接 Codex / DeepSeek harness 等适配器）：**任务状态用颜色区分**；**正在执行的任务在卡片下方实时显示已执行 / 正在执行的命令与工作内容**，同样按完成情况着色。
 > 桌面应用：macOS 先行，架构按 Windows / Linux 跨平台设计，计划开源。
 
@@ -54,9 +56,19 @@ open index.html
 
 `hermes-workflow`（2026-12-10，基于 codex-pacer 的 Swift/SwiftUI 改造，macOS 单平台）是上一次尝试。本项目**重新立项**：目标改为跨平台可开源（Tauri 2 技术栈）、核心视图改为依赖拓扑流程图 + 执行流、数据接入从「纯 Gateway API」改为「只读 SQLite 为主」。`hermes-workflow/docs/00-底层事实核查.md` 中的 Gateway 认证结论仍然有效，本文档 `00-事实核查.md` 在 2026-12-20 重新实测并补上了「执行流从哪来」这块空白。
 
+## 质量与测试
+
+- `app/src-tauri/tests/probe_fixture.rs` 在临时目录里搭一棵脱敏的 Hermes 数据树（看板库 + projects.db + state.db），经 `FLOWLENS_HOME` 驱动 `flowlens-probe` 做端到端断言（流程拓扑、边界/孤儿节点、执行流、活动会话、指纹、只读不落盘）。不依赖本机任何真实数据。
+- GitHub Actions：前端构建 + macOS / Ubuntu / Windows 三平台 `cargo test --release --locked` + `cargo fmt --check`。
+- 安全口径见 [SECURITY.md](SECURITY.md)：只读、无遥测、令牌只落本机 600 权限文件。
+
+## 参与贡献
+
+见 [CONTRIBUTING.md](CONTRIBUTING.md)。核心红线：只读、不提交真实看板数据与任何令牌、不加遥测。
+
 ## 下一步
 
-M0/M1 已落地（探针 + 桌面壳出图）。按 `docs/04-路线图与验收.md` 继续：M2 执行流打磨（实时刷新节流、空白/断连兜底）→ M3 打包与首发（签名/公证、README 英文版）→ M4 跨平台 CI 矩阵（Windows/Linux）。
+M0–M2 与 M3 主体已落地（见 `docs/04-路线图与验收.md` 的进度清单）。M3 剩余：导出 PNG/SVG、折叠已完成区段、macOS 签名/公证（公开分发再议）、README 截图；之后是远程模式剩余口径缺口与 Codex / DeepSeek harness 适配器。
 
 ## 许可
 

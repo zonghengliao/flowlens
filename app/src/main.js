@@ -603,6 +603,9 @@ function bind() {
     else if (e.key === 'f' || e.key === 'F') { fit(); }
     else if (e.key === 'r' || e.key === 'R') { focusRunning(); }
     else if (e.key === 'l' || e.key === 'L') { toggleLive(); }
+    else if (e.key === '+' || e.key === '=') { const c = canvas.getBoundingClientRect(); zoomAt(c.width / 2, c.height / 2, 1.18); }
+    else if (e.key === '-' || e.key === '_') { const c = canvas.getBoundingClientRect(); zoomAt(c.width / 2, c.height / 2, 1 / 1.18); }
+    else if (e.key === '/') { e.preventDefault(); $('#q').focus(); }
   });
   window.addEventListener('resize', () => { applyView(); });
   window.addEventListener('focus', () => { poll(true); pollLive(); });

@@ -363,3 +363,8 @@ body.tauri input,body.tauri .dbody,body.tauri .cmd pre,body.tauri .ntext{-webkit
 .modal .btn.primary{background:var(--brand);border-color:var(--brand);color:#fff;font-weight:600}
 .modal .btn.primary:hover{filter:brightness(1.08)}
 .modal .btn.primary:disabled{opacity:.55;cursor:default}
+
+/* 无障碍（03 文档 §7）：系统开启「减弱动态效果」时停掉所有动画与过渡（星座连线由 stars.js 自身判定） */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+}

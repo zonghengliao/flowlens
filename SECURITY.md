@@ -1,0 +1,23 @@
+# Security Policy
+
+## Design posture
+
+- **Read-only.** FlowLens opens SQLite databases in read-only mode (`mode=ro`, `PRAGMA query_only=ON`) and never writes to the data source it monitors.
+- **No telemetry.** The app phones home to nobody. Its only outbound request is to the remote Hermes URL the user enters in the connection dialog, and only when remote mode is selected.
+- **Credentials stay local.** A remote Bearer session token is stored in the per-user application settings file with mode `600` (`~/Library/Application Support/dev.laoliu.flowlens/settings.json` on macOS, `$XDG_CONFIG_HOME/flowlens/settings.json` on Linux, `%APPDATA%\FlowLens\settings.json` on Windows). The token never enters the web frontend (it only sees `hasToken`), never goes to `localStorage`, and is never logged.
+- **Local-only defaults.** Local mode reads `~/.hermes` directly; no server, socket, or port is opened by local mode.
+
+## Reporting a vulnerability
+
+Please do **not** open a public issue for security problems. Use GitHub's private vulnerability reporting on this repository (Security → Report a vulnerability), or contact the maintainer through GitHub. Include:
+
+- affected version / commit,
+- a minimal reproduction,
+- impact (what an attacker could read or change).
+
+You can expect an initial reply within a few days. Please give us a reasonable window to ship a fix before public disclosure.
+
+## Scope notes
+
+- FlowLens displays task titles, comments, and agent command output from the connected data source; protect the underlying data source as you would any local file.
+- Remote mode talks to Hermes over HTTP(S) with a session token. Use TLS (or an SSH tunnel / private network) for remote hosts; FlowLens does not add encryption on top of the transport you configure.
