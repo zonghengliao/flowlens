@@ -479,3 +479,18 @@ test('设置页：连接 Hermes + Harness 接入（Codex / DeepSeek），且不�
   assert.ok(css.includes('.hcard') && css.includes('.stabrow'));
   assert.ok(fs.readFileSync(new URL('../src/live-ui.js', import.meta.url), 'utf8').includes("codex: 'Codex'"));
 });
+
+test('窗口：默认尺寸加大、顶栏按钮不压缩换行、几何记忆（window.json）', () => {
+  const fs = require('node:fs');
+  const conf = JSON.parse(fs.readFileSync(new URL('../src-tauri/tauri.conf.json', import.meta.url), 'utf8'));
+  const main = conf.app.windows.find(w => w.label === 'main');
+  assert.ok(main.width >= 1500 && main.height >= 900, '默认主窗口应 ≥ 1500×900');
+  assert.ok(main.minWidth >= 1200 && main.minHeight >= 700);
+  const css = fs.readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  assert.ok(css.includes('.topbar > * { flex: 0 0 auto; }'));
+  assert.ok(css.includes('.topbar .livebtn, .topbar .connbtn, .topbar .iconbtn { flex: 0 0 auto; white-space: nowrap; }'));
+  const rs = fs.readFileSync(new URL('../src-tauri/src/window_state.rs', import.meta.url), 'utf8');
+  const lib = fs.readFileSync(new URL('../src-tauri/src/lib.rs', import.meta.url), 'utf8');
+  assert.ok(rs.includes('window.json') && rs.includes('position_visible'));
+  assert.ok(lib.includes('restore_window_geom') && lib.includes('save_main_geom') && lib.includes('throttled_save_main_geom'));
+});

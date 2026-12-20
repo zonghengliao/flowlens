@@ -8,10 +8,12 @@ pub mod model;
 pub mod remote;
 pub mod settings;
 pub mod text;
+pub mod window_state;
 
 use model::{BoardInfo, Flow, LiveData, ProjectInfo};
 use serde::Serialize;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
 use tauri::{AppHandle, LogicalSize, Manager, PhysicalPosition, State, WebviewWindow};
 
 /// 当前生效的连接：本地直连只读 SQLite，或远程走 Hermes HTTP API。
@@ -19,7 +21,7 @@ fn remote_or_none() -> Result<Option<remote::Remote>, String> {
     let s = settings::load();
     if s.mode == "remote" {
         if s.remote.url.trim().is_empty() {
-            return Err("远程模式未配置地址，请打开「连接设置」填写".to_string());
+            return Err("远程模式未配置地址，请打开「设置」填写".to_string());
         }
         Ok(Some(remote::Remote::new(&s.remote.url, &s.remote.token)?))
     } else {
@@ -158,6 +160,80 @@ fn island_window(app: &AppHandle) -> Result<WebviewWindow, String> {
 fn main_window(app: &AppHandle) -> Result<WebviewWindow, String> {
     app.get_webview_window("main")
         .ok_or_else(|| "main 窗口不存在".to_string())
+}
+
+/// 启动时恢复上次关闭前的窗口位置 / 尺寸 / 最大化状态。
+/// 位置必须仍落在某块屏幕里，否则不恢复位置（交给系统居中），避免换屏后窗口跑丢。
+fn restore_window_geom(win: &WebviewWindow) {
+    let Some(g) = window_state::load() else {
+        return;
+    };
+    let (w, h) = window_state::sane_size(&g);
+    if let (Some(w), Some(h)) = (w, h) {
+        let _ = win.set_size(LogicalSize::new(w, h));
+    }
+    if let (Some(x), Some(y)) = (g.x, g.y) {
+        let scale = win.scale_factor().unwrap_or(1.0).max(0.5);
+        let cw = w.unwrap_or(1500.0) * scale;
+        let ch = h.unwrap_or(900.0) * scale;
+        let mons: Vec<(i32, i32, i32, i32)> = win
+            .available_monitors()
+            .map(|ms| {
+                ms.into_iter()
+                    .map(|m| {
+                        let p = m.position();
+                        let sz = m.size();
+                        (p.x, p.y, sz.width as i32, sz.height as i32)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if window_state::position_visible(x, y, cw, ch, &mons) {
+            let _ = win.set_position(PhysicalPosition::new(x, y));
+        }
+    }
+    if g.maximized {
+        let _ = win.maximize();
+    }
+}
+
+/// 记录当前窗口几何并落盘（最大化时只记标志位，保留普通形态的尺寸位置）。
+fn save_main_geom(win: &WebviewWindow) {
+    let old = window_state::load().unwrap_or_default();
+    let maximized = win.is_maximized().unwrap_or(false);
+    let g = if maximized {
+        window_state::merged(&old, 0, 0, 0.0, 0.0, true)
+    } else {
+        let (Ok(p), Ok(sz)) = (win.outer_position(), win.inner_size()) else {
+            return;
+        };
+        let scale = win.scale_factor().unwrap_or(1.0).max(0.5);
+        let w = (sz.width as f64 / scale).round();
+        let h = (sz.height as f64 / scale).round();
+        if w < window_state::MIN_W || h < window_state::MIN_H {
+            return;
+        }
+        window_state::merged(&old, p.x, p.y, w, h, false)
+    };
+    if old != g {
+        let _ = window_state::save(&g);
+    }
+}
+
+/// 拖动 / 缩放时会连续触发事件：250ms 内最多落盘一次。
+fn throttled_save_main_geom(win: &WebviewWindow) {
+    static LAST: OnceLock<Mutex<Option<Instant>>> = OnceLock::new();
+    let lock = LAST.get_or_init(|| Mutex::new(None));
+    if let Ok(mut t) = lock.lock() {
+        let now = Instant::now();
+        if let Some(prev) = *t {
+            if now.duration_since(prev).as_millis() < 250 {
+                return;
+            }
+        }
+        *t = Some(now);
+    }
+    save_main_geom(win);
 }
 
 /// 当前显示器工作区（macOS: NSScreen.visibleFrame —— 已避开菜单栏/刘海/程序坞）。
@@ -580,6 +656,9 @@ pub fn run() {
         ])
         .setup(|app| {
             // 启动参数 --island：直接进入灵动岛形态（等价于在主窗口点「灵动岛」按钮）
+            if let Some(main) = app.get_webview_window("main") {
+                restore_window_geom(&main);
+            }
             if std::env::args().any(|a| a == "--island") {
                 if let Some(main) = app.get_webview_window("main") {
                     let _ = main.hide();
@@ -594,14 +673,32 @@ pub fn run() {
         // 主窗口红叉 = 真正退出（灵动岛窗口隐藏时否则进程会挂着，Dock 点不开）
         .on_window_event(|window, event| {
             if window.label() == "main" {
-                if let tauri::WindowEvent::CloseRequested { .. } = event {
-                    window.app_handle().exit(0);
+                let wv = window.app_handle().get_webview_window("main");
+                match event {
+                    tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) => {
+                        if let Some(w) = wv.as_ref() {
+                            throttled_save_main_geom(w);
+                        }
+                    }
+                    tauri::WindowEvent::CloseRequested { .. } => {
+                        if let Some(w) = wv.as_ref() {
+                            save_main_geom(w);
+                        }
+                        window.app_handle().exit(0);
+                    }
+                    _ => {}
                 }
             }
         })
         .build(tauri::generate_context!())
         .expect("error while building FlowLens");
     app.run(|app, event| {
+        // Cmd+Q / 系统退出请求：退出前再存一次窗口几何
+        if let tauri::RunEvent::ExitRequested { .. } = &event {
+            if let Some(main) = app.get_webview_window("main") {
+                save_main_geom(&main);
+            }
+        }
         #[cfg(target_os = "macos")]
         if let tauri::RunEvent::Reopen { .. } = event {
             // 点 Dock 图标 / AppleEvents reopen：把主窗口调出来；灵动岛形态时收起岛回到窗口形态

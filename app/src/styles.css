@@ -322,8 +322,17 @@ body.tauri input,body.tauri .dbody,body.tauri .cmd pre,body.tauri .ntext{-webkit
   font-size: 10.5px; color: var(--text-3); line-height: 1.55;
 }
 
-/* 窄窗口：顶栏先收起「只读·同步」chip，保证 灵动岛/主题 按钮不被挤出 */
-@media (max-width: 1180px) { .topbar #upd { display: none; } }
+/* 顶栏：按钮一律不压缩、不换行；放不下时按优先级收起次要信息 */
+.topbar > * { flex: 0 0 auto; }
+.topbar > .spacer { flex: 1 1 auto; min-width: 0; }
+.topbar .livebtn, .topbar .connbtn, .topbar .iconbtn { flex: 0 0 auto; white-space: nowrap; }
+.topbar .connbtn span, .topbar .livebtn b, .topbar .livebtn span { white-space: nowrap; }
+.topbar .crumb { min-width: 0; overflow: hidden; }
+.filterbar .btn { flex: 0 0 auto; white-space: nowrap; }
+.filterbar .search { flex: 0 1 212px; min-width: 150px; }
+/* 窄窗口：顶栏按优先级收起次要信息（「只读·同步」→ 品牌名），核心按钮始终完整显示 */
+@media (max-width: 1460px) { .topbar #upd { display: none; } }
+@media (max-width: 1320px) { .topbar .brand-name { display: none; } }
 
 /* ---------- 连接设置（本地 / 远程 Hermes） ---------- */
 .connbtn{display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 11px 0 9px;border-radius:999px;border:1px solid var(--border);background:var(--panel);color:var(--text-2);cursor:pointer;font-size:12px}
