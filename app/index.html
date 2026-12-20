@@ -36,9 +36,9 @@
       <svg class="isl-ico" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><rect x="1.5" y="6" width="21" height="12" rx="6" fill="currentColor"/><circle cx="7.6" cy="12" r="2.1" fill="var(--st-running)"/><rect x="11.6" y="11" width="7" height="2" rx="1" fill="var(--panel)"/></svg>
       <b>灵动岛</b>
     </button>
-    <button class="connbtn" id="connBtn" title="连接设置：本地 Hermes 直读，或远程 Hermes HTTP API">
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 7H6a5 5 0 0 0 0 10h3"/><path d="M15 7h3a5 5 0 0 1 0 10h-3"/><path d="M8 12h8"/></svg>
-      <b id="connTxt">本地</b>
+    <button class="connbtn" id="connBtn" title="设置：连接 Hermes（本地 / 远程）· Harness 接入（Codex / DeepSeek）">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.09a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+      <b>设置</b><span class="cmod" id="connTxt">本地</span>
     </button>
     <button class="iconbtn" id="helpBtn" title="快捷键与操作帮助 (?)">?</button>
     <button class="iconbtn" id="themeBtn" title="切换主题">☾</button>
@@ -90,15 +90,19 @@
   </main>
 </div>
 <div class="modal-mask" id="connMask" hidden>
-  <div class="modal" id="connModal" role="dialog" aria-modal="true" aria-labelledby="connTitle">
+  <div class="modal settings" id="connModal" role="dialog" aria-modal="true" aria-labelledby="connTitle">
     <div class="mh">
       <div>
-        <div class="mt" id="connTitle">连接设置</div>
-        <div class="ms">选择 FlowLens 从哪个 Hermes 读取数据</div>
+        <div class="mt" id="connTitle">设置</div>
+        <div class="ms">连接 Hermes 数据源 · Harness 接入（Codex / DeepSeek）</div>
       </div>
-      <button class="mx" id="connX" title="关闭">×</button>
+      <button class="mx" id="connX" title="关闭 (Esc)">×</button>
     </div>
-    <div class="mb">
+    <div class="stabrow" aria-label="设置分区">
+      <button class="stab on" data-stab="conn" title="连接 Hermes">连接 Hermes</button>
+      <button class="stab" data-stab="harness" title="Harness 接入">Harness 接入</button>
+    </div>
+    <div class="mb" id="paneConn">
       <div class="modes">
         <button class="mode" data-mode="local">
           <span class="mo on-dot"></span>
@@ -120,11 +124,22 @@
       </div>
       <div class="testres" id="connTest" hidden></div>
     </div>
-    <div class="mf">
+    <div class="mb" id="paneHarness" hidden>
+      <div class="htip">只读接入：Harness 决定「活动会话」读取哪些来源、怎么贴标签，不写回任何数据，也<b>不需要 API Key</b>（FlowLens 不调用模型 API）。Codex 会话从本机 Codex 会话目录读取；DeepSeek 从 Hermes 会话库按模型名匹配。</div>
+      <div class="hlist" id="harnessList"><div class="hempty">正在检测适配器…</div></div>
+    </div>
+    <div class="mf" id="footConn">
       <button class="btn" id="connTestBtn">测试连接</button>
       <div class="spacer"></div>
       <button class="btn" id="connCancel">取消</button>
       <button class="btn primary" id="connSave">保存并切换</button>
+    </div>
+    <div class="mf" id="footHarness" hidden>
+      <button class="btn" id="harnessProbe" title="按当前填写的内容重新探测（不保存）">重新检测</button>
+      <div class="spacer"></div>
+      <span class="hmsg" id="harnessMsg"></span>
+      <button class="btn" id="harnessCancel">取消</button>
+      <button class="btn primary" id="harnessSave">保存 Harness 设置</button>
     </div>
   </div>
 </div>

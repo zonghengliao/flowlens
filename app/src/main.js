@@ -1120,6 +1120,10 @@ function bind() {
   document.querySelectorAll('#connModal .mode').forEach(b => b.addEventListener('click', () => { connMode = b.dataset.mode === 'remote' ? 'remote' : 'local'; syncConnMode(); }));
   $('#connTestBtn').addEventListener('click', testConn);
   $('#connSave').addEventListener('click', saveConn);
+  document.querySelectorAll('#connModal .stab').forEach(b => b.addEventListener('click', () => setSettingsTab(b.dataset.stab === 'harness' ? 'harness' : 'conn')));
+  $('#harnessProbe').addEventListener('click', probeHarnessDraft);
+  $('#harnessCancel').addEventListener('click', closeConn);
+  $('#harnessSave').addEventListener('click', saveHarness);
   $('#connUrl').addEventListener('keydown', e => { if (e.key === 'Enter') $('#connToken').focus(); });
   $('#connToken').addEventListener('keydown', e => { if (e.key === 'Enter') testConn(); });
   $('#liveBtn').addEventListener('click', () => toggleLive());
@@ -1429,6 +1433,8 @@ function openConn() {
     $('#connTest').className = 'testres';
     $('#connSave').disabled = false;
     syncConnMode();
+    setSettingsTab('conn');
+    loadHarness();
     $('#connMask').hidden = false;
     setTimeout(() => { if (connMode === 'remote') $('#connUrl').focus(); }, 40);
   }).catch(e => toast('读取连接设置失败：' + msgOf(e)));
@@ -1469,13 +1475,143 @@ async function saveConn() {
   } catch (e) { connTestLine(false, '✗ ' + msgOf(e)); }
   finally { $('#connSave').disabled = false; }
 }
+/* ---------- 设置 · Harness 接入（Codex / DeepSeek / 本地模型） ---------- */
+let hDraft = null;      // 表单草稿 {codexEnabled, codexDir, deepseekEnabled, deepseekKeywords, localEnabled}
+let hStatus = null;     // 最近一次探测结果
+let hProbeTimer = 0, hProbing = false;
+
+function setSettingsTab(tab) {
+  const harness = tab === 'harness';
+  document.querySelectorAll('#connModal .stab').forEach(b => {
+    const on = b.dataset.stab === tab;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-selected', on ? 'true' : 'false');
+  });
+  $('#paneConn').hidden = harness;
+  $('#paneHarness').hidden = !harness;
+  $('#footConn').hidden = harness;
+  $('#footHarness').hidden = !harness;
+}
+function adapterOf(id) {
+  return hStatus && hStatus.adapters ? hStatus.adapters.find(a => a.id === id) : null;
+}
+function hStateText(a, on) {
+  if (!on) return '未启用';
+  if (!a) return '检测中…';
+  return a.detail || '';
+}
+function hStateCls(a, on) {
+  if (!on) return 'off';
+  return a && a.ok ? 'ok' : 'warn';
+}
+function updateHarnessStatus() {
+  if (!hDraft) return;
+  const pairs = [['codex', hDraft.codexEnabled], ['deepseek', hDraft.deepseekEnabled], ['local', hDraft.localEnabled], ['hermes', true]];
+  pairs.forEach(([id, on]) => {
+    const el = document.querySelector('#harnessList [data-hst="' + id + '"]');
+    if (!el) return;
+    const a = adapterOf(id);
+    el.className = 'hst ' + hStateCls(a, on);
+    el.textContent = hStateText(a, on);
+    if (a) el.title = a.rules || '';
+  });
+  const c = adapterOf('codex');
+  const pe = document.querySelector('#harnessList .hpath');
+  if (c && pe) { pe.textContent = '来源：' + (c.path || ''); pe.title = c.path || ''; }
+}
+function renderHarness() {
+  const list = $('#harnessList');
+  if (!hDraft) { list.innerHTML = '<div class="hempty">正在检测适配器…</div>'; return; }
+  const c = adapterOf('codex'), d = adapterOf('deepseek'), l = adapterOf('local'), hm = adapterOf('hermes');
+  const st = (id, a, on) => '<span class="hst ' + hStateCls(a, on) + '" data-hst="' + id + '">' + esc(hStateText(a, on)) + '</span>';
+  list.innerHTML =
+    '<div class="hcard">' +
+      '<div class="hrow"><label class="hsw"><input type="checkbox" id="hCodexEn"' + (hDraft.codexEnabled ? ' checked' : '') + '><b>Codex / OpenAI</b></label>' +
+      st('codex', c, hDraft.codexEnabled) + '</div>' +
+      '<div class="hdesc">' + esc(c ? c.rules : '') + '</div>' +
+      '<div class="hfield"><span>会话目录</span><input id="hCodexDir" value="' + esc(hDraft.codexDir || '') + '" placeholder="~/.codex/sessions（留空用默认）" spellcheck="false" autocomplete="off"></div>' +
+      '<div class="hpath" title="' + esc(c ? c.path : '') + '">来源：' + esc(c ? c.path : '') + '</div>' +
+    '</div>' +
+    '<div class="hcard">' +
+      '<div class="hrow"><label class="hsw"><input type="checkbox" id="hDeepEn"' + (hDraft.deepseekEnabled ? ' checked' : '') + '><b>DeepSeek</b></label>' +
+      st('deepseek', d, hDraft.deepseekEnabled) + '</div>' +
+      '<div class="hdesc">' + esc(d ? d.rules : '') + '</div>' +
+      '<div class="hfield"><span>模型关键词</span><input id="hDeepKeys" value="' + esc(hDraft.deepseekKeywords || '') + '" placeholder="deepseek（逗号分隔）" spellcheck="false" autocomplete="off"></div>' +
+    '</div>' +
+    '<div class="hcard slim">' +
+      '<div class="hrow"><label class="hsw"><input type="checkbox" id="hLocalEn"' + (hDraft.localEnabled ? ' checked' : '') + '><b>本地模型</b></label>' +
+      st('local', l, hDraft.localEnabled) + '</div>' +
+      '<div class="hdesc">' + esc(l ? l.rules : '') + '</div>' +
+    '</div>' +
+    '<div class="hcard slim">' +
+      '<div class="hrow"><label class="hsw"><input type="checkbox" checked disabled><b>Hermes</b></label>' +
+      st('hermes', hm, true) + '</div>' +
+      '<div class="hdesc">' + esc(hm ? hm.rules : '') + '</div>' +
+    '</div>';
+  bindHarnessInputs();
+}
+function bindHarnessInputs() {
+  const c = $('#hCodexEn'), dk = $('#hDeepEn'), lo = $('#hLocalEn');
+  const dir = $('#hCodexDir'), keys = $('#hDeepKeys');
+  if (c) c.onchange = () => { hDraft.codexEnabled = c.checked; updateHarnessStatus(); scheduleProbe(); };
+  if (dk) dk.onchange = () => { hDraft.deepseekEnabled = dk.checked; updateHarnessStatus(); scheduleProbe(); };
+  if (lo) lo.onchange = () => { hDraft.localEnabled = lo.checked; updateHarnessStatus(); scheduleProbe(); };
+  if (dir) dir.oninput = () => { hDraft.codexDir = dir.value; scheduleProbe(); };
+  if (keys) keys.oninput = () => { hDraft.deepseekKeywords = keys.value; scheduleProbe(); };
+}
+function hMsg(t, cls) {
+  const el = $('#harnessMsg');
+  if (el) { el.textContent = t || ''; el.className = 'hmsg' + (cls ? ' ' + cls : ''); }
+}
+function scheduleProbe() {
+  clearTimeout(hProbeTimer);
+  hMsg('检测中…');
+  hProbeTimer = setTimeout(probeHarnessDraft, 350);
+}
+async function probeHarnessDraft() {
+  if (!isTauri || !hDraft || hProbing) return;
+  hProbing = true;
+  try {
+    hStatus = await invoke('probe_harness', { cfg: hDraft });
+    updateHarnessStatus();
+    hMsg('');
+  } catch (e) { hMsg('检测失败：' + msgOf(e), 'bad'); }
+  finally { hProbing = false; }
+}
+async function loadHarness() {
+  if (!isTauri) { hDraft = hDraft || { codexEnabled: true, codexDir: '', deepseekEnabled: true, deepseekKeywords: 'deepseek', localEnabled: true }; renderHarness(); return; }
+  try {
+    const v = await invoke('get_harness_settings');
+    hDraft = Object.assign({}, v.cfg);
+    hStatus = v.status;
+    renderHarness();
+    hMsg('');
+  } catch (e) {
+    $('#harnessList').innerHTML = '<div class="hempty">读取 Harness 设置失败：' + esc(msgOf(e)) + '</div>';
+  }
+}
+async function saveHarness() {
+  if (!hDraft) return;
+  const btn = $('#harnessSave');
+  btn.disabled = true; hMsg('保存中…');
+  try {
+    const v = await invoke('save_harness_settings', { cfg: hDraft });
+    hDraft = Object.assign({}, v.cfg);
+    hStatus = v.status;
+    renderHarness();
+    hMsg('');
+    toast('Harness 接入已保存');
+    pollLive();
+  } catch (e) { hMsg('保存失败：' + msgOf(e), 'bad'); }
+  finally { btn.disabled = false; }
+}
 function renderConnBadge(mode) {
   const b = $('#connTxt'), btn = $('#connBtn'), src = $('#srcTxt');
   const remote = mode === 'remote';
   if (b) b.textContent = remote ? '远程' : '本地';
   if (btn) {
     btn.classList.toggle('remote', remote);
-    btn.title = remote ? '连接设置 · 当前：远程 Hermes（HTTP API）' : '连接设置 · 当前：本地 Hermes（只读直读）';
+    btn.title = (remote ? '设置 · 当前：远程 Hermes（HTTP API）' : '设置 · 当前：本地 Hermes（只读直读）') + ' · Harness 接入（Codex / DeepSeek）';
   }
   if (src) src.textContent = remote ? '远程 API · 只读' : '本地只读';
 }

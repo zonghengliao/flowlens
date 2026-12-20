@@ -237,6 +237,32 @@ pub fn list_live() -> Result<LiveData, String> {
             }
         }
     }
+    // Codex 适配器：只读扫描 Codex 会话目录，把进行中 / 报错的 Codex 会话并入
+    let hcfg = crate::settings::load().harness;
+    if hcfg.codex_enabled {
+        for c in crate::codex::scan(&hcfg) {
+            let s = LiveSession {
+                profile: "codex".to_string(),
+                session_id: c.id,
+                title: c.title,
+                source: "codex".to_string(),
+                model: c.model,
+                state: c.state.clone(),
+                detail: c.detail,
+                started_at: c.started_at,
+                activity_at: c.activity_at,
+                task_id: None,
+                harness: "codex".to_string(),
+                harness_label: "Codex / OpenAI".to_string(),
+                provider: "OpenAI".to_string(),
+            };
+            if s.state == "running" {
+                running.push(s);
+            } else {
+                errors.push(s);
+            }
+        }
+    }
     running.sort_by(|a, b| b.activity_at.cmp(&a.activity_at));
     errors.sort_by(|a, b| b.activity_at.cmp(&a.activity_at));
     Ok(LiveData {

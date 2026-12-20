@@ -4,7 +4,7 @@ const ESC_MAP = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' };
 export const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ESC_MAP[c]);
 
 export const SRC_LABEL = {
-  local: '对话', kanban: '看板', cron: '定时', a2a: 'A2A', telegram: 'Telegram',
+  local: '对话', kanban: '看板', cron: '定时', a2a: 'A2A', telegram: 'Telegram', codex: 'Codex',
   feishu: '飞书', cli: 'CLI', webhook: 'Webhook', api: 'API', desktop: '桌面'
 };
 export const srcLabel = s => SRC_LABEL[s] || (s || '会话');

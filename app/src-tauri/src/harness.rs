@@ -3,6 +3,7 @@
 //! 各自通过一个适配器识别模型名，前端据此显示统一标签，后续接外部 harness
 //! 数据源时复用同一 trait。
 use crate::model::LiveSession;
+use crate::settings::{self, HarnessCfg};
 
 pub struct HarnessInfo {
     pub id: &'static str,
@@ -104,10 +105,44 @@ pub fn adapters() -> Vec<Box<dyn HarnessAdapter>> {
     ]
 }
 
+/// 是否本地模型（设置页统计与适配器共用同一口径）。
+pub fn is_local_model(model: &str) -> bool {
+    LocalAdapter.matches(model)
+}
+
+/// 是否 Codex / OpenAI 模型。
+pub fn is_codex_model(model: &str) -> bool {
+    CodexAdapter.matches(model)
+}
+
+/// 默认配置下的分类（等价于 Codex / DeepSeek / 本地模型全开）。
 pub fn classify(model: &str) -> HarnessInfo {
+    classify_with(model, &HarnessCfg::default())
+}
+
+/// 按设置里的 Harness 开关与关键词分类：
+/// 本地模型 → DeepSeek（关键词可配）→ Codex/OpenAI → Hermes 兜底；
+/// 某适配器被关掉时跳过它（该模型退回 Hermes 通用标签）。
+pub fn classify_with(model: &str, cfg: &HarnessCfg) -> HarnessInfo {
     let list = adapters();
+    let kws = settings::keywords(cfg);
     for a in list {
-        if a.matches(model) {
+        let enabled = match a.id() {
+            "local" => cfg.local_enabled,
+            "deepseek" => cfg.deepseek_enabled,
+            "codex" => cfg.codex_enabled,
+            _ => true,
+        };
+        if !enabled {
+            continue;
+        }
+        let hit = if a.id() == "deepseek" {
+            let m = model.to_lowercase();
+            kws.iter().any(|k| m.contains(k))
+        } else {
+            a.matches(model)
+        };
+        if hit {
             return HarnessInfo {
                 id: a.id(),
                 label: a.label(),
@@ -122,9 +157,14 @@ pub fn classify(model: &str) -> HarnessInfo {
     }
 }
 
-/// 给活动会话补上 harness 归一字段（只读计算，不写库）。
-pub fn tag_session(mut s: LiveSession) -> LiveSession {
-    let info = classify(&s.model);
+/// 读取当前保存的设置并给活动会话补 harness 字段。
+pub fn tag_session(s: LiveSession) -> LiveSession {
+    tag_session_with(s, &settings::load().harness)
+}
+
+/// 用显式配置打标签（测试 / 批量调用时避免重复读配置）。
+pub fn tag_session_with(mut s: LiveSession, cfg: &HarnessCfg) -> LiveSession {
+    let info = classify_with(&s.model, cfg);
     s.harness = info.id.to_string();
     s.harness_label = info.label.to_string();
     s.provider = info.provider.to_string();

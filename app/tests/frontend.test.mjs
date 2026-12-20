@@ -464,3 +464,18 @@ test('回归：卡片内动态行的类名不得撞上左侧活动会话侧栏 .
   assert.ok(!/class="fi[^"]*\blive\b/.test(src), '动态行 class 里不能再有 live');
   assert.ok(src.includes("querySelector('.fi.cur .dur')"), '计时刷新要跟着新类名走');
 });
+
+test('设置页：连接 Hermes + Harness 接入（Codex / DeepSeek），且不收集 API Key', () => {
+  const fs = require('node:fs');
+  const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const js = fs.readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
+  const css = fs.readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  assert.ok(html.includes('data-stab="harness"') && html.includes('id="paneHarness"'));
+  assert.ok(html.includes('id="harnessList"') && html.includes('id="harnessSave"') && html.includes('id="harnessProbe"'));
+  for (const cmd of ['get_harness_settings', 'probe_harness', 'save_harness_settings']) assert.ok(js.includes(cmd), cmd);
+  assert.ok(js.includes('hCodexEn') && js.includes('hDeepKeys') && js.includes('hLocalEn'));
+  const pane = html.slice(html.indexOf('id="paneHarness"'), html.indexOf('id="footHarness"'));
+  assert.ok(!/<input[^>]*type="password"/.test(pane), 'Harness 面板不得收集口令 / API Key');
+  assert.ok(css.includes('.hcard') && css.includes('.stabrow'));
+  assert.ok(fs.readFileSync(new URL('../src/live-ui.js', import.meta.url), 'utf8').includes("codex: 'Codex'"));
+});

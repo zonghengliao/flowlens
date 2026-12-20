@@ -1,5 +1,7 @@
 pub mod activity;
+pub mod codex;
 pub mod harness;
+pub mod harness_status;
 pub mod hermes;
 pub mod live;
 pub mod model;
@@ -74,6 +76,31 @@ fn list_live() -> Result<LiveData, String> {
 #[tauri::command]
 fn get_settings() -> settings::SettingsView {
     settings::load().view()
+}
+
+/// 设置页 · Harness 接入：当前保存的配置 + 各适配器探测状态。
+#[tauri::command]
+fn get_harness_settings() -> harness_status::HarnessView {
+    let cfg = settings::load().harness;
+    harness_status::view(&cfg)
+}
+
+/// 设置页 · 按草稿配置重新检测（不落盘，方便「先测后存」）。
+#[tauri::command]
+fn probe_harness(cfg: Option<settings::HarnessCfg>) -> harness_status::HarnessStatus {
+    let c = cfg.unwrap_or_else(|| settings::load().harness);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    harness_status::status(&c, now)
+}
+
+/// 设置页 · 保存 Harness 配置（不影响连接设置；不写任何凭据）。
+#[tauri::command]
+fn save_harness_settings(cfg: settings::HarnessCfg) -> Result<harness_status::HarnessView, String> {
+    let s = settings::save_harness(cfg)?;
+    Ok(harness_status::view(&s.harness))
 }
 
 /// 保存连接设置；`token` 为空表示沿用已存令牌（只改地址/模式时不强制重填）。
@@ -535,6 +562,9 @@ pub fn run() {
             list_live,
             get_settings,
             save_settings,
+            get_harness_settings,
+            probe_harness,
+            save_harness_settings,
             test_connection,
             set_mode,
             island_layout,
