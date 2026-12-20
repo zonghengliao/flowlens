@@ -1,10 +1,12 @@
 pub mod activity;
+pub mod agent_create;
 pub mod codex;
 pub mod harness;
 pub mod harness_status;
 pub mod hermes;
 pub mod live;
 pub mod model;
+pub mod models;
 pub mod remote;
 pub mod settings;
 pub mod task_create;
@@ -81,6 +83,56 @@ fn create_task(
         assignee.as_deref(),
         project.as_deref(),
     )
+}
+
+/// 可选模型清单（自然语言建卡的模型下拉框用）：读本机 Hermes 配置。
+#[tauri::command]
+fn list_models() -> Vec<models::ModelChoice> {
+    models::list_models()
+}
+
+/// 前端传的项目引用（只取需要的三个字段）。
+#[derive(serde::Deserialize)]
+struct ProjRef {
+    id: String,
+    #[serde(default)]
+    slug: String,
+    #[serde(default)]
+    name: String,
+}
+
+/// 自然语言建卡：把指令交给本机 Hermes Agent（hermes -z -t kanban -m <模型>），
+/// Agent 理解后用 kanban 工具建卡；返回前用 show --json 核实。仅本地模式可用。
+#[tauri::command]
+async fn agent_create_task(
+    board: String,
+    instruction: String,
+    model: String,
+    provider: String,
+    assignees: Vec<String>,
+    projects: Vec<ProjRef>,
+    default_project: Option<String>,
+) -> Result<agent_create::AgentCreated, String> {
+    if remote_or_none()?.is_some() {
+        return Err("远程模式下不支持新建任务（仅本地模式通过本机 Hermes 创建）".to_string());
+    }
+    let ps: Vec<(String, String, String)> = projects
+        .into_iter()
+        .map(|p| (p.id, p.slug, p.name))
+        .collect();
+    tauri::async_runtime::spawn_blocking(move || {
+        agent_create::run(
+            &board,
+            &instruction,
+            &model,
+            &provider,
+            &assignees,
+            &ps,
+            default_project.as_deref(),
+        )
+    })
+    .await
+    .map_err(|e| format!("Hermes Agent 执行异常中止：{e}"))?
 }
 
 #[tauri::command]
@@ -658,6 +710,8 @@ pub fn run() {
             get_flow,
             flow_rev,
             create_task,
+            list_models,
+            agent_create_task,
             list_live,
             get_settings,
             save_settings,

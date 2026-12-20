@@ -1122,6 +1122,11 @@ function bind() {
   $('#newMask .modal').addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); closeNewTask(); } });
   $('#newTaskTitle').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); submitNewTask(); } });
   $('#newTaskTitle').addEventListener('input', () => { const r = $('#newTaskRes'); if (r && !r.hidden) r.hidden = true; });
+  $('#newTabForm').addEventListener('click', () => { if (!newBusy) setNewMode('form'); });
+  $('#newTabAgent').addEventListener('click', () => { if (!newBusy) setNewMode('agent'); });
+  $('#newAgentText').addEventListener('input', () => { const r = $('#newTaskRes'); if (r && !r.hidden) r.hidden = true; });
+  $('#newAgentText').addEventListener('keydown', e => { if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); submitNewTask(); } });
+  $('#newTaskBody').addEventListener('keydown', e => { if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); submitNewTask(); } });
   $('#connX').addEventListener('click', closeConn);
   $('#connCancel').addEventListener('click', closeConn);
   $('#connMask').addEventListener('pointerdown', e => { if (e.target === $('#connMask')) closeConn(); });
@@ -1430,9 +1435,48 @@ async function enterIsland() {
 /* ---------- 连接设置（本地 / 远程 Hermes） ---------- */
 let connMode = 'local';
 function msgOf(e) { return String(e && e.message ? e.message : e); }
-/* ---------- 新建 kanban 任务（对话框 → 本机 Hermes 官方 kanban CLI） ---------- */
+/* ---------- 新建 kanban 任务（表单 → 官方 CLI；自然语言 → Hermes Agent 理解并建卡） ---------- */
 const KNOWN_ASSIGNEES = ['laoliu', 'manong', 'architect', 'backend-developer', 'frontend-developer', 'test-enginner', 'information-security', 'product-manager', 'jiucai', 'chief-writer'];
 let newBusy = false;
+let newMode = 'form';
+let modelsLoaded = false;
+function goLabel() { return newMode === 'agent' ? '交给 Hermes 创建' : '创建任务'; }
+function setNewMode(m) {
+  newMode = m === 'agent' ? 'agent' : 'form';
+  try { localStorage.setItem('fl.newmode', newMode); } catch (e) {}
+  const isA = newMode === 'agent';
+  $('#newTabForm').classList.toggle('on', !isA);
+  $('#newTabAgent').classList.toggle('on', isA);
+  $('#newPaneForm').hidden = isA;
+  $('#newPaneAgent').hidden = !isA;
+  $('#newModeHint').textContent = isA ? 'Hermes Agent 先理解再建卡（几秒到几十秒）' : '字段精确、毫秒级';
+  const go = $('#newTaskGo'); go.textContent = goLabel();
+  const r = $('#newTaskRes'); if (r) { r.hidden = true; r.textContent = ''; r.className = 'testres'; }
+  if (isA) {
+    loadModelChoices();
+    setTimeout(() => { const t = $('#newAgentText'); if (t) t.focus(); }, 40);
+  } else {
+    setTimeout(() => { const t = $('#newTaskTitle'); if (t) t.focus(); }, 40);
+  }
+}
+async function loadModelChoices(force) {
+  if (!isTauri) return;
+  const sel = $('#newAgentModel');
+  if (!sel) return;
+  if (modelsLoaded && !force && sel.options.length) return;
+  const keep = sel.value;
+  try {
+    const list = await invoke('list_models');
+    if (!list || !list.length) { sel.innerHTML = '<option value="">（没读到可用模型）</option>'; return; }
+    sel.innerHTML = list.map(m => '<option value="' + esc(m.provider) + '\u0001' + esc(m.id) + '">' + esc(m.label || m.id) + '</option>').join('');
+    const pick = [...sel.options].find(o => o.value === keep) || sel.options[0];
+    if (pick) sel.value = pick.value;
+    modelsLoaded = true;
+  } catch (e) {
+    sel.innerHTML = '<option value="">读取模型失败</option>';
+    const r = $('#newTaskRes'); if (r) { r.hidden = false; r.className = 'testres bad'; r.textContent = '读取模型列表失败：' + msgOf(e); }
+  }
+}
 function openNewTask() {
   if (!isTauri) return;
   const cb = $('#connBtn');
@@ -1449,24 +1493,38 @@ function openNewTask() {
   selP.value = ps.some(p => p.id === st.project) ? st.project : '';
   $('#newTaskTitle').value = '';
   $('#newTaskBody').value = '';
+  const ag = $('#newAgentText'); if (ag) ag.value = '';
+  const curP = ps.find(p => p.id === st.project);
+  const ctx = $('#newAgentCtx');
+  if (ctx) ctx.textContent = '可选负责人：' + [...seen].sort().join('、') + ' · 默认项目：' + (curP ? (curP.name || curP.slug || curP.id) : '不关联') + '（不想要可写「不关联项目」）';
   const r = $('#newTaskRes'); r.hidden = true; r.className = 'testres'; r.textContent = '';
-  const go = $('#newTaskGo'); go.disabled = false; go.textContent = '创建任务';
+  const go = $('#newTaskGo'); go.disabled = false;
   newBusy = false;
   const b = st.board || '';
   $('#newSub').textContent = '由本机 Hermes 写入看板 ' + b;
-  $('#newTaskHint').textContent = '写入目标：看板 ' + b + ' · 提交后由本机 Hermes（hermes kanban create）创建';
+  $('#newTaskHint').textContent = '写入目标：看板 ' + b + ' · 表单走 hermes kanban create；自然语言走 Hermes Agent（-t kanban）';
   $('#newMask').hidden = false;
-  setTimeout(() => { const t = $('#newTaskTitle'); if (t) t.focus(); }, 40);
+  let saved = 'form';
+  try { if (localStorage.getItem('fl.newmode') === 'agent') saved = 'agent'; } catch (e) {}
+  setNewMode(saved);
 }
 function closeNewTask() {
   $('#newMask').hidden = true;
   newBusy = false;
-  const go = $('#newTaskGo'); if (go) { go.disabled = false; go.textContent = '创建任务'; }
+  const go = $('#newTaskGo'); if (go) { go.disabled = false; go.textContent = goLabel(); }
+}
+async function refreshAndJump(id) {
+  await poll(true);
+  closeNewTask();
+  const jump = () => { if (D && D.nodes && NM.has(id)) jumpToNode(id); };
+  jump();
+  setTimeout(jump, 700);
 }
 async function submitNewTask() {
   if (!isTauri || newBusy) return;
   const res = $('#newTaskRes');
   const show = (cls, text) => { res.hidden = false; res.className = 'testres ' + cls; res.textContent = text; };
+  if (newMode === 'agent') return submitAgentTask(show);
   const title = $('#newTaskTitle').value.trim();
   if (!title) { show('bad', '标题不能为空'); $('#newTaskTitle').focus(); return; }
   const body = $('#newTaskBody').value.trim();
@@ -1478,15 +1536,39 @@ async function submitNewTask() {
   try {
     const r = await invoke('create_task', { board: st.board, title, body: body || null, assignee, project });
     show('ok', '✓ 已创建 ' + r.id + ' · ' + (r.title || title) + ' · 状态 ' + r.status + (r.assignee ? ' · 负责人 ' + r.assignee : ''));
-    newBusy = false; go.disabled = false; go.textContent = '创建任务';
+    newBusy = false; go.disabled = false; go.textContent = goLabel();
     toast('已创建任务 ' + r.id);
-    await poll(true);
-    closeNewTask();
-    const jump = () => { if (D && D.nodes && NM.has(r.id)) jumpToNode(r.id); };
-    jump();
-    setTimeout(jump, 700);
+    await refreshAndJump(r.id);
   } catch (e) {
-    newBusy = false; go.disabled = false; go.textContent = '创建任务';
+    newBusy = false; go.disabled = false; go.textContent = goLabel();
+    show('bad', '创建失败：' + msgOf(e));
+  }
+}
+async function submitAgentTask(show) {
+  const ta = $('#newAgentText');
+  const instruction = ta.value.trim();
+  if (!instruction) { show('bad', '指令不能为空：写一句话说明要建什么任务'); ta.focus(); return; }
+  const sel = $('#newAgentModel');
+  const val = sel.value || '';
+  const k = val.indexOf('\u0001');
+  if (k <= 0) { show('bad', '请先选择模型（模型列表没加载出来？切一下页签重试，或检查本机 Hermes 配置）'); return; }
+  const provider = val.slice(0, k), model = val.slice(k + 1);
+  const assignees = [...$('#newTaskAssignee').options].map(o => o.value).filter(Boolean);
+  const projectsRef = (projects || []).map(p => ({ id: p.id, slug: p.slug || '', name: p.name || '' }));
+  const defaultProject = $('#newTaskProject').value || null;
+  newBusy = true;
+  const go = $('#newTaskGo'); go.disabled = true; go.textContent = 'Hermes 处理中…';
+  $('#newTaskRes').hidden = true;
+  try {
+    const r = await invoke('agent_create_task', { board: st.board, instruction, model, provider, assignees, projects: projectsRef, defaultProject });
+    const secs = (r.elapsedMs / 1000).toFixed(1);
+    const extra = [r.model, secs + ' 秒', r.totalTokens ? (Math.round(r.totalTokens / 100) / 10) + 'K tokens' : null].filter(Boolean).join(' · ');
+    show('ok', '✓ 已创建 ' + r.id + ' · ' + (r.title || '') + ' · 状态 ' + r.status + (r.assignee ? ' · 负责人 ' + r.assignee : '') + '（' + extra + '）');
+    newBusy = false; go.disabled = false; go.textContent = goLabel();
+    toast('已创建任务 ' + r.id);
+    await refreshAndJump(r.id);
+  } catch (e) {
+    newBusy = false; go.disabled = false; go.textContent = goLabel();
     show('bad', '创建失败：' + msgOf(e));
   }
 }

@@ -516,3 +516,31 @@ test('流程页新建任务：对话框 + 通过本机 Hermes kanban CLI 创建'
   // 远程模式必须拒绝写入
   assert.ok(lib.includes('远程模式下不支持新建任务'));
 });
+
+
+test('自然语言建卡：Hermes Agent 页签 + 可选模型 + 核实结果', () => {
+  const fs = require('node:fs');
+  const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const js = fs.readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
+  const rsAgent = fs.readFileSync(new URL('../src-tauri/src/agent_create.rs', import.meta.url), 'utf8');
+  const rsModels = fs.readFileSync(new URL('../src-tauri/src/models.rs', import.meta.url), 'utf8');
+  const lib = fs.readFileSync(new URL('../src-tauri/src/lib.rs', import.meta.url), 'utf8');
+  for (const id of ['newTabForm', 'newTabAgent', 'newPaneForm', 'newPaneAgent', 'newAgentText', 'newAgentModel', 'newAgentCtx']) {
+    assert.ok(html.includes('id="' + id + '"'), '缺少 #' + id);
+  }
+  assert.ok(js.includes("invoke('list_models')") && js.includes("invoke('agent_create_task'"));
+  assert.ok(js.includes('async function submitAgentTask') && js.includes('async function loadModelChoices'));
+  assert.ok(js.includes("localStorage.setItem('fl.newmode'"));
+  // 后端：Agent 走 hermes -z -t kanban -m/--provider；建完必须 show --json 核实
+  assert.ok(rsAgent.includes('"-z"') && rsAgent.includes('"kanban"') && rsAgent.includes('"--ignore-rules"'));
+  assert.ok(rsAgent.includes('"-m"') && rsAgent.includes('"--provider"'));
+  assert.ok(rsAgent.includes('"show"') && rsAgent.includes('"--json"'));
+  assert.ok(rsAgent.includes('不要修改、完成、删除'));
+  // 模型清单读本机 Hermes 配置；本地 provider 走 custom:
+  assert.ok(rsModels.includes('active_profile') && rsModels.includes('config.yaml') && rsModels.includes('custom:'));
+  assert.ok(lib.includes('fn list_models') && lib.includes('async fn agent_create_task'));
+  assert.ok(lib.includes('list_models,') && lib.includes('agent_create_task,'));
+  assert.ok(lib.includes('spawn_blocking'));
+  const toml = fs.readFileSync(new URL('../src-tauri/Cargo.toml', import.meta.url), 'utf8');
+  assert.ok(toml.includes('serde_yaml'));
+});

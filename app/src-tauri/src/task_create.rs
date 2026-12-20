@@ -32,6 +32,15 @@ pub struct CreatedTask {
     pub project_id: Option<String>,
 }
 
+/// 看板名称校验（两条写入路径共用）。
+pub fn valid_board(board: &str) -> bool {
+    let board = board.trim();
+    !board.is_empty()
+        && board
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
 /// 校验并拼出 `hermes kanban ... create` 的完整参数（不含可执行文件本身）。
 pub fn build_args(
     board: &str,

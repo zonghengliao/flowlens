@@ -333,20 +333,39 @@
       <button class="mx" id="newX" title="关闭 (Esc)">×</button>
     </div>
     <div class="mb">
-      <div class="fields">
-        <label>标题 <span class="hint">必填 · 最多 200 字</span>
-          <input id="newTaskTitle" maxlength="200" placeholder="一句话说清要做什么" autocomplete="off" spellcheck="false">
-        </label>
-        <label>说明 <span class="hint">可选 · 背景 / 验收标准 / 相关文件</span>
-          <textarea id="newTaskBody" rows="4" maxlength="4000" placeholder="写清楚交付物和验收口径，Hermes 执行卡时会读到" spellcheck="false"></textarea>
-        </label>
-        <div class="frow">
-          <label>负责人 <span class="hint">可选</span>
-            <select id="newTaskAssignee"></select>
+      <div class="ntabs">
+        <button class="ntab on" id="newTabForm" title="表单填写：字段精确、立刻创建，不调用模型">表单</button>
+        <button class="ntab" id="newTabAgent" title="自然语言：交给本机 Hermes Agent 理解并创建，可选模型">自然语言 · Hermes Agent</button>
+        <div class="spacer"></div>
+        <span class="ihint" id="newModeHint">字段精确、毫秒级</span>
+      </div>
+      <div id="newPaneForm">
+        <div class="fields">
+          <label>标题 <span class="hint">必填 · 最多 200 字</span>
+            <input id="newTaskTitle" maxlength="200" placeholder="一句话说清要做什么" autocomplete="off" spellcheck="false">
           </label>
-          <label>项目 <span class="hint">可选 · 关联后自动建 worktree</span>
-            <select id="newTaskProject"></select>
+          <label>说明 <span class="hint">可选 · 背景 / 验收标准 / 相关文件</span>
+            <textarea id="newTaskBody" rows="4" maxlength="4000" placeholder="写清楚交付物和验收口径，Hermes 执行卡时会读到" spellcheck="false"></textarea>
           </label>
+          <div class="frow">
+            <label>负责人 <span class="hint">可选</span>
+              <select id="newTaskAssignee"></select>
+            </label>
+            <label>项目 <span class="hint">可选 · 关联后自动建 worktree</span>
+              <select id="newTaskProject"></select>
+            </label>
+          </div>
+        </div>
+      </div>
+      <div id="newPaneAgent" hidden>
+        <div class="fields">
+          <label>指令 <span class="hint">必填 · 用一句话说清要建什么（最多 2000 字）</span>
+            <textarea id="newAgentText" rows="4" maxlength="2000" placeholder="例：给 manong 建一张任务卡，修一下登录页样式问题，P1 优先级；背景和验收标准是……&#10;点名负责人 / 项目 / 验收标准即可；不点名则默认不指派、关联当前项目" spellcheck="false"></textarea>
+          </label>
+          <label>模型 <span class="hint">Hermes Agent 用它理解指令并建卡</span>
+            <select id="newAgentModel"></select>
+          </label>
+          <div class="agenthint" id="newAgentCtx"></div>
         </div>
       </div>
       <div class="testres" id="newTaskRes" hidden></div>
