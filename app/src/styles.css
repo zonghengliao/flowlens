@@ -368,3 +368,9 @@ body.tauri input,body.tauri .dbody,body.tauri .cmd pre,body.tauri .ntext{-webkit
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }
+
+/* 折叠已完成：聚合节点与折叠状态 chip */
+.node.agg { width: 208px; border-style: dashed; background: color-mix(in srgb, var(--node) 78%, transparent); box-shadow: none; }
+.node.agg .nmeta { color: var(--text-3); }
+.chip.collapse { color: var(--text-2); border-style: dashed; }
+.chip.collapse:hover { color: var(--text); }

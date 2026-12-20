@@ -24,6 +24,7 @@ Point the app at a different data root with `FLOWLENS_HOME=/path/to/.hermes`.
 - **Input**: reads your local Hermes data directory read-only — `kanban/boards/<board>/kanban.db` (tasks, dependency links, runs, events) plus each profile's `state.db` (tool calls and notes inside worker sessions). Nothing is written back.
 - **Output**: a dependency topology chart (nodes = tasks, edges = parent/child links, completed tasks included) and, under the running node, a live activity feed (commands / file patches / notes coloured by outcome).
 - **Remote mode**: connect to a Hermes instance over its HTTP API with a Bearer session token (configured in the in-app connection dialog; token stored locally with mode 600, never shown in the UI). No SSH.
+- **Collapse done**: consecutive completed tasks on a linear chain fold into one dashed "✓ N done" node you can click to expand (and re-collapse from the filter bar).
 - **Export**: one click (or `E`) renders the whole visible chart — node cards, status pills, durations, the running task's activity tail — to a 2× PNG saved in your Downloads folder.
 - **Island mode**: switch the window into a small always-on-top floating island you can drag anywhere (it snaps to top-centre and avoids the macOS notch) that shows running / failing sessions.
 
@@ -63,7 +64,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Hard rules: read-only, no real board dat
 
 ## Roadmap
 
-M0–M2 and most of M3 are done. Remaining in M3: SVG export, collapsing the completed section, macOS signing/notarization (only if we distribute binaries), README screenshots. Done: PNG export (toolbar button or `E`), `prefers-reduced-motion`, keyboard shortcuts. After that: remote-mode gaps and Codex / DeepSeek harness adapters. Details in [`docs/04-路线图与验收.md`](docs/04-路线图与验收.md).
+M0–M2 and most of M3 are done. Remaining in M3: SVG export, macOS signing/notarization (only if we distribute binaries), README screenshots. Done: PNG export (toolbar button or `E`), collapsing completed runs into a single "✓ N done" node, `prefers-reduced-motion`, keyboard shortcuts. After that: remote-mode gaps and Codex / DeepSeek harness adapters. Details in [`docs/04-路线图与验收.md`](docs/04-路线图与验收.md).
 
 ## License
 

@@ -23,7 +23,7 @@ let D = null, NM = new Map(), ACT = null;
 let boards = [], projects = [];
 let rev = null, lastSyncAt = 0;
 const st = {
-  board: null, project: null, hidden: new Set(['archived']), q: '', selected: null,
+  board: null, project: null, hidden: new Set(['archived']), q: '', selected: null, collapseDone: true, expandedRuns: new Set(),
   tab: 'overview', k: 1, tx: 0, ty: 0, theme: 'light', mode: 'window'
 };
 let LIVE = null, liveSig = '', livePolling = false;
@@ -81,7 +81,7 @@ function statusLabel(n) {
 /* ---------- persistence ---------- */
 function saveState() {
   try {
-    localStorage.setItem('fl.v1', JSON.stringify({ board: st.board, project: st.project, theme: st.theme, hidden: Array.from(st.hidden) }));
+    localStorage.setItem('fl.v1', JSON.stringify({ board: st.board, project: st.project, theme: st.theme, hidden: Array.from(st.hidden), collapseDone: st.collapseDone }));
   } catch (e) { /* ignore */ }
 }
 function loadState() {
@@ -174,6 +174,12 @@ function buildChips() {
     saveState();
     relayout(true);
   }));
+  const cc = $('#collapseChip');
+  if (cc) cc.addEventListener('click', () => {
+    if (st.expandedRuns.size) st.expandedRuns.clear();
+    else st.collapseDone = !st.collapseDone;
+    saveState(); relayout(true);
+  });
 }
 
 /* ---------- node DOM ---------- */
@@ -330,7 +336,7 @@ function drawEdges(es) {
   for (const e of es) {
     const s = L.pos[e.source], d = L.pos[e.target];
     if (!s || !d) continue;
-    const tn = NM.get(e.target);
+    const tn = NM.get(e.target) || (e.target.startsWith('agg:') ? { status: 'done' } : null);
     if (!tn) continue;
     let cls = 'edge', m = 'm-base';
     if (tn.status === 'running' && !tn.orphan) { cls += ' active'; m = 'm-active'; }
@@ -344,18 +350,101 @@ function drawEdges(es) {
   edgeEls.clear();
   $$('#edges path').forEach(p => edgeEls.set(p.dataset.src + '>' + p.dataset.tgt, p));
 }
+/* ---------- 折叠已完成区段（仅线性链） ---------- */
+// 线性链判定 + 连续 done 区段 → 聚合节点；点击聚合节点展开该段（st.expandedRuns）。
+function collapseChain(vis, es) {
+  if (!st.collapseDone || vis.length < 3 || es.length !== vis.length - 1) return null;
+  const out = new Map(), inn = new Map();
+  for (const e of es) {
+    if (out.has(e.source) || inn.has(e.target)) return null;
+    out.set(e.source, e.target); inn.set(e.target, e.source);
+  }
+  const head = vis.find(n => !inn.has(n.id));
+  if (!head) return null;
+  const order = []; let cur = head;
+  while (cur) { order.push(cur); cur = out.has(cur.id) ? vis.find(n => n.id === out.get(cur.id)) : null; }
+  if (order.length !== vis.length) return null;
+  const items = [];
+  let collapsed = 0;
+  for (let i = 0; i < order.length;) {
+    const n = order[i];
+    if (n.status === 'done' && !n.boundary && !st.expandedRuns.has(n.id)) {
+      let j = i;
+      while (j < order.length && order[j].status === 'done' && !order[j].boundary && !st.expandedRuns.has(order[j].id)) j++;
+      if (j - i >= 2) {
+        const seg = order.slice(i, j);
+        const first = seg[0].id, last = seg[seg.length - 1];
+        items.push({
+          agg: true, id: 'agg:' + first, firstId: first, count: seg.length,
+          status: 'done', title: '✓ ' + seg.length + ' 张已完成', assignee: '',
+          runCount: 0, failures: 0, boundary: false, orphan: false,
+          startedAt: seg[0].startedAt, completedAt: last.completedAt, _agg: true,
+          _aggIds: seg.map(x => x.id)
+        });
+        collapsed += seg.length; i = j; continue;
+      }
+    }
+    items.push(n); i++;
+  }
+  if (!items.some(x => x.agg)) return null;
+  const nes = [];
+  for (let k = 1; k < items.length; k++) nes.push({ source: items[k - 1].id, target: items[k].id, _chain: true });
+  return { nodes: items, edges: nes, collapsed: collapsed };
+}
+function aggHTML(n) {
+  return '<div class="nh"><span class="pill"><i class="pdot"></i>已完成</span><span class="nid">+' + n.count + '</span></div>' +
+    '<div class="ntitle">' + esc(n.title) + '</div><div class="nmeta"><span>点击展开这 ' + n.count + ' 个任务</span></div>';
+}
 function relayout(refit) {
   if (!D) return;
   const vis = D.nodes.filter(n => !st.hidden.has(n.status));
   const ids = new Set(vis.map(n => n.id));
-  const es = D.edges.filter(e => ids.has(e.source) && ids.has(e.target));
-  for (const [id, el] of els) el.style.display = ids.has(id) ? '' : 'none';
-  for (const n of vis) { const el = els.get(n.id); if (!el) continue; n._w = el.offsetWidth; n._h = el.offsetHeight; }
-  L = computeLayout(vis, es);
-  for (const n of vis) { const p = L.pos[n.id], el = els.get(n.id); if (!p || !el) continue; el.style.left = p.x + 'px'; el.style.top = p.y + 'px'; }
+  let es = D.edges.filter(e => ids.has(e.source) && ids.has(e.target));
+  const col = collapseChain(vis, es);
+  const rvis = col ? col.nodes : vis;
+  if (col) es = col.edges;
+  const rids = new Set(rvis.map(n => n.id));
+  for (const [id, el] of Array.from(els)) {
+    if (!rids.has(id)) { if (id.startsWith('agg:')) { el.remove(); els.delete(id); } else el.style.display = 'none'; }
+  }
+  for (const n of rvis) {
+    let el = els.get(n.id);
+    if (!el && n.agg) {
+      el = document.createElement('article');
+      el.className = 'node st-done agg';
+      el.dataset.id = n.id;
+      el.innerHTML = aggHTML(n);
+      el.title = '展开 ' + n.count + ' 个已完成任务';
+      const expand = ev => { ev.stopPropagation(); st.expandedRuns.add(n.firstId); relayout(true); };
+      el.tabIndex = 0;
+      el.setAttribute('role', 'button');
+      el.setAttribute('aria-label', '展开 ' + n.count + ' 个已完成任务');
+      el.addEventListener('click', expand);
+      el.addEventListener('keydown', ev => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); expand(ev); } });
+      $('#nodes').appendChild(el);
+      els.set(n.id, el);
+    }
+    if (!el) continue;
+    el.style.display = '';
+    n._w = el.offsetWidth; n._h = el.offsetHeight;
+  }
+  L = computeLayout(rvis, es);
+  L.vis = rvis; L.visEdges = es; L.collapsed = col ? col.collapsed : 0;
+  for (const n of rvis) { const p = L.pos[n.id], el = els.get(n.id); if (!p || !el) continue; el.style.left = p.x + 'px'; el.style.top = p.y + 'px'; }
+  // drawEdges 依赖 NM 查状态；聚合节点的状态也是 done
   drawEdges(es);
+  updateCollapseChip();
   if (refit !== false) fit();
   if (st.selected) hotEdges(st.selected);
+}
+function updateCollapseChip() {
+  const el = $('#collapseChip');
+  if (!el) return;
+  const exp = st.expandedRuns.size;
+  if (!st.collapseDone) { el.hidden = true; return; }
+  el.hidden = false;
+  el.innerHTML = exp ? ('↺ 重新折叠已完成 (' + exp + ')') : ('✓ 已折叠 ' + ((L && L.collapsed) || 0) + ' 张已完成');
+  el.title = exp ? '把展开的已完成区段重新折叠' : '连续已完成任务已折叠为聚合节点，点击聚合节点可展开';
 }
 
 /* ---------- view ---------- */
@@ -915,6 +1004,7 @@ async function boot() {
   const saved = loadState();
   setTheme(saved.theme === 'dark' ? 'dark' : 'light');
   if (Array.isArray(saved.hidden)) st.hidden = new Set(saved.hidden);
+  if (typeof saved.collapseDone === 'boolean') st.collapseDone = saved.collapseDone;
   st.mode = (localStorage.getItem('fl.mode') === 'island') ? 'island' : 'window';
   const liveWant = localStorage.getItem('fl.liveOn') !== '0';
   bind();
@@ -968,20 +1058,24 @@ function exportFeed(n) {
   return rows.length ? rows : null;
 }
 function exportPng() {
+  try { exportPngInner(); } catch (e) { toast('导出失败：' + msgOf(e)); }
+}
+function exportPngInner() {
   if (!D || !L || !L.w) { toast('还没有可导出的流程图'); return; }
-  const vis = D.nodes.filter(n => !st.hidden.has(n.status) && L.pos[n.id]);
+  const vis = (L.vis || D.nodes).filter(n => L.pos[n.id]);
   if (!vis.length) { toast('当前没有可导出的节点'); return; }
   const ids = new Set(vis.map(n => n.id));
-  const es = D.edges.filter(e => ids.has(e.source) && ids.has(e.target));
+  const es = (L.visEdges || D.edges).filter(e => ids.has(e.source) && ids.has(e.target));
   const labels = {}, feed = {};
   for (const n of vis) {
-    labels[n.id] = statusLabel(n);
+    labels[n.id] = n.agg ? '已完成' : statusLabel(n);
     const run = n.status === 'running' && !n.orphan;
     let dur = '';
-    if (run && n.startedAt) dur = fmtClock(nowS() - n.startedAt);
+    if (n.agg) dur = '';
+    else if (run && n.startedAt) dur = fmtClock(nowS() - n.startedAt);
     else if (n.startedAt && n.completedAt) dur = fmtDur(n.completedAt - n.startedAt);
     n._dur = dur;
-    n._feed = exportFeed(n);
+    n._feed = n.agg ? null : exportFeed(n);
   }
   const d = new Date(), p2 = x => String(x).padStart(2, '0');
   const stamp = d.getFullYear() + p2(d.getMonth() + 1) + p2(d.getDate()) + '-' + p2(d.getHours()) + p2(d.getMinutes());
@@ -995,5 +1089,7 @@ function exportPng() {
   }).catch(e => toast('导出失败：' + msgOf(e)));
 }
 
+window.addEventListener('error', ev => { try { toast('脚本错误：' + (ev.message || ev.error) + ' @' + (ev.filename || '').split('/').pop() + ':' + ev.lineno); } catch (_) {} });
+window.addEventListener('unhandledrejection', ev => { try { toast('异步错误：' + (ev.reason && (ev.reason.message || ev.reason) || '')); } catch (_) {} });
 window.__flow = { st: st, L: () => L, fit: fit, selectNode: selectNode, relayout: relayout, focusRunning: focusRunning, poll: poll, exportPng: exportPng, get data() { return D; } };
 boot();

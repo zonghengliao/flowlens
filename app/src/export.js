@@ -122,8 +122,9 @@ export function buildDiagramSvg(opts) {
     out += '<rect x="' + left + '" y="' + py + '" width="' + pillW.toFixed(1) + '" height="' + ph + '" rx="10" fill="' + sc.c + '" fill-opacity="0.13"/>';
     out += '<circle cx="' + (left + 9) + '" cy="' + (py + 10) + '" r="2.2" fill="' + sc.c + '"/>';
     out += '<text x="' + (left + 17.4).toFixed(1) + '" y="' + (py + 14.2) + '" font-size="11" font-weight="650" fill="' + sc.i + '">' + XML(lbl) + '</text>';
-    // id
-    out += '<text x="' + (left + pillW + 7).toFixed(1) + '" y="' + (py + 14) + '" font-size="10.5" font-family="' + XML(MONO) + '" fill="' + C.text3 + '">' + XML(fit(n.id, '10.5px ' + MONO, Math.max(20, w - pillW - 90), measure)) + '</text>';
+    // id（聚合节点显示 +N）
+    const idTxt = n.agg ? ('+' + n.count) : n.id;
+    out += '<text x="' + (left + pillW + 7).toFixed(1) + '" y="' + (py + 14) + '" font-size="10.5" font-family="' + XML(MONO) + '" fill="' + C.text3 + '">' + XML(fit(idTxt, '10.5px ' + MONO, Math.max(20, w - pillW - 90), measure)) + '</text>';
     // 时长
     if (n._dur) {
       out += '<text x="' + right + '" y="' + (py + 14) + '" font-size="10.5" font-family="' + XML(MONO) + '" text-anchor="end" fill="' + (n.status === 'running' && !n.orphan ? sc.i : C.text3) + '"' + (n.status === 'running' && !n.orphan ? ' font-weight="650"' : '') + '>' + XML(n._dur) + '</text>';
@@ -138,10 +139,14 @@ export function buildDiagramSvg(opts) {
     // 底部 meta
     const metaFont = '10.5px ' + FONT;
     const my = y + h - 11;
-    const who = fit(n.assignee || '—', metaFont, (w - 26) * 0.42, measure);
-    out += '<text x="' + left + '" y="' + (h > 90 ? my : y + 9 + 20 + 5 + 12.5 * 1.38 * 2 + 4 + 10) + '" font-size="10.5" fill="' + C.text3 + '">' +
-      '<tspan fill="' + C.text2 + '">' + XML(who) + '</tspan><tspan dx="3">·</tspan><tspan dx="3">' + XML(n.runCount ? ('run #' + n.runCount) : '未运行') + '</tspan>' +
-      (n.failures ? '<tspan dx="4" fill="' + (C['st-blocked-ink'] || C['st-blocked']) + '" font-weight="650">⚠ ' + n.failures + '</tspan>' : '') + '</text>';
+    if (n.agg) {
+      out += '<text x="' + left + '" y="' + (h > 90 ? my : y + 9 + 20 + 5 + 12.5 * 1.38 * 2 + 4 + 10) + '" font-size="10.5" fill="' + C.text3 + '">点击展开这 ' + n.count + ' 个任务</text>';
+    } else {
+      const who = fit(n.assignee || '—', metaFont, (w - 26) * 0.42, measure);
+      out += '<text x="' + left + '" y="' + (h > 90 ? my : y + 9 + 20 + 5 + 12.5 * 1.38 * 2 + 4 + 10) + '" font-size="10.5" fill="' + C.text3 + '">' +
+        '<tspan fill="' + C.text2 + '">' + XML(who) + '</tspan><tspan dx="3">·</tspan><tspan dx="3">' + XML(n.runCount ? ('run #' + n.runCount) : '未运行') + '</tspan>' +
+        (n.failures ? '<tspan dx="4" fill="' + (C['st-blocked-ink'] || C['st-blocked']) + '" font-weight="650">⚠ ' + n.failures + '</tspan>' : '') + '</text>';
+    }
     if (n.boundary) {
       out += '<rect x="' + (right - 38) + '" y="' + (my - 11) + '" width="38" height="14" rx="4" fill="none" stroke="' + C.border + '"/>';
       out += '<text x="' + (right - 19) + '" y="' + (my - 1) + '" font-size="9.5" text-anchor="middle" fill="' + C.text3 + '">项目外</text>';
@@ -201,7 +206,7 @@ async function rasterize(svg, W, H) {
   try {
     const img = new Image();
     img.src = url;
-    await img.decode();
+    await Promise.race([img.decode(), new Promise((_, rej) => setTimeout(() => rej(new Error('流程图光栅化超时')), 8000))]);
     const scale = Math.min(2, 12000 / Math.max(W, H));
     const cv = document.createElement('canvas');
     cv.width = Math.round(W * scale); cv.height = Math.round(H * scale);
