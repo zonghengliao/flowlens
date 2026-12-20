@@ -23,27 +23,27 @@ export function diffAlerts(prevNodes, nextNodes, opts = {}) {
     const p = prev.get(n.id);
     if (!p) continue; // 首次出现不算变更，避免刚启动就刷屏
     if (p.status !== 'running' && n.status === 'running' && !n.orphan) {
-      out.push({ key: n.id + ':running:' + (n.startedAt || ''), kind: 'running', id: n.id, title: n.title, text: '开始执行：' + n.title, ts: nowMs, tone: 'run' });
+      out.push({ key: n.id + ':running:' + (n.startedAt || ''), kind: 'running', id: n.id, assignee: n.assignee || '', title: n.title, text: '开始执行：' + n.title, ts: nowMs, tone: 'run' });
     }
     if (p.status !== 'blocked' && n.status === 'blocked') {
       const why = lastBad(n);
-      out.push({ key: n.id + ':blocked:' + (n.completedAt || n.startedAt || nowMs), kind: 'blocked', id: n.id, title: n.title, text: '阻塞：' + n.title + (why ? '（' + why + '）' : ''), ts: nowMs, tone: 'bad' });
+      out.push({ key: n.id + ':blocked:' + (n.completedAt || n.startedAt || nowMs), kind: 'blocked', id: n.id, assignee: n.assignee || '', title: n.title, text: '阻塞：' + n.title + (why ? '（' + why + '）' : ''), ts: nowMs, tone: 'bad' });
     }
     if (n.status === 'running' && n.orphan && !p.orphan) {
-      out.push({ key: n.id + ':zombie:' + nowMs, kind: 'zombie', id: n.id, title: n.title, text: '僵尸认领：' + n.title, ts: nowMs, tone: 'bad' });
+      out.push({ key: n.id + ':zombie:' + nowMs, kind: 'zombie', id: n.id, assignee: n.assignee || '', title: n.title, text: '僵尸认领：' + n.title, ts: nowMs, tone: 'bad' });
     }
     if (p.status !== 'done' && n.status === 'done') {
-      out.push({ key: n.id + ':done:' + (n.completedAt || nowMs), kind: 'done', id: n.id, title: n.title, text: '已完成：' + n.title, ts: nowMs, tone: 'ok' });
+      out.push({ key: n.id + ':done:' + (n.completedAt || nowMs), kind: 'done', id: n.id, assignee: n.assignee || '', title: n.title, text: '已完成：' + n.title, ts: nowMs, tone: 'ok' });
     }
     if ((n.failures || 0) > (p.failures || 0)) {
-      out.push({ key: n.id + ':retry:' + n.failures + ':' + (n.startedAt || nowMs), kind: 'retry', id: n.id, title: n.title, text: '返工：' + n.title + ' 累计失败 ' + n.failures + ' 次', ts: nowMs, tone: 'warn' });
+      out.push({ key: n.id + ':retry:' + n.failures + ':' + (n.startedAt || nowMs), kind: 'retry', id: n.id, assignee: n.assignee || '', title: n.title, text: '返工：' + n.title + ' 累计失败 ' + n.failures + ' 次', ts: nowMs, tone: 'warn' });
     }
     // 超时运行：上一轮还没到阈值、这一轮到了 → 只提醒一次（key 含 startedAt）
     if (n.status === 'running' && !n.orphan && n.startedAt) {
       const elNow = Math.max(0, nowMs - toMs(n.startedAt));
       const elPrev = Math.max(0, toMs(opts.prevNow || opts.now || Date.now()) - toMs(p.startedAt || n.startedAt));
       if (elNow >= staleMs && elPrev < staleMs) {
-        out.push({ key: n.id + ':stale:' + n.startedAt, kind: 'stale', id: n.id, title: n.title, text: '运行超时：' + n.title + ' 已运行 ' + Math.round(elNow / 60000) + ' 分钟', ts: nowMs, tone: 'warn' });
+        out.push({ key: n.id + ':stale:' + n.startedAt, kind: 'stale', id: n.id, assignee: n.assignee || '', title: n.title, text: '运行超时：' + n.title + ' 已运行 ' + Math.round(elNow / 60000) + ' 分钟', ts: nowMs, tone: 'warn' });
       }
     }
   }

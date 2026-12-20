@@ -38,12 +38,14 @@ function cardHtml(it) {
     ? '已运行 ' + fmtElapsed(now - (it.startedAt || now))
     : relAgo(it.activityAt);
   const title = (it.title || '').trim() || '（未命名会话）';
+  const har = it.harnessLabel ? '<span class="lv-har" title="' + esc((it.provider || it.harnessLabel) + ' · ' + (it.model || '')) + '">' + esc(it.harnessLabel) + '</span>' : '';
   const attr = it.taskId ? ' data-task="' + esc(it.taskId) + '"' : '';
   const clickable = it.taskId ? ' link' : '';
   return '<article class="lv-card ' + (isRun ? 'run' : 'err') + clickable + '"' + attr + '>' +
     '<div class="lv-r1">' +
       '<span class="lv-pf">' + esc(it.profile) + '</span>' +
       '<span class="lv-src">' + esc(srcLabel(it.source)) + '</span>' +
+      har +
       '<span class="lv-time">' + esc(time) + '</span>' +
     '</div>' +
     '<div class="lv-ttl" title="' + esc(title) + '">' + esc(title) + '</div>' +

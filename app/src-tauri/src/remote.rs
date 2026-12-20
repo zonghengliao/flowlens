@@ -986,40 +986,52 @@ pub fn list_live(r: &Remote, boards: &[String]) -> Result<LiveData, String> {
         };
         if is_active {
             let d = js(&s, "last_activity_description").trim().to_string();
-            running.push(LiveSession {
-                profile: js(&s, "profile"),
-                session_id: sid,
-                title,
-                source,
-                model: js(&s, "model"),
-                state: "running".to_string(),
-                detail: if d.is_empty() {
-                    "运行中…".to_string()
-                } else {
-                    d
-                },
-                started_at,
-                activity_at,
-                task_id,
-            });
+            running.push(
+                LiveSession {
+                    profile: js(&s, "profile"),
+                    session_id: sid,
+                    title,
+                    source,
+                    model: js(&s, "model"),
+                    state: "running".to_string(),
+                    detail: if d.is_empty() {
+                        "运行中…".to_string()
+                    } else {
+                        d
+                    },
+                    started_at,
+                    activity_at,
+                    task_id,
+                    harness: String::new(),
+                    harness_label: String::new(),
+                    provider: String::new(),
+                }
+                .with_harness(),
+            );
         } else if end_reason.eq_ignore_ascii_case("error")
             || end_reason.eq_ignore_ascii_case("failed")
         {
             if activity_at < cutoff {
                 continue;
             }
-            errors.push(LiveSession {
-                profile: js(&s, "profile"),
-                session_id: sid,
-                title,
-                source,
-                model: js(&s, "model"),
-                state: "error".to_string(),
-                detail: "运行失败".to_string(),
-                started_at,
-                activity_at,
-                task_id,
-            });
+            errors.push(
+                LiveSession {
+                    profile: js(&s, "profile"),
+                    session_id: sid,
+                    title,
+                    source,
+                    model: js(&s, "model"),
+                    state: "error".to_string(),
+                    detail: "运行失败".to_string(),
+                    started_at,
+                    activity_at,
+                    task_id,
+                    harness: String::new(),
+                    harness_label: String::new(),
+                    provider: String::new(),
+                }
+                .with_harness(),
+            );
         }
     }
     running.sort_by(|a, b| b.activity_at.cmp(&a.activity_at));

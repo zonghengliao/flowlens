@@ -176,7 +176,7 @@ fn to_session(
     } else {
         "运行失败".to_string()
     };
-    LiveSession {
+    crate::harness::tag_session(LiveSession {
         profile: profile.to_string(),
         session_id: r.sid,
         title,
@@ -187,7 +187,10 @@ fn to_session(
         started_at: r.started_at,
         activity_at: r.activity_at,
         task_id,
-    }
+        harness: String::new(),
+        harness_label: String::new(),
+        provider: String::new(),
+    })
 }
 
 impl RawRow {

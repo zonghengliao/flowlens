@@ -6,6 +6,8 @@ import { liveCounts, liveGroupsHtml } from './live-ui.js';
 import { exportDiagram, exportSvg, exportMarkdown, exportMermaid, exportCsv } from './export.js';
 import { computeInsights, fmtDur as fmtDurMs } from './insights.js';
 import { diffAlerts, mergeAlerts, fmtAgo } from './alerts.js';
+import { computeTrends, makeSnapshot, parseSnapshots, pushSnapshot, snapshotsFor, diffSnapshot, sameMetrics, SNAPSHOTS_KEY } from './trends.js';
+import { RULES_KEY, parseRules, upsertRule, removeRule, matchRules, ruleText } from './rules.js';
 import { VIEWS_KEY, WATCH_KEY, parseViews, cleanView, viewSummary, watchKey, parseWatch, cleanWatch, flattenRows, searchRows, upsertWatch, removeWatch } from './views.js';
 
 /* ---------- tiny dom helpers ---------- */
@@ -32,6 +34,9 @@ const st = {
 let LIVE = null, liveSig = '', livePolling = false;
 /* ---------- 保存视图 / 关注任务 / 跨项目搜索（全在本机，不写 Hermes） ---------- */
 let VIEWS = [], WATCH = [], GS_ROWS = [], GS_HITS = [], gsLoading = false, gsCache = null, gsToken = 0;
+let RULES = [], SNAPS = [];
+try { RULES = parseRules(localStorage.getItem(RULES_KEY) || '[]'); } catch (e) { RULES = []; }
+try { SNAPS = parseSnapshots(localStorage.getItem(SNAPSHOTS_KEY) || '[]'); } catch (e) { SNAPS = []; }
 try { VIEWS = parseViews(localStorage.getItem(VIEWS_KEY) || '[]'); } catch (e) { VIEWS = []; }
 try { WATCH = parseWatch(localStorage.getItem(WATCH_KEY) || '[]'); } catch (e) { WATCH = []; }
 let L = { w: 0, h: 0, pos: {}, mode: 'chain' };
@@ -58,6 +63,29 @@ function updateBell() {
   b.hidden = alertUnread <= 0;
   const btn = $('#alertBtn'); if (btn) btn.classList.toggle('hasunread', alertUnread > 0);
 }
+function saveRules() { try { localStorage.setItem(RULES_KEY, JSON.stringify(RULES)); } catch (_) {} }
+function saveSnaps() { try { localStorage.setItem(SNAPSHOTS_KEY, JSON.stringify(SNAPS.slice(0, 60))); } catch (_) {} }
+function renderRules() {
+  const box = $('#ruleList'); if (!box) return;
+  if (!RULES.length) {
+    box.innerHTML = '<span class="rhint">例如「manong + 阻塞」：命中时即使应用在前台也发系统通知（本机规则，不写 Hermes）</span>';
+    return;
+  }
+  box.innerHTML = RULES.map(r =>
+    '<span class="rchip' + (r.enabled ? ' on' : '') + '">' +
+    '<button class="rtog" data-tog="' + esc(r.id) + '" title="' + (r.enabled ? '点击暂停' : '点击启用') + '">' + (r.enabled ? '✓' : '○') + '</button>' +
+    '<span class="rtxt">' + esc(r.assignee || '任意负责人') + ' · ' + esc(ALERT_KINDS[r.kind] || r.kind) + '</span>' +
+    '<button class="rdel" data-rdel="' + esc(r.id) + '" title="删除规则">×</button></span>'
+  ).join('');
+}
+function addRuleFromForm() {
+  const who = $('#ruleWho'), kind = $('#ruleKind');
+  if (!who || !kind) return;
+  const rule = { assignee: who.value, kind: kind.value };
+  RULES = upsertRule(RULES, rule);
+  saveRules(); renderRules(); who.value = ''; who.focus();
+  toast('已添加规则：' + ruleText(rule));
+}
 function processAlerts(prevNodes, nextNodes, prevAtMs, nowMs) {
   const fresh = diffAlerts(prevNodes, nextNodes, { now: nowMs, prevNow: prevAtMs || nowMs, staleMinutes: alertStaleMin });
   if (!fresh.length) return;
@@ -68,12 +96,20 @@ function processAlerts(prevNodes, nextNodes, prevAtMs, nowMs) {
   alertUnread += newOnes.length;
   saveAlerts(); updateBell();
   if (!alertsEnabled) return;
+  const hits = matchRules(newOnes, RULES);
+  const hitKeys = new Set(hits.map(h => h.alert.key));
+  hits.slice(0, 3).forEach(h => invoke('system_notify', {
+    title: 'FlowLens 规则 · ' + (h.rule.assignee || '任意') + ' · ' + (ALERT_KINDS[h.rule.kind] || h.rule.kind),
+    body: h.alert.text
+  }).catch(() => {}));
+  const rest = newOnes.filter(a => !hitKeys.has(a.key));
   if (document.hasFocus()) {
-    const first = newOnes[0];
-    toast(newOnes.length > 1 ? '新动态 ' + newOnes.length + ' 条：' + first.text + ' 等' : first.text);
+    const first = hits.length ? hits[0].alert : newOnes[0];
+    const n = newOnes.length;
+    toast((hits.length ? '规则命中 ' : '新动态 ') + (n > 1 ? n + ' 条：' : '') + first.text + (n > 1 ? ' 等' : ''));
   } else {
-    newOnes.slice(0, 3).forEach(a => invoke('system_notify', { title: 'FlowLens · ' + (ALERT_KINDS[a.kind] || '动态'), body: a.text }).catch(() => {}));
-    if (newOnes.length > 3) invoke('system_notify', { title: 'FlowLens', body: '另有 ' + (newOnes.length - 3) + ' 条新动态' }).catch(() => {});
+    rest.slice(0, 3).forEach(a => invoke('system_notify', { title: 'FlowLens · ' + (ALERT_KINDS[a.kind] || '动态'), body: a.text }).catch(() => {}));
+    if (rest.length > 3) invoke('system_notify', { title: 'FlowLens', body: '另有 ' + (rest.length - 3) + ' 条新动态' }).catch(() => {});
   }
 }
 function renderAlerts() {
@@ -97,7 +133,9 @@ function openAlerts() {
   const sub = $('#alertSub');
   if (sub) sub.textContent = '最近的任务状态变化（保存在本机） · 共 ' + ALERTS.length + ' 条';
   renderAlerts();
+  renderRules();
   $('#alertMask').hidden = false;
+  const rw = $('#ruleWho'); if (rw) setTimeout(() => rw.focus(), 0);
 }
 function closeAlerts() { const m = $('#alertMask'); if (m) m.hidden = true; }
 
@@ -120,7 +158,20 @@ async function loadPortfolio() {
       try { return { p, d: await invoke('get_flow', { board: st.board, project: p.id }) }; }
       catch (e) { return { p, err: String(e && e.message ? e.message : e) }; }
     }));
-    body.innerHTML = rows.map(({ p, d, err }) => {
+    let tot = 0, sumDone = 0, sumRun = 0, sumBlk = 0, sumRev = 0, fail = 0;
+    for (const r of rows) {
+      if (r.err) { fail++; continue; }
+      for (const n of (r.d.nodes || [])) {
+        if (n.boundary || n.status === 'archived') continue;
+        tot++;
+        if (n.status === 'done') sumDone++;
+        else if (n.status === 'running') sumRun++;
+        else if (n.status === 'blocked') sumBlk++;
+        else if (n.status === 'review') sumRev++;
+      }
+    }
+    body.innerHTML = '<div class="psum"><b>合计</b> 完成 ' + sumDone + '/' + tot + '（' + Math.round(tot ? sumDone / tot * 100 : 0) + '%） · 执行中 ' + sumRun + ' · 阻塞 ' + sumBlk + ' · 待审 ' + sumRev + (fail ? ' · 读取失败 ' + fail + ' 个项目' : '') + '</div>' +
+      rows.map(({ p, d, err }) => {
       if (err) return '<div class="prow"><div class="pname"><b>' + esc(p.name) + '</b><span>' + esc(p.slug || p.id) + '</span></div><span class="perr">读取失败：' + esc(err) + '</span></div>';
       const ns = (d.nodes || []).filter(n => !n.boundary);
       const c = {};
@@ -682,6 +733,16 @@ function renderDrawer() {
   $$('#dTabs .tab').forEach(b => b.addEventListener('click', () => { st.tab = b.dataset.k; renderDrawer(); }));
   $('#dBody').innerHTML = st.tab === 'overview' ? tabOverview(n) : (st.tab === 'commands' ? tabCommands() : (st.tab === 'runs' ? tabRuns(n) : tabEvents(n)));
   $$('#dBody .depchip').forEach(b => b.addEventListener('click', () => jumpToNode(b.dataset.dep)));
+  $$('#dBody [data-cmd]').forEach(b => b.addEventListener('click', () => {
+    copyText(b.dataset.cmd).then(() => {
+      b.classList.add('on');
+      toast('已复制命令（不会自动执行）');
+      setTimeout(() => b.classList.remove('on'), 1200);
+    }).catch(e => toast('复制失败：' + msgOf(e)));
+  }));
+  $$('#dBody [data-open]').forEach(b => b.addEventListener('click', () => {
+    invoke('open_external_link', { url: b.dataset.open }).then(() => toast('已打开链接')).catch(e => toast('打开失败：' + msgOf(e)));
+  }));
 }
 function tabOverview(n) {
   const now = nowS();
@@ -698,6 +759,7 @@ function tabOverview(n) {
     (n.branch ? '<div class="full"><label>分支</label><code>' + esc(n.branch) + '</code></div>' : '') +
     (n.workspace ? '<div class="full"><label>工作区</label><code>' + esc(n.workspace) + '</code></div>' : '') +
     '</div>';
+  h += lightSection(n);
   h += depSection(n);
   if (n.orphan) h += '<div class="sec"><div class="quote" style="border-left-color:var(--st-blocked)">任务状态仍是 running，但当前 run 已经结束（僵尸 claim）。不显示实时执行流；dispatcher 清理后会恢复。</div></div>';
   if (n.summary) h += '<div class="sec"><h4>最近总结</h4><div class="quote">' + esc(n.summary) + '</div></div>';
@@ -725,6 +787,25 @@ function tabOverview(n) {
     h += '<div class="sec"><h4>评论 ' + n.comments.length + '</h4>' + n.comments.slice(-4).reverse().map(c =>
       '<div class="cmt"><div class="avatar">' + esc((c.author || '?').slice(0, 1)) + '</div><div style="min-width:0"><div class="meta"><b>' + esc(c.author) + '</b>' + abs(c.ts) + ' · ' + rel(c.ts) + '</div><div class="txt">' + esc(c.body) + '</div></div></div>').join('') + '</div>';
   }
+  return h;
+}
+function fileUrl(p) {
+  return 'file://' + String(p || '').split('/').map(encodeURIComponent).join('/');
+}
+function lightSection(n) {
+  const board = D.board || st.board || 'default';
+  const safe = String(board).replace(/[^A-Za-z0-9._-]/g, '');
+  const bid = safe || 'default';
+  const cmds = [
+    { label: '查看任务', cmd: 'hermes kanban --board ' + bid + ' show ' + n.id },
+    { label: '跟随日志', cmd: 'hermes kanban --board ' + bid + ' tail ' + n.id }
+  ];
+  if (n.status === 'running' || n.orphan) cmds.push({ label: '解除占用', cmd: 'hermes kanban --board ' + bid + ' reclaim ' + n.id });
+  let h = '<div class="sec lightsec"><h4>轻干预 <em>只复制命令 / 打开链接，不自动执行</em></h4><div class="lcmds">' +
+    cmds.map(c => '<button class="lbtn" data-cmd="' + esc(c.cmd) + '" title="' + esc(c.cmd) + '">复制 · ' + esc(c.label) + '</button>').join('') +
+    '</div><div class="llinks">';
+  if (connMode === 'local' && n.workspace) h += '<button class="lbtn link" data-open="' + esc(fileUrl(n.workspace)) + '" title="' + esc(n.workspace) + '">打开工作区</button>';
+  h += '<button class="lbtn link" data-open="https://hermes-agent.nousresearch.com/docs">Hermes 文档</button></div></div>';
   return h;
 }
 function depSection(n) {
@@ -1048,6 +1129,14 @@ function bind() {
   $('#alertSys').addEventListener('change', e => { alertsEnabled = !!e.target.checked; saveAlerts(); });
   $('#alertStale').addEventListener('change', e => { alertStaleMin = +e.target.value || 60; saveAlerts(); });
   $('#alertClear').addEventListener('click', () => { ALERTS = []; alertUnread = 0; saveAlerts(); updateBell(); renderAlerts(); toast('动态记录已清空'); });
+  $('#ruleAdd').addEventListener('click', addRuleFromForm);
+  $('#ruleWho').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); addRuleFromForm(); } });
+  $('#ruleList').addEventListener('click', e => {
+    const del = e.target.closest('[data-rdel]');
+    if (del) { RULES = removeRule(RULES, del.dataset.rdel); saveRules(); renderRules(); toast('规则已删除'); return; }
+    const tog = e.target.closest('[data-tog]');
+    if (tog) { RULES = RULES.map(r => r.id === tog.dataset.tog ? { ...r, enabled: !r.enabled } : r); saveRules(); renderRules(); }
+  });
   $('#portX').addEventListener('click', closePortfolio);
   $('#portReload').addEventListener('click', loadPortfolio);
   $('#portMask').addEventListener('pointerdown', e => { if (e.target === $('#portMask')) closePortfolio(); });
@@ -1773,17 +1862,45 @@ function fsDur(ms) { return fmtDurMs(ms) || '0s'; }
 function openInsights() {
   if (!D) { toast('数据还没加载好'); return; }
   closeMenu();
-  const I = computeInsights(D, Date.now());
+  const nowMs = Date.now();
+  const I = computeInsights(D, nowMs);
+  const curBoard = D.board || st.board || '', curProj = st.project || (D.project && D.project.id) || '';
+  const snap = makeSnapshot(curBoard, curProj, I, nowMs);
+  const prevList = snapshotsFor(SNAPS, curBoard, curProj);
+  const prev = prevList[0] || null;
+  let snapped = false;
+  if (!prev || !sameMetrics(prev, snap)) { SNAPS = pushSnapshot(SNAPS, snap); saveSnaps(); snapped = true; }
+  const hist = snapshotsFor(SNAPS, curBoard, curProj).slice(0, 5);
+  const T = computeTrends(D, nowMs, 7);
   const sub = (D.board || st.board || '') + ' / ' + ((D.project && D.project.name) || st.project || '') +
     ' · 共 ' + I.total + ' 个任务（不含归档 · 不含项目外）' + (lastSyncAt ? ' · 更新于 ' + rel(lastSyncAt) : '');
   $('#insightSub').textContent = sub;
   const rows = (arr, render, empty) => arr.length ? arr.map(render).join('') : '<div class="iempty">' + empty + '</div>';
-  let h = '<div class="igrid">';
+  let h = '<div class="isec snapsec"><h4>体检快照 · 对比上次 <em>' + (snapped ? '已记录新快照' : '指标无变化') + '</em><button class="sbtn" id="snapClear" title="清空当前项目的本机快照历史">清空历史</button></h4>';
+  if (!prev) {
+    h += '<div class="iempty">已在本机记录首个快照；下次打开会对比完成率 / 执行 / 阻塞 / 返工 / 耗时变化。</div>';
+  } else {
+    const d = diffSnapshot(prev, snap);
+    h += '<div class="snapmeta">上次 ' + esc(rel(prev.ts)) + '：' + prev.done + '/' + prev.total + ' 完成 · ' + prev.running + ' 执行 · ' + prev.blocked + ' 阻塞</div>';
+    h += '<div class="sdeltas">' + (d.length ? d.map(x => '<span class="sdelta ' + (x.good ? 'good' : 'bad') + '">' + esc(x.text) + '</span>').join('') : '<span class="sdelta">各项指标与上次一致</span>') + '</div>';
+  }
+  if (hist.length > 1) {
+    h += '<div class="snaphist"><span>历史</span>' + hist.map(s => '<span class="shitem" title="' + esc(s.done + '/' + s.total + ' 完成 · ' + s.running + ' 执行 · ' + s.blocked + ' 阻塞') + '">' + esc(rel(s.ts)) + ' · ' + s.done + '/' + s.total + '</span>').join('') + '</div>';
+  }
+  h += '</div>';
+  h += '<div class="igrid">';
   h += '<div class="itile' + (I.pct >= 100 ? ' ok' : '') + '"><label>完成率</label><b>' + I.pct + '%</b><small>' + I.done + ' / ' + I.total + ' 已完成 · 待审 ' + I.review + '</small></div>';
   h += '<div class="itile"><label>平均交付耗时</label><b>' + (I.avgDur != null ? fsDur(I.avgDur) : '—') + '</b><small>已完成且含起止时间的任务</small></div>';
   h += '<div class="itile' + (I.maxRun != null ? ' warn' : '') + '"><label>最长执行中</label><b>' + (I.maxRun != null ? fsDur(I.maxRun) : '—') + '</b><small>' + (I.runningCount ? I.runningCount + ' 个任务正在执行' : '当前没有执行中任务') + '</small></div>';
   h += '<div class="itile' + (I.retryCount ? ' bad' : '') + '"><label>返工热点</label><b>' + I.retryCount + ' 个</b><small>累计失败 run ' + I.retryRuns + ' 次</small></div>';
   h += '</div>';
+  h += '<div class="isec"><h4>近 7 天完成吞吐 <em>' + T.totalDone + ' 个</em></h4><div class="tchart">' +
+    T.buckets.map(b => '<div class="tbar" title="' + esc(b.key + '：完成 ' + b.count) + '"><b>' + b.count + '</b><div class="tcol"><i style="height:' + Math.round(b.count / T.maxDay * 100) + '%"></i></div><small>' + esc(b.label) + '</small></div>').join('') +
+    '</div></div>';
+  h += '<div class="isec"><h4>负责人负载 <em>' + T.owners.length + ' 人</em></h4>' + (T.owners.length
+    ? T.owners.slice(0, 10).map(o => '<div class="towner"><div class="tname">' + esc(o.name) + '</div><div class="tmeta">执行 ' + o.running + ' · 阻塞 ' + o.blocked + ' · 待办 ' + o.pending + ' · 7 天完成 ' + o.done7d + '</div><div class="tspark">' +
+      o.daily.map((c, i) => '<i style="height:' + Math.max(8, Math.round(c / T.maxOwnerDay * 100)) + '%" title="' + esc(T.buckets[i].label + '：' + c) + '"></i>').join('') + '</div></div>').join('')
+    : '<div class="iempty">没有可统计的负责人数据</div>') + '</div>';
   h += '<div class="isec"><h4>正在执行 <em>' + I.running.length + '</em></h4>' + rows(I.running.slice(0, 5), n =>
     '<button class="irow" data-jump="' + esc(n.id) + '"><span class="idot" style="--ic:var(--st-running)"></span><span class="iid">' + esc(n.id) + '</span><span class="ititle">' + esc(n.title) + '</span><span class="imeta">已运行 ' + fsDur(n.elapsed) + (n.assignee ? ' · ' + esc(n.assignee) : '') + '</span></button>', '没有任务在执行') + '</div>';
   h += '<div class="isec"><h4>阻塞 / 卡点 <em>' + I.blocked.length + '</em></h4>' + rows(I.blocked.slice(0, 5), n =>
@@ -1812,6 +1929,12 @@ function openInsights() {
     '<button class="irow" data-jump="' + esc(n.id) + '"><span class="idot" style="--ic:var(--st-' + n.status + ')"></span><span class="iid">' + esc(n.id) + '</span><span class="ititle">' + esc(n.title) + '</span><span class="imeta">' + esc(statusLabel(n)) + ' · ' + (n.pending.length ? ('等 ' + n.pending.length + ' 个上游') : '上游已满足') + '</span></button>', '没有待办任务') + '</div>';
   $('#insightBody').innerHTML = h;
   lastInsights = I;
+  const sc = $('#snapClear');
+  if (sc) sc.addEventListener('click', () => {
+    SNAPS = SNAPS.filter(s => !(s.board === curBoard && s.project === curProj));
+    saveSnaps(); toast('已清空这个项目的快照历史');
+    openInsights();
+  });
   $$('#insightBody [data-jump]').forEach(b => b.addEventListener('click', () => { closeInsights(); jumpToNode(b.dataset.jump); }));
   $('#insightMask').hidden = false;
 }

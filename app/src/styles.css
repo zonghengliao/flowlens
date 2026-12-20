@@ -519,3 +519,53 @@ input:focus-visible{outline:none}
 @media (max-width:560px){.pprog{width:110px}.pmeta{display:none}}
 
 .alertbtn.hasunread{border-color:color-mix(in srgb,var(--accent) 55%,var(--border));color:var(--accent)}
+
+/* 阶段 3：自定义规则 / 趋势 / 体检快照 */
+.arulebar{display:flex;align-items:center;gap:6px;padding:7px 14px;border-bottom:1px solid var(--border);font-size:12px;flex-wrap:wrap}
+.arulebar .arlabel{color:var(--text-2);font-weight:600;white-space:nowrap}
+.arulebar input,.arulebar select{height:26px;border:1px solid var(--border);border-radius:6px;background:var(--panel);color:var(--text);font:inherit;font-size:12px;padding:0 7px;outline:none}
+.arulebar input{flex:1;min-width:110px}
+.arulebar input:focus,.arulebar select:focus{border-color:var(--brand)}
+.arules{display:flex;flex-wrap:wrap;gap:6px;padding:7px 14px;border-bottom:1px solid var(--border);font-size:12px}
+.arules .rhint{color:var(--text-3);line-height:1.5}
+.rchip{display:inline-flex;align-items:center;gap:2px;border:1px solid var(--border);border-radius:999px;padding:1px 4px 1px 2px;background:var(--subtle);color:var(--text-3)}
+.rchip.on{border-color:var(--brand-2);background:color-mix(in srgb,var(--brand) 10%,transparent);color:var(--text)}
+.rchip button{border:0;background:transparent;color:inherit;cursor:pointer;font:inherit;line-height:1;padding:3px 4px;border-radius:999px}
+.rchip button:hover{background:color-mix(in srgb,var(--brand) 18%,transparent)}
+.rchip .rtxt{padding:0 3px}
+.snapsec{padding-top:1px}
+.snapsec h4{display:flex;align-items:baseline;gap:6px}
+.sbtn{margin-left:auto;border:1px solid var(--border);background:var(--panel);color:var(--text-3);font:inherit;font-size:11px;border-radius:6px;padding:2px 7px;cursor:pointer}
+.sbtn:hover{color:var(--err);border-color:var(--err)}
+.snapmeta{font-size:12px;color:var(--text-3);margin-top:4px}
+.sdeltas{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px}
+.sdelta{font-size:12px;padding:2px 7px;border-radius:999px;background:var(--subtle);color:var(--text-2)}
+.sdelta.good{background:color-mix(in srgb,var(--st-done) 14%,transparent);color:var(--st-done-ink)}
+.sdelta.bad{background:color-mix(in srgb,var(--st-blocked) 14%,transparent);color:var(--st-blocked-ink)}
+.snaphist{display:flex;flex-wrap:wrap;gap:5px;align-items:center;margin-top:6px;font-size:11px;color:var(--text-3)}
+.shitem{padding:1px 6px;border:1px solid var(--border);border-radius:999px;white-space:nowrap}
+.tchart{display:flex;align-items:flex-end;gap:8px;height:118px;padding:12px 4px 0}
+.tbar{flex:1;height:100%;display:flex;flex-direction:column;align-items:center;gap:3px;min-width:0}
+.tbar b{font-size:11px;color:var(--text-2);font-variant-numeric:tabular-nums}
+.tcol{flex:1;width:100%;max-width:30px;min-height:30px;display:flex;align-items:flex-end;border-radius:5px;background:var(--subtle);overflow:hidden}
+.tcol i{display:block;width:100%;min-height:2px;border-radius:5px;background:var(--st-done);opacity:.85}
+.tbar small{font-size:10px;color:var(--text-3);white-space:nowrap}
+.towner{display:grid;grid-template-columns:minmax(70px,130px) 1fr 88px;align-items:center;gap:8px;padding:5px 0;border-bottom:1px dashed var(--border);font-size:12px}
+.towner:last-child{border-bottom:0}
+.tname{font-weight:600;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tmeta{color:var(--text-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tspark{display:flex;align-items:flex-end;gap:2px;height:22px}
+.tspark i{flex:1;min-height:2px;border-radius:2px;background:var(--brand-2);opacity:.8}
+
+/* 阶段 4：轻干预 */
+.lightsec h4 em{font-weight:400;font-size:11px;color:var(--text-3);margin-left:6px}
+.lcmds,.llinks{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
+.llinks{margin-top:6px}
+.lbtn{height:25px;padding:0 9px;border:1px solid var(--border);border-radius:6px;background:var(--subtle);color:var(--text-2);font:inherit;font-size:11.5px;cursor:pointer;white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.lbtn:hover{color:var(--text);background:var(--subtle-2);border-color:color-mix(in srgb,var(--brand) 40%,var(--border))}
+.lbtn:active{border-color:var(--brand)}
+.lbtn.on{color:var(--brand);border-color:var(--brand);background:color-mix(in srgb,var(--brand) 10%,var(--panel));font-weight:650}
+.lbtn.link{background:var(--panel)}
+.lbtn.link::before{content:'↗ ';color:var(--text-3)}
+.psum{margin:0 0 8px;padding:6px 9px;border:1px solid var(--border);border-radius:7px;background:var(--subtle);font-size:11.5px;color:var(--text-2)}
+.psum b{color:var(--text);margin-right:3px}

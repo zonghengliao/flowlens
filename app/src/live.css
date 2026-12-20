@@ -55,6 +55,10 @@
   border: 1px solid var(--border, #D9DFE3); color: var(--text-3, #6f7d89);
 }
 .lv-card.err .lv-src { border-color: rgba(200, 80, 63, .28); color: var(--err, #C8503F); }
+.lv-har {
+  font-size: 10px; padding: 1px 6px; border-radius: 5px; flex: none; white-space: nowrap;
+  background: rgba(81, 105, 124, .08); color: var(--brand, #51697C); border: 1px solid rgba(81, 105, 124, .18);
+}
 .lv-time { margin-left: auto; font-size: 10.5px; color: var(--text-3, #7d8a95); white-space: nowrap; flex: none; font-variant-numeric: tabular-nums; }
 
 .lv-ttl {

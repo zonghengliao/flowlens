@@ -149,6 +149,20 @@
       </label>
       <button class="btn idesc" id="alertClear" title="清空本机保存的动态记录">清空记录</button>
     </div>
+    <div class="arulebar">
+      <span class="arlabel">自定义规则</span>
+      <input id="ruleWho" placeholder="负责人（留空=任意）" maxlength="40" autocomplete="off">
+      <select id="ruleKind" title="触发事件">
+        <option value="blocked">阻塞</option>
+        <option value="zombie">僵尸占位</option>
+        <option value="stale">运行超时</option>
+        <option value="retry">返工失败</option>
+        <option value="running">开始执行</option>
+        <option value="done">完成</option>
+      </select>
+      <button class="btn idesc" id="ruleAdd" title="命中规则时即使在前台也发系统通知">添加</button>
+    </div>
+    <div class="arules" id="ruleList"></div>
     <div class="mb" id="alertBody"></div>
     <div class="mf"><span class="ihint">只读 · 不写任何 Hermes 数据 · 点击条目定位任务 · 按 N 或 Esc 关闭</span></div>
   </div>

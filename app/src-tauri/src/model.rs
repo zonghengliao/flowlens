@@ -289,6 +289,13 @@ pub struct LiveSession {
     /// kanban 来源的会话可按标题匹配到看板任务（点回流程图节点）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub task_id: Option<String>,
+    /// harness 归一标识：deepseek / codex / local / hermes
+    #[serde(default)]
+    pub harness: String,
+    #[serde(default)]
+    pub harness_label: String,
+    #[serde(default)]
+    pub provider: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]

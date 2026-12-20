@@ -6,6 +6,8 @@ import { buildMarkdown, buildDiagramSvg, buildMermaid, buildCsv } from '../src/e
 import { diffAlerts, mergeAlerts, fmtAgo } from '../src/alerts.js';
 import { liveGroupsHtml } from '../src/live-ui.js';
 import { parseViews, cleanView, viewSummary, parseWatch, flattenRows, searchRows, upsertWatch, removeWatch, watchKey, WATCH_KEY } from '../src/views.js';
+import { computeTrends, makeSnapshot, parseSnapshots, pushSnapshot, snapshotsFor, diffSnapshot, sameMetrics } from '../src/trends.js';
+import { parseRules, upsertRule, removeRule, matchRules, ruleText, RULES_KEY } from '../src/rules.js';
 
 const NOW = 1_800_000_000_000;
 const H = 3600_000;
@@ -341,4 +343,84 @@ test('跨项目全局搜索：拍平排除归档/边界，匹配标题/编号/�
   assert.deepEqual(searchRows(rows, 't_c').map(r => r.node.id), ['t_c']);
   assert.equal(searchRows(rows, '   ').length, 0);
   assert.equal(searchRows(rows, '支付', 1).length, 1);
+});
+
+
+test('趋势：近 7 天完成吞吐与负责人负载统计', () => {
+  const now = new Date(2026, 11, 20, 15, 0, 0).getTime();
+  const flow = { nodes: [
+    { id: 't1', status: 'done', assignee: 'dev-a', completedAt: now - 3600_000 },
+    { id: 't2', status: 'done', assignee: 'dev-a', completedAt: now - 26 * 3600_000 },
+    { id: 't3', status: 'done', assignee: 'dev-b', completedAt: now - 10 * 86400_000 },
+    { id: 't4', status: 'running', assignee: 'dev-b' },
+    { id: 't5', status: 'blocked', assignee: 'dev-b' },
+    { id: 't6', status: 'todo', assignee: '' },
+    { id: 't7', status: 'archived', assignee: 'dev-a' },
+    { id: 't8', status: 'done', assignee: 'dev-c', completedAt: now - 30 * 60_000, boundary: true }
+  ] };
+  const T = computeTrends(flow, now, 7);
+  assert.equal(T.buckets.length, 7);
+  assert.equal(T.totalDone, 2);
+  assert.equal(T.buckets[6].count, 1);
+  assert.equal(T.buckets[5].count, 1);
+  assert.equal(T.maxDay, 1);
+  const a = T.owners.find(o => o.name === 'dev-a');
+  const b = T.owners.find(o => o.name === 'dev-b');
+  assert.equal(a.done7d, 2);
+  assert.equal(b.running, 1);
+  assert.equal(b.blocked, 1);
+  assert.equal(b.done7d, 0);
+  assert.ok(T.owners.some(o => o.name === '未分配'));
+  assert.equal(T.owners[0].name, 'dev-b'); // 活跃负载优先
+});
+
+test('体检快照：差异对比、去重与按项目过滤', () => {
+  const now = 1_800_000_000_000;
+  const I1 = { total: 10, done: 4, pct: 40, runningCount: 2, blockedCount: 1, retryCount: 1, anomalies: [{ text: 'x' }], avgDur: 7200_000, critical: { length: 4 } };
+  const I2 = { total: 10, done: 6, pct: 60, runningCount: 1, blockedCount: 0, retryCount: 0, anomalies: [], avgDur: 6600_000, critical: { length: 3 } };
+  const s1 = makeSnapshot('dev', 'p1', I1, now);
+  const s2 = makeSnapshot('dev', 'p1', I2, now + 3600_000);
+  const sOther = makeSnapshot('dev', 'p2', I1, now);
+  let list = pushSnapshot([], s1);
+  list = pushSnapshot(list, s2);
+  list = pushSnapshot(list, s2); // 重复不新增
+  list = pushSnapshot(list, sOther);
+  assert.equal(parseSnapshots(list).length, 3);
+  assert.equal(snapshotsFor(list, 'dev', 'p1').length, 2);
+  assert.equal(sameMetrics(s1, s1), true);
+  assert.equal(sameMetrics(s1, s2), false);
+  const d = diffSnapshot(s1, s2);
+  const text = d.map(x => x.text).join('|');
+  assert.match(text, /完成数 \+2/);
+  assert.match(text, /完成率 \+20pt/);
+  assert.match(text, /阻塞 -1/);
+  assert.match(text, /平均耗时 -600s/);
+  assert.equal(d.indexOf(d.find(x => x.label === '完成数')), 0);
+  assert.deepEqual(diffSnapshot(s1, s1), []);
+  assert.equal(parseSnapshots('bad json').length, 0);
+});
+
+test('自定义告警规则：清洗、增删、按负责人与事件匹配', () => {
+  assert.equal(RULES_KEY, 'fl.rules.v1');
+  let rs = parseRules([{ assignee: 'Manong ', kind: 'blocked' }, { assignee: 'manong', kind: 'blocked' }, { kind: 'bogus' }]);
+  assert.equal(rs.length, 1);
+  assert.equal(rs[0].id, 'manong|blocked');
+  rs = upsertRule(rs, { assignee: '', kind: 'done' });
+  assert.equal(rs.length, 2);
+  assert.equal(ruleText(rs[0]), '任意负责人 · done');
+  rs = upsertRule(rs, { assignee: 'manong', kind: 'blocked', enabled: true });
+  const off = rs.map(r => r.id === 'manong|blocked' ? { ...r, enabled: false } : r);
+  const alerts = [
+    { key: 'a1', kind: 'blocked', assignee: 'manong', text: '阻塞' },
+    { key: 'a2', kind: 'blocked', assignee: 'dev-b', text: '别的阻塞' },
+    { key: 'a3', kind: 'done', assignee: 'manong', text: '完成' }
+  ];
+  assert.deepEqual(matchRules(alerts, rs).map(h => h.alert.key), ['a1', 'a3']);
+  assert.deepEqual(matchRules(alerts, off).map(h => h.alert.key), ['a3']);
+  assert.equal(parseRules(off).find(r => r.id === 'manong|blocked').enabled, false);
+  rs = removeRule(rs, '|done');
+  assert.equal(rs.some(r => r.kind === 'done'), false);
+  rs = removeRule(rs, 'manong|blocked');
+  assert.equal(rs.length, 0);
+  assert.equal(matchRules([], rs).length, 0);
 });

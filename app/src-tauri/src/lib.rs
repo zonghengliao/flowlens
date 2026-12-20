@@ -1,4 +1,5 @@
 pub mod activity;
+pub mod harness;
 pub mod hermes;
 pub mod live;
 pub mod model;
@@ -441,6 +442,50 @@ fn system_notify(title: String, body: String) {
     spawn_notify(&title, &body);
 }
 
+/// 轻干预：只打开外部链接（http / https / 本地 file），不执行任何命令。
+fn validate_external_url(url: &str) -> Result<(), String> {
+    let u = url.trim();
+    if u.is_empty() || u.len() > 2048 {
+        return Err("链接为空或过长".into());
+    }
+    if u.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("链接包含非法字符".into());
+    }
+    if u.starts_with("https://") || u.starts_with("http://") || u.starts_with("file:///") {
+        Ok(())
+    } else {
+        Err("只允许打开 http / https / file 链接".into())
+    }
+}
+
+#[tauri::command]
+fn open_external_link(url: String) -> Result<(), String> {
+    validate_external_url(&url)?;
+    let u = url.trim();
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(u)
+            .spawn()
+            .map_err(|e| format!("打开链接失败：{e}"))?;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(u)
+            .spawn()
+            .map_err(|e| format!("打开链接失败：{e}"))?;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", u])
+            .spawn()
+            .map_err(|e| format!("打开链接失败：{e}"))?;
+    }
+    Ok(())
+}
+
 /// 截断并转义后交给系统通知工具（macOS: osascript，Linux: notify-send）。
 fn escaped_notify_text(s: &str, max_chars: usize) -> String {
     s.chars()
@@ -500,6 +545,7 @@ pub fn run() {
             quit_app,
             save_png_export,
             save_text_export,
+            open_external_link,
             system_notify
         ])
         .setup(|app| {
@@ -634,6 +680,21 @@ mod export_tests {
         assert!(empty.is_err());
         // 错误消息不泄露具体内容
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn external_url_validation() {
+        use super::validate_external_url;
+        assert!(validate_external_url("https://hermes-agent.nousresearch.com/docs").is_ok());
+        assert!(validate_external_url("http://127.0.0.1:3000/x").is_ok());
+        assert!(validate_external_url("file:///Users/x/work").is_ok());
+        assert!(validate_external_url("javascript:alert(1)").is_err());
+        assert!(validate_external_url("file://relative").is_err());
+        assert!(validate_external_url("https://x/a b").is_err());
+        assert!(validate_external_url("https://x/a\nb").is_err());
+        assert!(validate_external_url("").is_err());
+        assert!(validate_external_url(&format!("https://{}", "a".repeat(2048))).is_err());
+        assert!(validate_external_url("weixin://dl").is_err());
     }
 
     #[test]
