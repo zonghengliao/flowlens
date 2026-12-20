@@ -2,7 +2,7 @@
 
 ## Design posture
 
-- **Read-only.** FlowLens opens SQLite databases in read-only mode (`mode=ro`, `PRAGMA query_only=ON`) and never writes to the data source it monitors.
+- **Read-only.** FlowLens opens SQLite databases in read-only mode (`mode=ro`, `PRAGMA query_only=ON`) and never writes to the data source it monitors. The single write path is the explicit **New task** dialog on the Flow view (local mode only): it invokes the local Hermes CLI `hermes kanban --board <board> create --json --created-by flowlens …`, passing every field as an argv array (no shell), with a 30 s timeout; it never writes to any database file directly, and remote mode refuses it.
 - **No telemetry.** The app phones home to nobody. Its only outbound request is to the remote Hermes URL the user enters in the connection dialog, and only when remote mode is selected.
 - **Credentials stay local.** A remote Bearer session token is stored in the per-user application settings file with mode `600` (`~/Library/Application Support/dev.laoliu.flowlens/settings.json` on macOS, `$XDG_CONFIG_HOME/flowlens/settings.json` on Linux, `%APPDATA%\FlowLens\settings.json` on Windows). The token never enters the web frontend (it only sees `hasToken`), never goes to `localStorage`, and is never logged.
 - **Local-only defaults.** Local mode reads `~/.hermes` directly; no server, socket, or port is opened by local mode.
