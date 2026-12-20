@@ -74,6 +74,9 @@ svg{display:block}
 .obar i.blocked{background:var(--st-blocked)}
 .obar i.review{background:var(--st-review)}
 .obar i.other{background:var(--st-archived)}
+.obar i.ready{background:var(--st-ready)}
+.obar i.scheduled{background:var(--st-scheduled)}
+.obar i.triage{background:var(--st-triage)}
 .otext{font-size:12px;color:var(--text-2);font-variant-numeric:tabular-nums;white-space:nowrap}
 .otext b{color:var(--text);font-weight:650}
 .runpill{display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 9px;border-radius:999px;font-size:11.5px;font-weight:600;color:var(--st-running-ink);background:color-mix(in srgb,var(--st-running) 14%,transparent);white-space:nowrap}
@@ -500,3 +503,5 @@ input:focus-visible{outline:none}
 .ptag{font-size:10px;padding:1px 6px;border-radius:6px;background:var(--st-running-bg,var(--subtle-2));color:var(--accent);flex:none}
 .perr{font-size:11px;color:var(--st-blocked-ink)}
 @media (max-width:560px){.pprog{width:110px}.pmeta{display:none}}
+
+.alertbtn.hasunread{border-color:color-mix(in srgb,var(--accent) 55%,var(--border));color:var(--accent)}
