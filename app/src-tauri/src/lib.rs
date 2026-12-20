@@ -355,7 +355,7 @@ fn write_png_export(
     write_export_file(bytes, file_name, "png", "FlowLens_export", home_override)
 }
 
-/// 写 SVG / Markdown 文本导出；只接受 `.svg` 与 `.md`，内容非空且 ≤ 8MB。
+/// 写文本导出；只接受 `.svg` / `.md` / `.mmd` / `.csv`，内容非空且 ≤ 8MB。
 fn write_text_export(
     text: &str,
     file_name: &str,
@@ -372,8 +372,12 @@ fn write_text_export(
         "svg"
     } else if lower.ends_with(".md") {
         "md"
+    } else if lower.ends_with(".mmd") {
+        "mmd"
+    } else if lower.ends_with(".csv") {
+        "csv"
     } else {
-        return Err("不支持的导出格式（只支持 .svg / .md）".to_string());
+        return Err("不支持的导出格式（只支持 .svg / .md / .mmd / .csv）".to_string());
     };
     write_export_file(
         text.as_bytes(),
@@ -620,6 +624,12 @@ mod export_tests {
         assert!(evil.is_err());
         let bad_ext = write_text_export("x", "run.sh", Some(&home));
         assert!(bad_ext.is_err());
+        let mm = write_text_export("flowchart LR", "g.mmd", Some(&home)).unwrap();
+        assert!(mm.ends_with("g.mmd"));
+        let csv = write_text_export("a,b\n1,2\n", "t.csv", Some(&home)).unwrap();
+        assert!(csv.ends_with("t.csv"));
+        let bad = write_text_export("x", "a.exe", Some(&home));
+        assert!(bad.is_err());
         let empty = write_text_export("   ", "a.svg", Some(&home));
         assert!(empty.is_err());
         // 错误消息不泄露具体内容

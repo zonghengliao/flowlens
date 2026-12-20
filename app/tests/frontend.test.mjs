@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { computeInsights, fmtDur } from '../src/insights.js';
-import { buildMarkdown, buildDiagramSvg } from '../src/export.js';
+import { buildMarkdown, buildDiagramSvg, buildMermaid, buildCsv } from '../src/export.js';
 import { diffAlerts, mergeAlerts, fmtAgo } from '../src/alerts.js';
 
 const NOW = 1_800_000_000_000;
@@ -237,4 +237,41 @@ test('mergeAlerts 去重并倒序保留上限', () => {
   assert.equal(m[1].text, 'dup'); // 新快照优先
   assert.equal(fmtAgo(NOW - 90_000, NOW), '1 分钟前');
   assert.equal(fmtAgo(NOW - 7200_000, NOW), '2 小时前');
+});
+
+test('Mermaid 导出：状态类 / 转义 / 过滤不存在的边', () => {
+  const m = buildMermaid({
+    board: 'dev', project: '云枢',
+    nodes: [
+      { id: 't1', title: '标题 "A" [x]', status: 'done' },
+      { id: 't2', title: '跑', status: 'running' },
+      { id: 't3', title: '归档', status: 'archived' }
+    ],
+    edges: [{ source: 't1', target: 't2' }, { source: 't2', target: 'ghost' }]
+  });
+  assert.match(m, /^flowchart LR\n/);
+  assert.match(m, /t1\["t1 标题 #quot;A#quot;  x "?\]:::done/);
+  assert.ok(!m.includes('t3'));
+  assert.match(m, /n_t1 --> n_t2/);
+  assert.ok(!m.includes('ghost'));
+  assert.match(m, /classDef blocked /);
+});
+
+test('CSV 导出：BOM / 12 列 / 转义 / 耗时与上游 / 阻塞原因', () => {
+  const csv = buildCsv({
+    nodes: [
+      { id: 'a', title: '标题,带逗号 "引号"', status: 'done', assignee: 'manong', priority: 1, createdAt: NOW - 3 * H, startedAt: NOW - 2 * H, completedAt: NOW - 1 * H, failures: 0, events: [] },
+      { id: 'b', title: '卡住', status: 'blocked', failures: 2, events: [{ kind: 'blocked', label: '缺依赖', detail: '等上游', tone: 'bad', ts: NOW }] },
+      { id: 'x', title: '项目外', status: 'done', boundary: true }
+    ],
+    edges: [{ source: 'a', target: 'b' }],
+    labels: { a: '已完成', b: '阻塞' }
+  });
+  assert.equal(csv.charCodeAt(0), 0xFEFF);
+  const rows = csv.slice(1).trimEnd().split('\r\n');
+  assert.equal(rows.length, 3); // 表头 + 2 个任务（项目外排除）
+  assert.equal(rows[0].split(',').length, 12);
+  assert.match(rows[1], /^a,"标题,带逗号 ""引号""",已完成,manong,1,/);
+  assert.match(rows[1], /,3600,0,,$/);
+  assert.match(rows[2], /,2,缺依赖：等上游,a$/);
 });

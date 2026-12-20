@@ -379,3 +379,103 @@ export async function exportMarkdown(opts) {
   opts.toast('已导出 Markdown：' + opts.fileName);
   return opts.fileName;
 }
+
+/* ---------- Mermaid 流程源码导出 ---------- */
+function mmEsc(s) {
+  return String(s == null ? '' : s)
+    .replace(/#/g, '#35;')
+    .replace(/"/g, '#quot;')
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/[\[\]{}()<>|]/g, ' ');
+}
+function mmId(id) { return 'n_' + String(id == null ? '' : id).replace(/[^A-Za-z0-9_]/g, '_'); }
+
+/** 生成可直接贴进 GitHub / Obsidian / Mermaid Live 的 flowchart 源码。 */
+export function buildMermaid(opts) {
+  const nodes = (opts.nodes || []).filter(n => n && n.status !== 'archived');
+  const labels = opts.labels || {};
+  const ids = new Set(nodes.map(n => n.id));
+  const lines = ['flowchart LR'];
+  lines.push('  %% FlowLens 导出 · 看板 ' + String(opts.board || '—').replace(/[\r\n%]+/g, ' ') + ' / 项目 ' + String(opts.project || '—').replace(/[\r\n%]+/g, ' '));
+  for (const n of nodes) {
+    let text = n.id + ' ' + (n.title || '');
+    if (text.length > 42) text = text.slice(0, 41) + '…';
+    const cls = n.boundary ? 'boundary' : (n.status || 'todo').replace(/[^a-z]/g, '') || 'todo';
+    lines.push('  ' + mmId(n.id) + '["' + mmEsc(text) + '"]:::' + cls);
+  }
+  for (const e of opts.edges || []) {
+    if (!e || !ids.has(e.source) || !ids.has(e.target)) continue;
+    lines.push('  ' + mmId(e.source) + ' --> ' + mmId(e.target));
+  }
+  const palette = {
+    done: '#2f7d5b', running: '#3b78b8', blocked: '#c0564a', review: '#a57a3a',
+    ready: '#5a7fa8', todo: '#7d8794', scheduled: '#7c6aa8', triage: '#9a8c7a',
+    archived: '#9aa0a6', boundary: '#d8d8d2'
+  };
+  for (const [k, col] of Object.entries(palette)) {
+    if (k === 'boundary') lines.push('  classDef boundary fill:#f6f6f2,stroke:#b8b8b0,stroke-dasharray:4 3,color:#6b6b66');
+    else lines.push('  classDef ' + k + ' fill:' + col + ',stroke:' + col + ',color:#ffffff');
+  }
+  return lines.join('\n') + '\n';
+}
+
+export async function exportMermaid(opts) {
+  const text = buildMermaid(opts);
+  if (opts.invoke) {
+    const path = await opts.invoke('save_text_export', { text, fileName: opts.fileName });
+    opts.toast('已导出 Mermaid：' + path);
+    return path;
+  }
+  downloadText(text, opts.fileName, 'text/plain;charset=utf-8');
+  opts.toast('已导出 Mermaid：' + opts.fileName);
+  return opts.fileName;
+}
+
+/* ---------- CSV 任务明细导出 ---------- */
+function csvCell(v) {
+  const s = String(v == null ? '' : v);
+  return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+}
+function isoTime(ts) {
+  const ms = toMs(ts);
+  return ms ? new Date(ms).toISOString() : '';
+}
+
+/** 全部任务明细（不含项目外上下文节点）：一行一任务，UTF-8 BOM 方便 Excel 直接打开。 */
+export function buildCsv(opts) {
+  const nodes = (opts.nodes || []).filter(n => n && !n.boundary);
+  const labels = opts.labels || {};
+  const upstream = new Map();
+  for (const e of opts.edges || []) {
+    if (!e || !e.source || !e.target) continue;
+    if (!upstream.has(e.target)) upstream.set(e.target, []);
+    upstream.get(e.target).push(e.source);
+  }
+  const header = ['编号', '标题', '状态', '责任人', '优先级', '创建时间', '开始时间', '完成时间', '运行耗时（秒）', '失败次数', '阻塞原因', '上游依赖'];
+  const lines = [header.map(csvCell).join(',')];
+  for (const n of nodes) {
+    const a = toMs(n.startedAt), b = toMs(n.completedAt);
+    const dur = (n.status === 'done' && a && b && b >= a) ? Math.round((b - a) / 1000) : '';
+    const evs = (n.events || []).filter(e => e && (e.tone === 'bad' || ['blocked', 'error', 'failed', 'zombie'].includes(e.kind)));
+    const last = evs[evs.length - 1];
+    const reason = last ? ((last.label || last.kind || '阻塞') + (last.detail ? '：' + last.detail : '')) : '';
+    lines.push([
+      n.id, n.title || '', labels[n.id] || n.status || '', n.assignee || '', n.priority != null ? n.priority : '',
+      isoTime(n.createdAt), isoTime(n.startedAt), isoTime(n.completedAt), dur, n.failures || 0, reason,
+      (upstream.get(n.id) || []).join(' ')
+    ].map(csvCell).join(','));
+  }
+  return '\uFEFF' + lines.join('\r\n') + '\r\n';
+}
+
+export async function exportCsv(opts) {
+  const text = buildCsv(opts);
+  if (opts.invoke) {
+    const path = await opts.invoke('save_text_export', { text, fileName: opts.fileName });
+    opts.toast('已导出 CSV：' + path);
+    return path;
+  }
+  downloadText(text, opts.fileName, 'text/csv;charset=utf-8');
+  opts.toast('已导出 CSV：' + opts.fileName);
+  return opts.fileName;
+}

@@ -3,7 +3,7 @@ import './live.css';
 import { startConstellation } from './stars.js';
 import { invoke } from '@tauri-apps/api/core';
 import { liveCounts, liveGroupsHtml } from './live-ui.js';
-import { exportDiagram, exportSvg, exportMarkdown } from './export.js';
+import { exportDiagram, exportSvg, exportMarkdown, exportMermaid, exportCsv } from './export.js';
 import { computeInsights, fmtDur as fmtDurMs } from './insights.js';
 import { diffAlerts, mergeAlerts, fmtAgo } from './alerts.js';
 
@@ -1347,16 +1347,46 @@ function exportMarkdownReport() {
     }).catch(e => toast('导出失败：' + msgOf(e)));
   } catch (e) { toast('导出失败：' + msgOf(e)); }
 }
+function exportMermaidDiagram() {
+  try {
+    if (!D || !D.nodes || !D.nodes.length) { toast('还没有可导出的任务'); return; }
+    const labels = {};
+    for (const n of D.nodes) labels[n.id] = statusLabel(n);
+    const d = new Date();
+    exportMermaid({
+      board: D.board || st.board || '', project: (D.project && D.project.name) || st.project || '',
+      nodes: D.nodes, edges: D.edges || [], labels, exportedAt: d.toLocaleString('zh-CN', { hour12: false }),
+      fileName: exportFileName('mmd', d), invoke: isTauri ? invoke : null, toast: toast
+    }).catch(e => toast('导出失败：' + msgOf(e)));
+  } catch (e) { toast('导出失败：' + msgOf(e)); }
+}
+function exportCsvTable() {
+  try {
+    if (!D || !D.nodes || !D.nodes.length) { toast('还没有可导出的任务'); return; }
+    const labels = {};
+    for (const n of D.nodes) labels[n.id] = statusLabel(n);
+    const d = new Date();
+    exportCsv({
+      board: D.board || st.board || '', project: (D.project && D.project.name) || st.project || '',
+      nodes: D.nodes, edges: D.edges || [], labels, exportedAt: d.toLocaleString('zh-CN', { hour12: false }),
+      fileName: exportFileName('csv', d), invoke: isTauri ? invoke : null, toast: toast
+    }).catch(e => toast('导出失败：' + msgOf(e)));
+  } catch (e) { toast('导出失败：' + msgOf(e)); }
+}
 function openExportMenu() {
   const anchor = $('#exportBtn');
   if (!anchor) return;
   openMenu(anchor, '导出流程图', [
     { fmt: 'png', html: '<div class="mwrap"><b>PNG 图片</b><span class="msub">位图，适合直接发群 / 贴周报</span></div><span class="kbd">E</span>' },
     { fmt: 'svg', html: '<div class="mwrap"><b>SVG 矢量图</b><span class="msub">文字可编辑、无损放大</span></div><span class="kbd">⇧E</span>' },
-    { fmt: 'md', html: '<div class="mwrap"><b>Markdown 项目快照</b><span class="msub">执行中 / 阻塞 / 下一步 / 全部任务表格</span></div><span class="kbd">⇧M</span>' }
+    { fmt: 'md', html: '<div class="mwrap"><b>Markdown 项目快照</b><span class="msub">执行中 / 阻塞 / 下一步 / 全部任务表格</span></div><span class="kbd">⇧M</span>' },
+    { fmt: 'mmd', html: '<div class="mwrap"><b>Mermaid 流程源码</b><span class="msub">可贴进 GitHub / Obsidian / 文档渲染</span></div><span class="kbd">.mmd</span>' },
+    { fmt: 'csv', html: '<div class="mwrap"><b>CSV 任务明细</b><span class="msub">一行一任务，带耗时 / 上游依赖，Excel 可开</span></div><span class="kbd">.csv</span>' }
   ], it => {
     if (it.fmt === 'svg') exportSvgDiagram();
     else if (it.fmt === 'md') exportMarkdownReport();
+    else if (it.fmt === 'mmd') exportMermaidDiagram();
+    else if (it.fmt === 'csv') exportCsvTable();
     else exportPng();
   });
 }
@@ -1571,5 +1601,5 @@ function copyText(text) {
   });
 }
 
-window.__flow = { st: st, L: () => L, fit: fit, selectNode: selectNode, relayout: relayout, focusRunning: focusRunning, poll: poll, exportPng: exportPng, exportSvgDiagram: exportSvgDiagram, exportMarkdownReport: exportMarkdownReport, openInsights: openInsights, closeInsights: closeInsights, openAlerts: openAlerts, openPortfolio: openPortfolio, jumpToNode: jumpToNode, setMinimap: setMinimap, get data() { return D; } };
+window.__flow = { st: st, L: () => L, fit: fit, selectNode: selectNode, relayout: relayout, focusRunning: focusRunning, poll: poll, exportPng: exportPng, exportSvgDiagram: exportSvgDiagram, exportMarkdownReport: exportMarkdownReport, exportMermaidDiagram: exportMermaidDiagram, exportCsvTable: exportCsvTable, openInsights: openInsights, closeInsights: closeInsights, openAlerts: openAlerts, openPortfolio: openPortfolio, jumpToNode: jumpToNode, setMinimap: setMinimap, get data() { return D; } };
 boot();
