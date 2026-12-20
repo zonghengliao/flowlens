@@ -238,10 +238,16 @@ pub fn event_label(kind: &str) -> &'static str {
 pub fn event_tone(kind: &str) -> &'static str {
     match kind {
         "completed" | "worker_result" => "ok",
-        "crashed" | "timed_out" | "gave_up" | "worker_lost" | "block_loop_detected" | "blocked" => "bad",
-        "dependency_wait" | "reclaimed" | "rate_limited" | "respawn_guarded" | "terminal_worker_reaped" => "warn",
-        "promoted" | "claimed" | "owner_admitted" | "spawned" | "worker_bound" | "status" | "unblocked"
-        | "worker_started" => "info",
+        "crashed" | "timed_out" | "gave_up" | "worker_lost" | "block_loop_detected" | "blocked" => {
+            "bad"
+        }
+        "dependency_wait"
+        | "reclaimed"
+        | "rate_limited"
+        | "respawn_guarded"
+        | "terminal_worker_reaped" => "warn",
+        "promoted" | "claimed" | "owner_admitted" | "spawned" | "worker_bound" | "status"
+        | "unblocked" | "worker_started" => "info",
         _ => "neutral",
     }
 }

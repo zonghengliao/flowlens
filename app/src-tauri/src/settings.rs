@@ -28,7 +28,10 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { mode: "local".to_string(), remote: RemoteCfg::default() }
+        Settings {
+            mode: "local".to_string(),
+            remote: RemoteCfg::default(),
+        }
     }
 }
 
@@ -63,7 +66,10 @@ pub fn config_dir() -> PathBuf {
     #[cfg(target_os = "macos")]
     {
         let home = std::env::var("HOME").unwrap_or_else(|_| "/".into());
-        PathBuf::from(home).join("Library").join("Application Support").join("dev.laoliu.flowlens")
+        PathBuf::from(home)
+            .join("Library")
+            .join("Application Support")
+            .join("dev.laoliu.flowlens")
     }
     #[cfg(target_os = "windows")]
     {
@@ -144,7 +150,8 @@ fn write(s: &Settings) -> Result<(), String> {
     let body = serde_json::to_string_pretty(s).map_err(|e| e.to_string())?;
     {
         let mut f = std::fs::File::create(&tmp).map_err(|e| format!("写配置失败：{e}"))?;
-        f.write_all(body.as_bytes()).map_err(|e| format!("写配置失败：{e}"))?;
+        f.write_all(body.as_bytes())
+            .map_err(|e| format!("写配置失败：{e}"))?;
         f.sync_all().ok();
     }
     #[cfg(unix)]

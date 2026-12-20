@@ -77,7 +77,11 @@ fn get_settings() -> settings::SettingsView {
 
 /// 保存连接设置；`token` 为空表示沿用已存令牌（只改地址/模式时不强制重填）。
 #[tauri::command]
-fn save_settings(mode: String, url: String, token: Option<String>) -> Result<settings::SettingsView, String> {
+fn save_settings(
+    mode: String,
+    url: String,
+    token: Option<String>,
+) -> Result<settings::SettingsView, String> {
     let s = settings::save(&mode, &url, token.as_deref())?;
     Ok(s.view())
 }
@@ -85,7 +89,9 @@ fn save_settings(mode: String, url: String, token: Option<String>) -> Result<set
 /// 测试连接：不落盘；令牌留空则用已保存的令牌。
 #[tauri::command]
 fn test_connection(url: String, token: Option<String>) -> Result<remote::TestReport, String> {
-    let t = token.map(|x| x.trim().to_string()).filter(|x| !x.is_empty());
+    let t = token
+        .map(|x| x.trim().to_string())
+        .filter(|x| !x.is_empty());
     let tok = match t {
         Some(t) => t,
         None => settings::load().remote.token,
@@ -117,11 +123,13 @@ const SNAP_X: f64 = 96.0;
 const SNAP_TOP: f64 = 96.0;
 
 fn island_window(app: &AppHandle) -> Result<WebviewWindow, String> {
-    app.get_webview_window("island").ok_or_else(|| "island 窗口不存在".to_string())
+    app.get_webview_window("island")
+        .ok_or_else(|| "island 窗口不存在".to_string())
 }
 
 fn main_window(app: &AppHandle) -> Result<WebviewWindow, String> {
-    app.get_webview_window("main").ok_or_else(|| "main 窗口不存在".to_string())
+    app.get_webview_window("main")
+        .ok_or_else(|| "main 窗口不存在".to_string())
 }
 
 /// 当前显示器工作区（macOS: NSScreen.visibleFrame —— 已避开菜单栏/刘海/程序坞）。
@@ -161,17 +169,22 @@ fn rect_of(win: &WebviewWindow, snap: bool) -> Result<IslandRect, String> {
     })
 }
 
-fn place_island(win: &WebviewWindow, width: f64, height: f64, snap: bool, x: Option<f64>, y: Option<f64>) -> Result<IslandRect, String> {
-    win.set_size(LogicalSize::new(width, height)).map_err(|e| e.to_string())?;
+fn place_island(
+    win: &WebviewWindow,
+    width: f64,
+    height: f64,
+    snap: bool,
+    x: Option<f64>,
+    y: Option<f64>,
+) -> Result<IslandRect, String> {
+    win.set_size(LogicalSize::new(width, height))
+        .map_err(|e| e.to_string())?;
     let wa = work_area(win)?;
     let s = wa.scale;
     let pw = width * s;
     let ph = height * s;
     let (px, py) = if snap {
-        (
-            wa.x + (wa.w - pw) / 2.0,
-            wa.y + ISLAND_GAP * s,
-        )
+        (wa.x + (wa.w - pw) / 2.0, wa.y + ISLAND_GAP * s)
     } else {
         let cur = win.outer_position().map_err(|e| e.to_string())?;
         let want_x = match (x, y) {
@@ -248,7 +261,9 @@ fn island_after_move(app: AppHandle, state: State<IslandState>) -> Result<Island
         let target_x = (wa_cx - sz.width as f64 / 2.0).round() as i32;
         let target_y = (wa.y + ISLAND_GAP * s).round() as i32;
         if target_x != p.x || target_y != p.y {
-            island.set_position(PhysicalPosition::new(target_x, target_y)).map_err(|e| e.to_string())?;
+            island
+                .set_position(PhysicalPosition::new(target_x, target_y))
+                .map_err(|e| e.to_string())?;
         }
         rect_of(&island, true)?
     } else {
@@ -258,7 +273,9 @@ fn island_after_move(app: AppHandle, state: State<IslandState>) -> Result<Island
         let nx = (p.x as f64).clamp(wa.x, max_x).round() as i32;
         let ny = (p.y as f64).clamp(wa.y, max_y).round() as i32;
         if nx != p.x || ny != p.y || prev_snap {
-            island.set_position(PhysicalPosition::new(nx, ny)).map_err(|e| e.to_string())?;
+            island
+                .set_position(PhysicalPosition::new(nx, ny))
+                .map_err(|e| e.to_string())?;
         }
         rect_of(&island, false)?
     };
@@ -295,7 +312,9 @@ fn island_state(state: State<IslandState>) -> bool {
 /// 灵动岛当前是否可见（支持 `flowlens --island` 直接以灵动岛形态启动）。
 #[tauri::command]
 fn island_visible(app: AppHandle) -> bool {
-    app.get_webview_window("island").and_then(|w| w.is_visible().ok()).unwrap_or(false)
+    app.get_webview_window("island")
+        .and_then(|w| w.is_visible().ok())
+        .unwrap_or(false)
 }
 
 /// App 菜单「退出」。灵动岛模式下主窗口被隐藏，需要可靠退出入口。

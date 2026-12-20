@@ -88,7 +88,11 @@ pub fn clean_cmd(cmd: &str) -> String {
     let stripped = cmd.trim();
     let line = stripped.lines().next().unwrap_or("");
     let parts: Vec<&str> = line.split("&&").map(|x| x.trim()).collect();
-    let keep: Vec<&str> = parts.iter().copied().filter(|x| !is_env_prefix(x)).collect();
+    let keep: Vec<&str> = parts
+        .iter()
+        .copied()
+        .filter(|x| !is_env_prefix(x))
+        .collect();
     let joined = if keep.is_empty() {
         line.to_string()
     } else {
@@ -98,7 +102,12 @@ pub fn clean_cmd(cmd: &str) -> String {
 }
 
 pub fn summarize(name: &str, args: &serde_json::Map<String, Value>, ws: &str) -> String {
-    let s = |k: &str| args.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let s = |k: &str| {
+        args.get(k)
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
     match name {
         "terminal" => clean_cmd(&s("command")),
         "patch" | "write_file" | "read_file" => {
@@ -156,7 +165,11 @@ pub fn classify(tool: &str, res: &Value) -> (&'static str, Info) {
             let ok = (code.is_none() || code == Some(0)) && err.is_none();
             info.exit = code;
             if !ok {
-                let out = res.get("output").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let out = res
+                    .get("output")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
                 let combined = match &err {
                     Some(e) if !e.is_empty() => format!("{}\n{}", out, e),
                     _ => out,
@@ -166,7 +179,10 @@ pub fn classify(tool: &str, res: &Value) -> (&'static str, Info) {
             (if ok { "ok" } else { "failed" }, info)
         }
         "patch" => {
-            let ok = res.get("success").and_then(|v| v.as_bool()).unwrap_or(false);
+            let ok = res
+                .get("success")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
             let diff = res.get("diff").and_then(|v| v.as_str()).unwrap_or("");
             let mut added = 0i64;
             let mut removed = 0i64;
@@ -185,7 +201,10 @@ pub fn classify(tool: &str, res: &Value) -> (&'static str, Info) {
             (if ok { "ok" } else { "failed" }, info)
         }
         "write_file" => {
-            let verified = res.get("verified").and_then(|v| v.as_bool()).unwrap_or(true);
+            let verified = res
+                .get("verified")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
             let has_err = matches!(res.get("error"), Some(Value::String(s)) if !s.is_empty())
                 || matches!(res.get("error"), Some(v) if !v.is_null());
             let ok = verified && !has_err;
@@ -196,7 +215,11 @@ pub fn classify(tool: &str, res: &Value) -> (&'static str, Info) {
             (if ok { "ok" } else { "failed" }, info)
         }
         "read_file" => {
-            if res.get("not_found").and_then(|v| v.as_bool()).unwrap_or(false) {
+            if res
+                .get("not_found")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+            {
                 info.tail = Some("file not found".into());
                 return ("failed", info);
             }
@@ -237,7 +260,11 @@ pub fn ev_detail(kind: &str, p: &serde_json::Map<String, Value>) -> String {
     let or = |v: Option<String>| v.unwrap_or_default();
     match kind {
         "dependency_wait" => format!("等待父任务 {} 完成", or(g(p, &["parent"]))),
-        "claimed" => format!("run #{} · lock {}", or(g(p, &["run_id"])), or(g(p, &["lock"]))),
+        "claimed" => format!(
+            "run #{} · lock {}",
+            or(g(p, &["run_id"])),
+            or(g(p, &["lock"]))
+        ),
         "spawned" | "worker_bound" => format!("pid {}", or(g(p, &["pid"]))),
         "owner_admitted" => format!("pid {} · 会话已建立", or(g(p, &["pid"]))),
         "worker_result" => format!("exit={}", or(g(p, &["exit_code"]))),
@@ -246,7 +273,11 @@ pub fn ev_detail(kind: &str, p: &serde_json::Map<String, Value>) -> String {
             format!(
                 "assignee={} · {}",
                 or(g(p, &["assignee"])),
-                if st.is_empty() { st.clone() } else { crate::model::status_label(&st).to_string() }
+                if st.is_empty() {
+                    st.clone()
+                } else {
+                    crate::model::status_label(&st).to_string()
+                }
             )
         }
         "blocked" => trim_chars(&or(g(p, &["reason", "kind"])), 60),

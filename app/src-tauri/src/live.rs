@@ -12,7 +12,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const ERROR_WINDOW_SECS: i64 = 24 * 3600;
 
 fn now_secs() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
 }
 
 /// kanban 看板里「运行中 / 阻塞」任务标题 → task_id，用于把会话卡片点回流程图节点。
@@ -66,7 +69,9 @@ struct RawRow {
 }
 
 fn scan_profile(profile: &str, db: &std::path::Path, cutoff: i64) -> Vec<RawRow> {
-    let Ok(con) = open_ro(db) else { return Vec::new() };
+    let Ok(con) = open_ro(db) else {
+        return Vec::new();
+    };
     // 运行中：非 terminal 的 admission，每个会话取最新一条
     let mut out: Vec<RawRow> = Vec::new();
     let mut seen: HashMap<String, ()> = HashMap::new();
@@ -145,7 +150,12 @@ fn scan_profile(profile: &str, db: &std::path::Path, cutoff: i64) -> Vec<RawRow>
     out
 }
 
-fn to_session(profile: &str, table: &HashMap<String, String>, r: RawRow, state: &str) -> LiveSession {
+fn to_session(
+    profile: &str,
+    table: &HashMap<String, String>,
+    r: RawRow,
+    state: &str,
+) -> LiveSession {
     let title = r.title.trim().to_string();
     let task_id = if r.source == "kanban" && !title.is_empty() {
         table.get(&title).cloned()
@@ -210,7 +220,12 @@ pub fn list_live() -> Result<LiveData, String> {
             scanned += 1;
             for row in scan_profile(&name, &db, cutoff) {
                 let is_running = row.status != "terminal";
-                let s = to_session(&name, &table, row, if is_running { "running" } else { "error" });
+                let s = to_session(
+                    &name,
+                    &table,
+                    row,
+                    if is_running { "running" } else { "error" },
+                );
                 if s.state == "running" {
                     running.push(s);
                 } else {
@@ -221,7 +236,12 @@ pub fn list_live() -> Result<LiveData, String> {
     }
     running.sort_by(|a, b| b.activity_at.cmp(&a.activity_at));
     errors.sort_by(|a, b| b.activity_at.cmp(&a.activity_at));
-    Ok(LiveData { running, errors, generated_at: now, profiles_scanned: scanned })
+    Ok(LiveData {
+        running,
+        errors,
+        generated_at: now,
+        profiles_scanned: scanned,
+    })
 }
 
 #[cfg(test)]
@@ -230,6 +250,9 @@ mod tests {
 
     #[test]
     fn live_scan_works_and_is_fast() {
+        if !crate::hermes::hermes_home().join("profiles").is_dir() {
+            return; // no Hermes install on this machine (CI): fixture tests cover the logic
+        }
         let t = std::time::Instant::now();
         let d = list_live().unwrap();
         let ms = t.elapsed().as_millis();
@@ -241,7 +264,10 @@ mod tests {
             ms
         );
         for s in d.running.iter().chain(d.errors.iter()) {
-            eprintln!("  [{}] {} · {} · {} · task={:?}", s.state, s.profile, s.title, s.detail, s.task_id);
+            eprintln!(
+                "  [{}] {} · {} · {} · task={:?}",
+                s.state, s.profile, s.title, s.detail, s.task_id
+            );
         }
         assert!(d.profiles_scanned > 0);
         assert!(ms < 3000, "list_live too slow: {} ms", ms);
@@ -277,13 +303,31 @@ mod tests {
             )).unwrap();
         }
         let rows = scan_profile("t", &path, now_secs() - ERROR_WINDOW_SECS);
-        let ids: Vec<(String, String)> = rows.iter().map(|r| (r.sid.clone(), r.status.clone())).collect();
+        let ids: Vec<(String, String)> = rows
+            .iter()
+            .map(|r| (r.sid.clone(), r.status.clone()))
+            .collect();
         let _ = std::fs::remove_file(&path);
-        assert!(ids.iter().any(|(s, st)| s == "s_run" && st == "started"), "running missing: {ids:?}");
-        assert!(ids.iter().any(|(s, st)| s == "s_fail" && st == "terminal"), "failed missing: {ids:?}");
-        assert!(!ids.iter().any(|(s, _)| s == "s_done"), "completed must not appear: {ids:?}");
-        assert!(!ids.iter().any(|(s, _)| s == "s_recovered"), "recovered must not appear: {ids:?}");
-        assert!(!ids.iter().any(|(s, _)| s == "s_old"), "stale failure (>24h) must not appear: {ids:?}");
+        assert!(
+            ids.iter().any(|(s, st)| s == "s_run" && st == "started"),
+            "running missing: {ids:?}"
+        );
+        assert!(
+            ids.iter().any(|(s, st)| s == "s_fail" && st == "terminal"),
+            "failed missing: {ids:?}"
+        );
+        assert!(
+            !ids.iter().any(|(s, _)| s == "s_done"),
+            "completed must not appear: {ids:?}"
+        );
+        assert!(
+            !ids.iter().any(|(s, _)| s == "s_recovered"),
+            "recovered must not appear: {ids:?}"
+        );
+        assert!(
+            !ids.iter().any(|(s, _)| s == "s_old"),
+            "stale failure (>24h) must not appear: {ids:?}"
+        );
         assert_eq!(ids.len(), 2, "exactly 2 rows expected: {ids:?}");
     }
 }

@@ -17,7 +17,15 @@ use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 
-const BAD_OUTCOMES: [&str; 7] = ["crashed", "timed_out", "gave_up", "spawn_failed", "rate_limited", "blocked", "reclaimed"];
+const BAD_OUTCOMES: [&str; 7] = [
+    "crashed",
+    "timed_out",
+    "gave_up",
+    "spawn_failed",
+    "rate_limited",
+    "blocked",
+    "reclaimed",
+];
 const ERROR_WINDOW_SECS: i64 = 24 * 3600;
 
 pub struct Remote {
@@ -40,7 +48,9 @@ fn enc(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {
         match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
             _ => out.push_str(&format!("%{:02X}", b)),
         }
     }
@@ -87,7 +97,11 @@ impl Remote {
             .user_agent(format!("FlowLens/{}", env!("CARGO_PKG_VERSION")))
             .build()
             .map_err(|e| format!("初始化 HTTP 客户端失败：{e}"))?;
-        Ok(Remote { base, token: token.trim().to_string(), client })
+        Ok(Remote {
+            base,
+            token: token.trim().to_string(),
+            client,
+        })
     }
 
     fn get(&self, path: &str, timeout: Option<Duration>) -> Result<Value, String> {
@@ -109,16 +123,23 @@ impl Remote {
         let st = resp.status();
         let code = st.as_u16();
         if code == 401 || code == 403 {
-            return Err("远程 Hermes 拒绝访问（401）：令牌无效或已过期，请在「连接设置」里更新".to_string());
+            return Err(
+                "远程 Hermes 拒绝访问（401）：令牌无效或已过期，请在「连接设置」里更新".to_string(),
+            );
         }
         if code == 404 {
             return Err(format!("远程 Hermes 不支持该接口（404）：{path}"));
         }
         if !st.is_success() {
             let body = resp.text().unwrap_or_default();
-            return Err(format!("远程 Hermes 返回 {}：{}", code, trim_chars(body.trim(), 200)));
+            return Err(format!(
+                "远程 Hermes 返回 {}：{}",
+                code,
+                trim_chars(body.trim(), 200)
+            ));
         }
-        resp.json::<Value>().map_err(|e| format!("解析远程响应失败：{e}"))
+        resp.json::<Value>()
+            .map_err(|e| format!("解析远程响应失败：{e}"))
     }
 }
 
@@ -128,9 +149,16 @@ pub fn test(url: &str, token: &str) -> Result<TestReport, String> {
     let t = Instant::now();
     let v = r.get("/api/plugins/kanban/boards", Some(Duration::from_secs(8)))?;
     let ms = t.elapsed().as_millis() as u64;
-    let boards = v.get("boards").and_then(|b| b.as_array()).map(|a| a.len()).unwrap_or(0) as i64;
+    let boards = v
+        .get("boards")
+        .and_then(|b| b.as_array())
+        .map(|a| a.len())
+        .unwrap_or(0) as i64;
     if v.get("boards").and_then(|b| b.as_array()).is_none() {
-        return Err("远程响应不是 kanban 看板接口（缺少 boards 字段）——地址是否指向 Hermes dashboard？".to_string());
+        return Err(
+            "远程响应不是 kanban 看板接口（缺少 boards 字段）——地址是否指向 Hermes dashboard？"
+                .to_string(),
+        );
     }
     Ok(TestReport {
         ok: true,
@@ -143,7 +171,11 @@ pub fn test(url: &str, token: &str) -> Result<TestReport, String> {
 
 pub fn list_boards(r: &Remote) -> Result<Vec<BoardInfo>, String> {
     let v = r.get("/api/plugins/kanban/boards", None)?;
-    let arr = v.get("boards").and_then(|b| b.as_array()).cloned().unwrap_or_default();
+    let arr = v
+        .get("boards")
+        .and_then(|b| b.as_array())
+        .cloned()
+        .unwrap_or_default();
     let mut out: Vec<BoardInfo> = Vec::new();
     for b in arr {
         if b.get("archived").and_then(|x| x.as_bool()).unwrap_or(false) {
@@ -158,22 +190,37 @@ pub fn list_boards(r: &Remote) -> Result<Vec<BoardInfo>, String> {
             for (k, val) in map {
                 let c = val.as_i64().unwrap_or(0);
                 if c > 0 {
-                    statuses.push(StatusCount { status: k.clone(), count: c });
+                    statuses.push(StatusCount {
+                        status: k.clone(),
+                        count: c,
+                    });
                 }
             }
         }
         statuses.sort_by(|a, b| b.count.cmp(&a.count));
-        out.push(BoardInfo { slug, path: format!("{} · 远程", r.base), statuses });
+        out.push(BoardInfo {
+            slug,
+            path: format!("{} · 远程", r.base),
+            statuses,
+        });
     }
     Ok(out)
 }
 
 pub fn list_projects(r: &Remote, board: &str) -> Result<Vec<ProjectInfo>, String> {
     let mut v = r.get("/api/plugins/kanban/projects?all_agents=true", None)?;
-    if v.get("projects").and_then(|p| p.as_array()).map(|a| a.is_empty()).unwrap_or(true) {
+    if v.get("projects")
+        .and_then(|p| p.as_array())
+        .map(|a| a.is_empty())
+        .unwrap_or(true)
+    {
         v = r.get("/api/plugins/kanban/projects", None)?;
     }
-    let arr = v.get("projects").and_then(|p| p.as_array()).cloned().unwrap_or_default();
+    let arr = v
+        .get("projects")
+        .and_then(|p| p.as_array())
+        .cloned()
+        .unwrap_or_default();
     let mut out: Vec<ProjectInfo> = Vec::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
     for p in arr {
@@ -183,11 +230,19 @@ pub fn list_projects(r: &Remote, board: &str) -> Result<Vec<ProjectInfo>, String
         }
         let slug = {
             let s = js(&p, "slug");
-            if s.is_empty() { id.clone() } else { s }
+            if s.is_empty() {
+                id.clone()
+            } else {
+                s
+            }
         };
         let name = {
             let n = js(&p, "name");
-            if n.is_empty() { id.clone() } else { n }
+            if n.is_empty() {
+                id.clone()
+            } else {
+                n
+            }
         };
         out.push(ProjectInfo {
             id,
@@ -263,7 +318,11 @@ struct Detail {
 
 fn fetch_detail(r: &Remote, board: &str, task_id: &str) -> Result<Detail, String> {
     let v = r.get(
-        &format!("/api/plugins/kanban/tasks/{}?board={}", enc(task_id), enc(board)),
+        &format!(
+            "/api/plugins/kanban/tasks/{}?board={}",
+            enc(task_id),
+            enc(board)
+        ),
         None,
     )?;
     let runs: Vec<Run> = v
@@ -284,20 +343,42 @@ fn fetch_detail(r: &Remote, board: &str, task_id: &str) -> Result<Detail, String
                 .collect()
         })
         .unwrap_or_default();
-    let events = v.get("events").and_then(|x| x.as_array()).cloned().unwrap_or_default();
-    let comments = v.get("comments").and_then(|x| x.as_array()).cloned().unwrap_or_default();
+    let events = v
+        .get("events")
+        .and_then(|x| x.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let comments = v
+        .get("comments")
+        .and_then(|x| x.as_array())
+        .cloned()
+        .unwrap_or_default();
     let links = v.get("links");
     let parents = links
         .and_then(|l| l.get("parents"))
         .and_then(|x| x.as_array())
-        .map(|a| a.iter().filter_map(|s| s.as_str().map(|s| s.to_string())).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|s| s.as_str().map(|s| s.to_string()))
+                .collect()
+        })
         .unwrap_or_default();
     let children = links
         .and_then(|l| l.get("children"))
         .and_then(|x| x.as_array())
-        .map(|a| a.iter().filter_map(|s| s.as_str().map(|s| s.to_string())).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|s| s.as_str().map(|s| s.to_string()))
+                .collect()
+        })
         .unwrap_or_default();
-    Ok(Detail { runs, events, comments, parents, children })
+    Ok(Detail {
+        runs,
+        events,
+        comments,
+        parents,
+        children,
+    })
 }
 
 fn payload_obj(v: Option<&Value>) -> serde_json::Map<String, Value> {
@@ -311,10 +392,26 @@ fn payload_obj(v: Option<&Value>) -> serde_json::Map<String, Value> {
     }
 }
 
-fn build_remote_activity(r: &Remote, sid: &str, profile: &str, db: &str, task_id: &str, run_id: i64, workspace: &str) -> Result<Activity, String> {
-    let pq = if profile.is_empty() { String::new() } else { format!("profile={}&", enc(profile)) };
+fn build_remote_activity(
+    r: &Remote,
+    sid: &str,
+    profile: &str,
+    db: &str,
+    task_id: &str,
+    run_id: i64,
+    workspace: &str,
+) -> Result<Activity, String> {
+    let pq = if profile.is_empty() {
+        String::new()
+    } else {
+        format!("profile={}&", enc(profile))
+    };
     let msgs = r.get(
-        &format!("/api/sessions/{}/messages?{}limit=500&order=oldest", enc(sid), pq),
+        &format!(
+            "/api/sessions/{}/messages?{}limit=500&order=oldest",
+            enc(sid),
+            pq
+        ),
         None,
     )?;
     let rows: Vec<MsgRow> = msgs
@@ -326,8 +423,14 @@ fn build_remote_activity(r: &Remote, sid: &str, profile: &str, db: &str, task_id
                 .map(|m| MsgRow {
                     mid: ji(m, "id").unwrap_or(0),
                     role: js(m, "role"),
-                    tool_call_id: m.get("tool_call_id").and_then(|x| x.as_str()).map(|s| s.to_string()),
-                    content: m.get("content").and_then(|x| x.as_str()).map(|s| s.to_string()),
+                    tool_call_id: m
+                        .get("tool_call_id")
+                        .and_then(|x| x.as_str())
+                        .map(|s| s.to_string()),
+                    content: m
+                        .get("content")
+                        .and_then(|x| x.as_str())
+                        .map(|s| s.to_string()),
                     tool_calls: m
                         .get("tool_calls")
                         .and_then(|x| x.as_array())
@@ -342,7 +445,18 @@ fn build_remote_activity(r: &Remote, sid: &str, profile: &str, db: &str, task_id
     let total = items.len();
 
     let meta = r
-        .get(&format!("/api/sessions/{}{}", enc(sid), if profile.is_empty() { String::new() } else { format!("?profile={}", enc(profile)) }), None)
+        .get(
+            &format!(
+                "/api/sessions/{}{}",
+                enc(sid),
+                if profile.is_empty() {
+                    String::new()
+                } else {
+                    format!("?profile={}", enc(profile))
+                }
+            ),
+            None,
+        )
         .ok()
         .and_then(|v| {
             // 可能包了一层 {session: {...}}，也可能直接是会话对象
@@ -387,7 +501,10 @@ pub fn get_flow(r: &Remote, board: &str, project_id: &str) -> Result<Flow, Strin
         });
 
     let bv = r.get(
-        &format!("/api/plugins/kanban/board?board={}&include_archived=1", enc(board)),
+        &format!(
+            "/api/plugins/kanban/board?board={}&include_archived=1",
+            enc(board)
+        ),
         None,
     )?;
     let mut all_rows: HashMap<String, Row> = HashMap::new();
@@ -441,14 +558,22 @@ pub fn get_flow(r: &Remote, board: &str, project_id: &str) -> Result<Flow, Strin
                 for p in &d.parents {
                     let pi = ids.contains(p);
                     let ci = true;
-                    edges.push(Edge { source: p.clone(), target: t.id.clone(), boundary: !pi && ci });
+                    edges.push(Edge {
+                        source: p.clone(),
+                        target: t.id.clone(),
+                        boundary: !pi && ci,
+                    });
                     if !pi {
                         boundary_ids.insert(p.clone());
                     }
                 }
                 for c in &d.children {
                     let ci = ids.contains(c);
-                    edges.push(Edge { source: t.id.clone(), target: c.clone(), boundary: !ci });
+                    edges.push(Edge {
+                        source: t.id.clone(),
+                        target: c.clone(),
+                        boundary: !ci,
+                    });
                     if !ci {
                         boundary_ids.insert(c.clone());
                     }
@@ -498,7 +623,10 @@ pub fn get_flow(r: &Remote, board: &str, project_id: &str) -> Result<Flow, Strin
         let is_boundary = r_i >= trows.len();
         let det = details.get(&row.id);
         let runs: Vec<Run> = det.map(|d| d.runs.clone()).unwrap_or_default();
-        let failures = runs.iter().filter(|x| BAD_OUTCOMES.contains(&x.outcome.as_str())).count() as i64;
+        let failures = runs
+            .iter()
+            .filter(|x| BAD_OUTCOMES.contains(&x.outcome.as_str()))
+            .count() as i64;
         let summary = runs
             .iter()
             .rev()
@@ -518,7 +646,11 @@ pub fn get_flow(r: &Remote, board: &str, project_id: &str) -> Result<Flow, Strin
             .unwrap_or_default();
         let orphan = row.status == "running"
             && match row.current_run_id {
-                Some(cr) => runs.iter().find(|x| x.id == cr).map(|x| x.ended_at.is_some()).unwrap_or(false),
+                Some(cr) => runs
+                    .iter()
+                    .find(|x| x.id == cr)
+                    .map(|x| x.ended_at.is_some())
+                    .unwrap_or(false),
                 None => false,
             };
 
@@ -592,9 +724,19 @@ pub fn get_flow(r: &Remote, board: &str, project_id: &str) -> Result<Flow, Strin
             continue;
         }
         let Some(cr) = n.current_run_id else { continue };
-        let Some(payload) = owner_adm.get(&(n.id.clone(), cr)) else { continue };
-        let db = payload.get("db").and_then(|x| x.as_str()).unwrap_or("").to_string();
-        let sid = payload.get("session_id").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        let Some(payload) = owner_adm.get(&(n.id.clone(), cr)) else {
+            continue;
+        };
+        let db = payload
+            .get("db")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string();
+        let sid = payload
+            .get("session_id")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string();
         if sid.is_empty() || db.is_empty() {
             continue;
         }
@@ -627,13 +769,25 @@ fn hash_str(s: &str) -> String {
 
 /// 远程轮询指纹：只打小接口（/stats + /workers/active + /boards），不拉整板。
 pub fn flow_rev(r: &Remote, board: &str, project_id: &str) -> Result<String, String> {
-    let stats = r.get(&format!("/api/plugins/kanban/stats?board={}", enc(board)), None)?;
-    let workers = r.get(&format!("/api/plugins/kanban/workers/active?board={}", enc(board)), None)?;
+    let stats = r.get(
+        &format!("/api/plugins/kanban/stats?board={}", enc(board)),
+        None,
+    )?;
+    let workers = r.get(
+        &format!("/api/plugins/kanban/workers/active?board={}", enc(board)),
+        None,
+    )?;
     let boards = r.get("/api/plugins/kanban/boards", None)?;
     let mut parts: Vec<String> = Vec::new();
     parts.push(format!("p={}", project_id));
-    parts.push(format!("s={}", stats.get("by_status").cloned().unwrap_or(Value::Null)));
-    parts.push(format!("a={}", stats.get("by_assignee").cloned().unwrap_or(Value::Null)));
+    parts.push(format!(
+        "s={}",
+        stats.get("by_status").cloned().unwrap_or(Value::Null)
+    ));
+    parts.push(format!(
+        "a={}",
+        stats.get("by_assignee").cloned().unwrap_or(Value::Null)
+    ));
     if let Some(ws) = workers.get("workers").and_then(|w| w.as_array()) {
         for w in ws {
             parts.push(format!(
@@ -648,7 +802,10 @@ pub fn flow_rev(r: &Remote, board: &str, project_id: &str) -> Result<String, Str
     if let Some(bs) = boards.get("boards").and_then(|b| b.as_array()) {
         for b in bs {
             if js(b, "slug") == board {
-                parts.push(format!("c={}", b.get("counts").cloned().unwrap_or(Value::Null)));
+                parts.push(format!(
+                    "c={}",
+                    b.get("counts").cloned().unwrap_or(Value::Null)
+                ));
             }
         }
     }
@@ -661,7 +818,10 @@ pub fn list_live(r: &Remote, boards: &[String]) -> Result<LiveData, String> {
     let pq = if boards.is_empty() {
         "/api/plugins/kanban/workers/active".to_string()
     } else {
-        format!("/api/plugins/kanban/workers/active?board={}", enc(&boards[0]))
+        format!(
+            "/api/plugins/kanban/workers/active?board={}",
+            enc(&boards[0])
+        )
     };
     let mut title_task: HashMap<String, String> = HashMap::new();
     let mut btitles: Vec<String> = boards.to_vec();
@@ -692,11 +852,18 @@ pub fn list_live(r: &Remote, boards: &[String]) -> Result<LiveData, String> {
         "/api/profiles/sessions?profile=all&order=recent&limit=200&archived=exclude&exclude_sources=cron",
         None,
     )?;
-    let arr = v.get("sessions").and_then(|s| s.as_array()).cloned().unwrap_or_default();
+    let arr = v
+        .get("sessions")
+        .and_then(|s| s.as_array())
+        .cloned()
+        .unwrap_or_default();
     let mut running: Vec<LiveSession> = Vec::new();
     let mut errors: Vec<LiveSession> = Vec::new();
     for s in arr {
-        let is_active = s.get("is_active").and_then(|x| x.as_bool()).unwrap_or(false);
+        let is_active = s
+            .get("is_active")
+            .and_then(|x| x.as_bool())
+            .unwrap_or(false);
         let sid = js(&s, "id");
         if sid.is_empty() {
             continue;
@@ -706,10 +873,18 @@ pub fn list_live(r: &Remote, boards: &[String]) -> Result<LiveData, String> {
         let started_at = jf(&s, "started_at") as i64;
         let activity_at = {
             let a = jf(&s, "last_activity_at") as i64;
-            if a > 0 { a } else { started_at }
+            if a > 0 {
+                a
+            } else {
+                started_at
+            }
         };
         let end_reason = js(&s, "end_reason");
-        let task_id = if source == "kanban" && !title.is_empty() { title_task.get(&title).cloned() } else { None };
+        let task_id = if source == "kanban" && !title.is_empty() {
+            title_task.get(&title).cloned()
+        } else {
+            None
+        };
         if is_active {
             let d = js(&s, "last_activity_description").trim().to_string();
             running.push(LiveSession {
@@ -719,12 +894,18 @@ pub fn list_live(r: &Remote, boards: &[String]) -> Result<LiveData, String> {
                 source,
                 model: js(&s, "model"),
                 state: "running".to_string(),
-                detail: if d.is_empty() { "运行中…".to_string() } else { d },
+                detail: if d.is_empty() {
+                    "运行中…".to_string()
+                } else {
+                    d
+                },
                 started_at,
                 activity_at,
                 task_id,
             });
-        } else if end_reason.eq_ignore_ascii_case("error") || end_reason.eq_ignore_ascii_case("failed") {
+        } else if end_reason.eq_ignore_ascii_case("error")
+            || end_reason.eq_ignore_ascii_case("failed")
+        {
             if activity_at < cutoff {
                 continue;
             }
@@ -749,7 +930,12 @@ pub fn list_live(r: &Remote, boards: &[String]) -> Result<LiveData, String> {
         .and_then(|p| p.as_object())
         .map(|m| m.len() as i64)
         .unwrap_or(0);
-    Ok(LiveData { running, errors, generated_at: now, profiles_scanned: scanned })
+    Ok(LiveData {
+        running,
+        errors,
+        generated_at: now,
+        profiles_scanned: scanned,
+    })
 }
 
 #[cfg(test)]
@@ -758,8 +944,14 @@ mod tests {
 
     #[test]
     fn profile_parse() {
-        assert_eq!(profile_from_db("/Users/x/.hermes/profiles/backend-developer/state.db"), "backend-developer");
-        assert_eq!(profile_from_db("/home/u/.hermes/profiles/laoliu/state.db"), "laoliu");
+        assert_eq!(
+            profile_from_db("/Users/x/.hermes/profiles/backend-developer/state.db"),
+            "backend-developer"
+        );
+        assert_eq!(
+            profile_from_db("/home/u/.hermes/profiles/laoliu/state.db"),
+            "laoliu"
+        );
         assert_eq!(profile_from_db(""), "");
     }
 

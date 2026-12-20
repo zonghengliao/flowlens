@@ -33,7 +33,10 @@ pub fn board_db_path(board: &str) -> PathBuf {
     if board.is_empty() || board == "default" {
         h.join("kanban.db")
     } else {
-        h.join("kanban").join("boards").join(board).join("kanban.db")
+        h.join("kanban")
+            .join("boards")
+            .join(board)
+            .join("kanban.db")
     }
 }
 
@@ -41,8 +44,11 @@ pub fn open_ro(path: &Path) -> Result<Connection, String> {
     if !path.exists() {
         return Err(format!("数据库不存在：{}", path.display()));
     }
-    let c = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)
-        .map_err(|e| format!("打开 {} 失败：{e}", path.display()))?;
+    let c = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|e| format!("打开 {} 失败：{e}", path.display()))?;
     c.execute_batch("PRAGMA query_only=ON; PRAGMA busy_timeout=3000;")
         .map_err(|e| format!("设置只读失败：{e}"))?;
     Ok(c)
@@ -86,15 +92,24 @@ pub fn list_boards() -> Result<Vec<BoardInfo>, String> {
     for (slug, path) in paths {
         let mut statuses = Vec::new();
         if let Ok(con) = open_ro(&path) {
-            if let Ok(mut stmt) = con.prepare("SELECT status, count(*) FROM tasks GROUP BY status ORDER BY count(*) DESC") {
+            if let Ok(mut stmt) = con.prepare(
+                "SELECT status, count(*) FROM tasks GROUP BY status ORDER BY count(*) DESC",
+            ) {
                 if let Ok(rows) = stmt.query_map([], |r| {
-                    Ok(StatusCount { status: r.get(0)?, count: r.get(1)? })
+                    Ok(StatusCount {
+                        status: r.get(0)?,
+                        count: r.get(1)?,
+                    })
                 }) {
                     statuses = rows.flatten().collect();
                 }
             }
         }
-        out.push(BoardInfo { slug, path: path.display().to_string(), statuses });
+        out.push(BoardInfo {
+            slug,
+            path: path.display().to_string(),
+            statuses,
+        });
     }
     Ok(out)
 }
@@ -106,7 +121,12 @@ pub fn list_projects(board: &str) -> Result<Vec<ProjectInfo>, String> {
     let mut out: Vec<ProjectInfo> = Vec::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut rd_entries: Vec<PathBuf> = std::fs::read_dir(h.join("profiles"))
-        .map(|rd| rd.filter_map(|e| e.ok()).map(|e| e.path().join("projects.db")).filter(|p| p.exists()).collect())
+        .map(|rd| {
+            rd.filter_map(|e| e.ok())
+                .map(|e| e.path().join("projects.db"))
+                .filter(|p| p.exists())
+                .collect()
+        })
         .unwrap_or_default();
     rd_entries.sort();
     for pdb in rd_entries {
@@ -116,7 +136,9 @@ pub fn list_projects(board: &str) -> Result<Vec<ProjectInfo>, String> {
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_default();
         let Ok(con) = open_ro(&pdb) else { continue };
-        let Ok(mut stmt) = con.prepare("SELECT id, slug, name, primary_path, board_slug FROM projects") else {
+        let Ok(mut stmt) =
+            con.prepare("SELECT id, slug, name, primary_path, board_slug FROM projects")
+        else {
             continue;
         };
         let Ok(rows) = stmt.query_map([], |r| {
@@ -132,7 +154,11 @@ pub fn list_projects(board: &str) -> Result<Vec<ProjectInfo>, String> {
             continue;
         };
         for mut p in rows.flatten() {
-            let bs = if p.board_slug.is_empty() { board.to_string() } else { p.board_slug.clone() };
+            let bs = if p.board_slug.is_empty() {
+                board.to_string()
+            } else {
+                p.board_slug.clone()
+            };
             if bs != board && !p.board_slug.is_empty() {
                 continue;
             }
@@ -184,7 +210,8 @@ struct TaskRow {
     branch: String,
 }
 
-const TASK_COLS: &str = "id,title,coalesce(body,''),status,coalesce(assignee,''),coalesce(created_at,0),\
+const TASK_COLS: &str =
+    "id,title,coalesce(body,''),status,coalesce(assignee,''),coalesce(created_at,0),\
 started_at,completed_at,current_run_id,\
 coalesce(workspace_path,''),coalesce(branch_name,'')";
 
@@ -211,14 +238,26 @@ fn qmarks(n: usize) -> String {
 pub fn get_flow(board: &str, project_id: &str) -> Result<Flow, String> {
     let board_db = board_db_path(board);
     let k = open_ro(&board_db)?;
-    require_tables(&k, &["tasks", "task_links", "task_runs", "task_events", "task_comments"])?;
+    require_tables(
+        &k,
+        &[
+            "tasks",
+            "task_links",
+            "task_runs",
+            "task_events",
+            "task_comments",
+        ],
+    )?;
 
     let project = find_project(project_id, board);
 
     // tasks in project + boundary nodes
     let trows: Vec<TaskRow> = {
         let mut stmt = k
-            .prepare(&format!("SELECT {} FROM tasks WHERE project_id=? ORDER BY created_at", TASK_COLS))
+            .prepare(&format!(
+                "SELECT {} FROM tasks WHERE project_id=? ORDER BY created_at",
+                TASK_COLS
+            ))
             .map_err(|e| e.to_string())?;
         let rows = stmt
             .query_map(params![project_id], map_task)
@@ -230,7 +269,9 @@ pub fn get_flow(board: &str, project_id: &str) -> Result<Flow, String> {
     let mut edges: Vec<Edge> = Vec::new();
     let mut boundary_ids: BTreeSet<String> = BTreeSet::new();
     {
-        let mut stmt = k.prepare("SELECT parent_id, child_id FROM task_links").map_err(|e| e.to_string())?;
+        let mut stmt = k
+            .prepare("SELECT parent_id, child_id FROM task_links")
+            .map_err(|e| e.to_string())?;
         let rows = stmt
             .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
             .map_err(|e| e.to_string())?;
@@ -238,7 +279,11 @@ pub fn get_flow(board: &str, project_id: &str) -> Result<Flow, String> {
             let pi = ids.contains(&p);
             let ci = ids.contains(&c);
             if pi || ci {
-                edges.push(Edge { source: p.clone(), target: c.clone(), boundary: pi != ci });
+                edges.push(Edge {
+                    source: p.clone(),
+                    target: c.clone(),
+                    boundary: pi != ci,
+                });
                 if !pi {
                     boundary_ids.insert(p);
                 }
@@ -372,7 +417,10 @@ pub fn get_flow(board: &str, project_id: &str) -> Result<Flow, String> {
     let mut nodes: Vec<Node> = Vec::new();
     for r in trows.iter().chain(brows.iter()) {
         let runs = runs_by.remove(&r.id).unwrap_or_default();
-        let failures = runs.iter().filter(|x| BAD_OUTCOMES.contains(&x.outcome.as_str())).count() as i64;
+        let failures = runs
+            .iter()
+            .filter(|x| BAD_OUTCOMES.contains(&x.outcome.as_str()))
+            .count() as i64;
         let summary = runs
             .iter()
             .rev()
@@ -393,7 +441,11 @@ pub fn get_flow(board: &str, project_id: &str) -> Result<Flow, String> {
 
         let orphan = r.status == "running"
             && match r.current_run_id {
-                Some(cr) => runs.iter().find(|x| x.id == cr).map(|x| x.ended_at.is_some()).unwrap_or(false),
+                Some(cr) => runs
+                    .iter()
+                    .find(|x| x.id == cr)
+                    .map(|x| x.ended_at.is_some())
+                    .unwrap_or(false),
                 None => false,
             };
 
@@ -432,8 +484,12 @@ pub fn get_flow(board: &str, project_id: &str) -> Result<Flow, String> {
             continue;
         }
         let Some(cr) = n.current_run_id else { continue };
-        let Some(raw) = owner_adm.get(&(n.id.clone(), cr)) else { continue };
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(raw) else { continue };
+        let Some(raw) = owner_adm.get(&(n.id.clone(), cr)) else {
+            continue;
+        };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(raw) else {
+            continue;
+        };
         let db = v.get("db").and_then(|x| x.as_str()).unwrap_or("");
         let sid = v.get("session_id").and_then(|x| x.as_str()).unwrap_or("");
         let sdb = PathBuf::from(db);
@@ -561,7 +617,10 @@ pub fn flow_rev(board: &str, project_id: &str) -> Result<String, String> {
 // ---------- probe helpers ----------
 
 /// Latest owner_admitted session for a task (any run), used by the probe CLI.
-pub fn task_session(board: &str, task_id: &str) -> Result<Option<(i64, PathBuf, String, String)>, String> {
+pub fn task_session(
+    board: &str,
+    task_id: &str,
+) -> Result<Option<(i64, PathBuf, String, String)>, String> {
     let k = open_ro(&board_db_path(board))?;
     let row: Option<(Option<i64>, String)> = k
         .query_row(
@@ -571,14 +630,31 @@ pub fn task_session(board: &str, task_id: &str) -> Result<Option<(i64, PathBuf, 
         )
         .ok();
     let workspace: String = k
-        .query_row("SELECT coalesce(workspace_path,'') FROM tasks WHERE id=?", params![task_id], |r| r.get(0))
+        .query_row(
+            "SELECT coalesce(workspace_path,'') FROM tasks WHERE id=?",
+            params![task_id],
+            |r| r.get(0),
+        )
         .unwrap_or_default();
     if let Some((run_id, raw)) = row {
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
-            let db = v.get("db").and_then(|x| x.as_str()).unwrap_or("").to_string();
-            let sid = v.get("session_id").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            let db = v
+                .get("db")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_string();
+            let sid = v
+                .get("session_id")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_string();
             if !db.is_empty() && !sid.is_empty() {
-                return Ok(Some((run_id.unwrap_or(0), PathBuf::from(db), sid, workspace)));
+                return Ok(Some((
+                    run_id.unwrap_or(0),
+                    PathBuf::from(db),
+                    sid,
+                    workspace,
+                )));
             }
         }
     }
@@ -592,7 +668,11 @@ mod tests {
 
     fn home_or_skip() -> Option<PathBuf> {
         let h = hermes_home().join("kanban/boards/dev/kanban.db");
-        if h.exists() { Some(h) } else { None }
+        if h.exists() {
+            Some(h)
+        } else {
+            None
+        }
     }
 
     #[test]
@@ -601,11 +681,17 @@ mod tests {
         let boards = list_boards().unwrap();
         assert!(boards.iter().any(|b| b.slug == "dev"));
         let projects = list_projects("dev").unwrap();
-        let Some(p) = projects.iter().find(|p| p.id == "p_demo") else { return };
+        let Some(p) = projects.iter().find(|p| p.id == "p_demo") else {
+            return;
+        };
         assert!(!p.name.is_empty());
         let f = get_flow("dev", "p_demo").unwrap();
         let boundary = f.nodes.iter().filter(|n| n.boundary).count();
-        let archived = f.nodes.iter().filter(|n| !n.boundary && n.status == "archived").count();
+        let archived = f
+            .nodes
+            .iter()
+            .filter(|n| !n.boundary && n.status == "archived")
+            .count();
         let visible = f.nodes.len() - archived;
         eprintln!(
             "nodes={} boundary={} archived={} visible={} edges={} projectEdges={} activity={:?}",

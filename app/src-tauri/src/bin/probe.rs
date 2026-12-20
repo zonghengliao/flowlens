@@ -9,7 +9,10 @@ use flowlens_lib::{hermes, model};
 use std::time::Instant;
 
 fn arg(args: &[String], key: &str) -> Option<String> {
-    args.iter().position(|a| a == key).and_then(|i| args.get(i + 1)).cloned()
+    args.iter()
+        .position(|a| a == key)
+        .and_then(|i| args.get(i + 1))
+        .cloned()
 }
 
 fn main() {
@@ -74,7 +77,8 @@ fn cmd_flow(args: &[String]) -> Result<(), String> {
             .map(|n| n.id.clone())
             .collect();
         f.nodes.retain(|n| keep.contains(&n.id));
-        f.edges.retain(|e| keep.contains(&e.source) && keep.contains(&e.target));
+        f.edges
+            .retain(|e| keep.contains(&e.source) && keep.contains(&e.target));
     }
     let boundary = f.nodes.iter().filter(|n| n.boundary).count();
     let visible_edges = f.edges.len();
@@ -95,7 +99,9 @@ fn cmd_flow(args: &[String]) -> Result<(), String> {
 fn cmd_activity(args: &[String]) -> Result<(), String> {
     let board = arg(args, "--board").unwrap_or_else(|| "dev".into());
     let task = arg(args, "--task").ok_or("activity 需要 --task")?;
-    let limit: usize = arg(args, "--limit").and_then(|s| s.parse().ok()).unwrap_or(6);
+    let limit: usize = arg(args, "--limit")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(6);
     let t = Instant::now();
     let Some((run_id, db, sid, ws)) = hermes::task_session(&board, &task)? else {
         return Err(format!("任务 {} 没有 owner_admitted 会话记录", task));
@@ -128,7 +134,12 @@ fn cmd_activity(args: &[String]) -> Result<(), String> {
         session: sess,
         items,
     });
-    eprintln!("activity total={} shown={} in {} ms", total, limit.min(total), ms);
+    eprintln!(
+        "activity total={} shown={} in {} ms",
+        total,
+        limit.min(total),
+        ms
+    );
     Ok(())
 }
 
@@ -167,8 +178,12 @@ fn remote_from(args: &[String]) -> Result<flowlens_lib::remote::Remote, String> 
 }
 
 fn cmd_test(args: &[String]) -> Result<(), String> {
-    let url = arg(args, "--url").or_else(|| std::env::var("FLOWLENS_REMOTE_URL").ok()).unwrap_or_default();
-    let tok = arg(args, "--token").or_else(|| std::env::var("FLOWLENS_REMOTE_TOKEN").ok()).unwrap_or_default();
+    let url = arg(args, "--url")
+        .or_else(|| std::env::var("FLOWLENS_REMOTE_URL").ok())
+        .unwrap_or_default();
+    let tok = arg(args, "--token")
+        .or_else(|| std::env::var("FLOWLENS_REMOTE_TOKEN").ok())
+        .unwrap_or_default();
     let rep = flowlens_lib::remote::test(&url, &tok)?;
     print_json(&rep);
     Ok(())
@@ -209,19 +224,32 @@ fn cmd_rflow(args: &[String]) -> Result<(), String> {
     print_json(&f);
     eprintln!(
         "remote nodes={} boundary={} projectEdges={} edges={} activity={} in {} ms",
-        f.nodes.len(), boundary, pe, f.edges.len(),
-        f.activity.as_ref().map(|a| a.total).unwrap_or(0), ms
+        f.nodes.len(),
+        boundary,
+        pe,
+        f.edges.len(),
+        f.activity.as_ref().map(|a| a.total).unwrap_or(0),
+        ms
     );
     Ok(())
 }
 
 fn cmd_rlive(args: &[String]) -> Result<(), String> {
     let r = remote_from(args)?;
-    let boards: Vec<String> = flowlens_lib::remote::list_boards(&r)?.into_iter().map(|b| b.slug).collect();
+    let boards: Vec<String> = flowlens_lib::remote::list_boards(&r)?
+        .into_iter()
+        .map(|b| b.slug)
+        .collect();
     let t = Instant::now();
     let d = flowlens_lib::remote::list_live(&r, &boards)?;
     print_json(&d);
-    eprintln!("rlive running={} errors={} profiles={} in {} ms", d.running.len(), d.errors.len(), d.profiles_scanned, t.elapsed().as_millis());
+    eprintln!(
+        "rlive running={} errors={} profiles={} in {} ms",
+        d.running.len(),
+        d.errors.len(),
+        d.profiles_scanned,
+        t.elapsed().as_millis()
+    );
     Ok(())
 }
 
