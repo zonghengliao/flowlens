@@ -7,6 +7,7 @@ import { diffAlerts, mergeAlerts, fmtAgo } from '../src/alerts.js';
 import { liveGroupsHtml } from '../src/live-ui.js';
 import { parseViews, cleanView, viewSummary, parseWatch, flattenRows, searchRows, upsertWatch, removeWatch, watchKey, WATCH_KEY } from '../src/views.js';
 import { computeTrends, makeSnapshot, parseSnapshots, pushSnapshot, snapshotsFor, diffSnapshot, sameMetrics } from '../src/trends.js';
+import { collapseChain, aggExpandIds } from '../src/fold.js';
 import { parseRules, upsertRule, removeRule, matchRules, ruleText, RULES_KEY } from '../src/rules.js';
 
 const NOW = 1_800_000_000_000;
@@ -423,4 +424,34 @@ test('自定义告警规则：清洗、增删、按负责人与事件匹配', ()
   rs = removeRule(rs, 'manong|blocked');
   assert.equal(rs.length, 0);
   assert.equal(matchRules([], rs).length, 0);
+});
+
+test('折叠：连续已完成区段整段收起，点击聚合节点整段展开', () => {
+  const mk = (id, status, extra) => Object.assign({ id, title: id, status, boundary: false }, extra || {});
+  const vis = [mk('a', 'done'), mk('b', 'done'), mk('c', 'done'), mk('d', 'done'), mk('r', 'running'), mk('t', 'todo')];
+  const es = vis.slice(1).map((n, i) => ({ source: vis[i].id, target: n.id }));
+
+  // 关闭折叠：不处理
+  assert.equal(collapseChain(vis, es, { enabled: false, expanded: new Set() }), null);
+
+  // 默认：4 张已完成折成 1 个聚合节点，共 3 个节点
+  const c = collapseChain(vis, es, { expanded: new Set() });
+  assert.equal(c.collapsed, 4);
+  assert.deepEqual(c.nodes.map(n => n.id), ['agg:a', 'r', 't']);
+  assert.deepEqual(aggExpandIds(c.nodes[0]), ['a', 'b', 'c', 'd']);
+
+  // 只要段里有一个 id 被标为展开，整段 4 张全部展开，不再折回剩下 3 张
+  const e = collapseChain(vis, es, { expanded: new Set(['b']) });
+  assert.equal(e, null);
+
+  // boundary 的 done 卡不参与折叠，并切断区段
+  const vis2 = [mk('x', 'done', { boundary: true }), mk('a', 'done'), mk('b', 'done'), mk('r', 'running')];
+  const es2 = vis2.slice(1).map((n, i) => ({ source: vis2[i].id, target: n.id }));
+  const c2 = collapseChain(vis2, es2, { expanded: new Set() });
+  assert.deepEqual(c2.nodes.map(n => n.id), ['x', 'agg:a', 'r']);
+
+  // 非单链（分叉）不折叠
+  const vis3 = [mk('a', 'done'), mk('b', 'done'), mk('c', 'done')];
+  const es3 = [{ source: 'a', target: 'b' }, { source: 'a', target: 'c' }];
+  assert.equal(collapseChain(vis3, es3, { expanded: new Set() }), null);
 });
