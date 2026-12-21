@@ -19,6 +19,10 @@ import { applyFilters, matchFilter, normalizeFilter, isFilterActive, filterCount
 import { parseDetached, boardWindowPayload, detachedTitle, detachHint } from './windows.js';
 import { POLL_KEY, DEFAULT_POLL_MS, normalizePollMs, isPollPaused, pollLabel, pollButtonText, pollTitle, pollMenuItems, createPoller } from './poll.js';
 import { NOTIFY_SENT_KEY, NOTIFY_TITLE, NOTIFY_TEST_TEXT, normalizeNotify, notifyCfgFromForm, parseSent, collectPushes, alertNotifyText } from './notify.js';
+import {
+  BRIEF_KEY, BRIEF_LAST_KEY, BRIEF_TITLE, normalizeBrief, parseBrief, briefCfgFromForm,
+  briefFileName, parseBriefLast, isBriefDue, recordBrief, briefLastText, briefPushText, buildBrief
+} from './brief.js';
 
 /* ---------- tiny dom helpers ---------- */
 const $ = (s, r) => (r || document).querySelector(s);
@@ -1611,8 +1615,12 @@ function bind() {
   $('#connSave').addEventListener('click', saveConn);
   document.querySelectorAll('#connModal .stab').forEach(b => b.addEventListener('click', () => {
     const t = b.dataset.stab;
-    setSettingsTab(t === 'harness' ? 'harness' : (t === 'notify' ? 'notify' : 'conn'));
+    setSettingsTab(t === 'harness' ? 'harness' : (t === 'notify' ? 'notify' : (t === 'brief' ? 'brief' : 'conn')));
   }));
+  $('#bfSave').addEventListener('click', saveBriefCfg);
+  $('#bfCancel').addEventListener('click', closeConn);
+  $('#bfNow').addEventListener('click', () => { generateBrief('manual'); });
+  $('#bfTime').addEventListener('keydown', e => { if (e.key === 'Enter') saveBriefCfg(); });
   $('#harnessProbe').addEventListener('click', probeHarnessDraft);
   $('#harnessCancel').addEventListener('click', closeConn);
   $('#harnessSave').addEventListener('click', saveHarness);
@@ -1838,6 +1846,7 @@ function tick() {
     const age = Math.max(0, now - lastSyncAt);
     sync.textContent = age < 5 ? '刚刚同步' : (age < 60 ? Math.round(age) + ' 秒前' : new Date(lastSyncAt * 1000).toTimeString().slice(0, 8));
   }
+  maybeAutoBrief();
 }
 
 /* ---------- legend ---------- */
@@ -2350,6 +2359,7 @@ function openConn() {
     setSettingsTab('conn');
     loadHarness();
     loadNotifyForm();
+    loadBriefForm();
     $('#connMask').hidden = false;
     setTimeout(() => { if (connMode === 'remote') $('#connUrl').focus(); }, 40);
   }).catch(e => toast('读取连接设置失败：' + msgOf(e)));
@@ -2359,6 +2369,7 @@ function closeConn() {
   /* webhook 地址属凭据：关窗即清空输入框，下次打开重新从本机配置回填 */
   const nu = $('#ntUrl'); if (nu) nu.value = '';
   ntMsg('', null);
+  bfMsg('', null);
 }
 function syncConnMode() {
   document.querySelectorAll('#connModal .mode').forEach(b => b.classList.toggle('on', b.dataset.mode === connMode));
@@ -2366,6 +2377,7 @@ function syncConnMode() {
   $('#connTestBtn').style.display = connMode === 'remote' ? '' : 'none';
   $('#connTest').hidden = true;
   syncNotifyVisibility();
+  syncBriefVisibility();
 }
 function connTestLine(ok, msg) {
   const el = $('#connTest');
@@ -2477,8 +2489,9 @@ async function testNotify() {
   finally { btn.disabled = false; }
 }
 function setSettingsTab(tab) {
-  if (tab !== 'conn' && tab !== 'harness' && tab !== 'notify') tab = 'conn';
+  if (tab !== 'conn' && tab !== 'harness' && tab !== 'notify' && tab !== 'brief') tab = 'conn';
   if (tab === 'notify' && !notifySectionAllowed()) tab = 'conn';
+  if (tab === 'brief' && !briefSectionAllowed()) tab = 'conn';
   settingsTab = tab;
   document.querySelectorAll('#connModal .stab').forEach(b => {
     const on = b.dataset.stab === tab;
@@ -2488,9 +2501,151 @@ function setSettingsTab(tab) {
   $('#paneConn').hidden = tab !== 'conn';
   $('#paneHarness').hidden = tab !== 'harness';
   $('#paneNotify').hidden = tab !== 'notify';
+  $('#paneBrief').hidden = tab !== 'brief';
   $('#footConn').hidden = tab !== 'conn';
   $('#footHarness').hidden = tab !== 'harness';
   $('#footNotify').hidden = tab !== 'notify';
+  $('#footBrief').hidden = tab !== 'brief';
+}
+/* ---------- 设置 · 简报（每日 / 每周 Markdown 项目简报） ---------- */
+/* 配置只存浏览器本机 fl.brief（不含凭据）；上次生成记录存 fl.brief.last；远程模式只读，整块不显示 */
+let BRIEF = parseBrief(localStorage.getItem(BRIEF_KEY));
+let BRIEF_LAST = parseBriefLast(localStorage.getItem(BRIEF_LAST_KEY));
+let briefBusy = false, briefLastMinute = -1;
+function briefSectionAllowed() { return CUR_MODE !== 'remote' && connMode !== 'remote'; }
+function syncBriefVisibility() {
+  const show = briefSectionAllowed();
+  const stab = $('#stabBrief'); if (stab) stab.style.display = show ? '' : 'none';
+  if (!show && settingsTab === 'brief') setSettingsTab('conn');
+}
+/* 顶栏小提示（简报生成结果）：失败也只在这里亮一下，不弹窗 */
+function briefHint(text, bad) {
+  const el = $('#briefHint'); if (!el) return;
+  if (!text) { el.hidden = true; el.textContent = ''; el.className = 'briefhint'; el.title = ''; return; }
+  el.hidden = false;
+  el.textContent = text;
+  el.className = 'briefhint' + (bad ? ' bad' : '');
+  el.title = text;
+}
+function bfMsg(text, ok) {
+  const el = $('#bfMsg'); if (!el) return;
+  el.textContent = text || '';
+  el.className = 'hmsg' + (text && ok === false ? ' bad' : '');
+  el.title = text || '';
+}
+function renderBriefLast() {
+  const el = $('#bfLast'); if (!el) return;
+  el.textContent = briefLastText(BRIEF_LAST);
+  el.title = el.textContent + '（到点后每分钟检查一次：当天 / 本周一已生成过就不再生成）';
+}
+function briefFormDraft() {
+  return {
+    enabled: !!($('#bfEnabled') && $('#bfEnabled').checked),
+    freq: ($('#bfFreq') && $('#bfFreq').value) || 'daily',
+    time: ($('#bfTime') && $('#bfTime').value) || '',
+    push: !!($('#bfPush') && $('#bfPush').checked)
+  };
+}
+function fillBriefForm(cfg) {
+  const c = normalizeBrief(cfg);
+  const en = $('#bfEnabled'), fr = $('#bfFreq'), tm = $('#bfTime'), ps = $('#bfPush');
+  if (en) en.checked = c.enabled;
+  if (fr) fr.value = c.freq;
+  if (tm) tm.value = c.time;
+  if (ps) ps.checked = c.push;
+  bfMsg('', null);
+  renderBriefLast();
+}
+function loadBriefForm() {
+  try { BRIEF = parseBrief(localStorage.getItem(BRIEF_KEY)); } catch (e) { BRIEF = normalizeBrief(null); }
+  try { BRIEF_LAST = parseBriefLast(localStorage.getItem(BRIEF_LAST_KEY)); } catch (e) { BRIEF_LAST = parseBriefLast(null); }
+  fillBriefForm(BRIEF);
+}
+function saveBriefCfg() {
+  if (!briefSectionAllowed()) { bfMsg('远程模式只读：切到本地模式并保存后才能保存简报设置', false); return false; }
+  const r = briefCfgFromForm(briefFormDraft());
+  if (r.error) { bfMsg(r.error, false); return false; }
+  BRIEF = r.cfg;
+  try { localStorage.setItem(BRIEF_KEY, JSON.stringify(BRIEF)); }
+  catch (e) { bfMsg('保存失败（本机存储不可写）：' + msgOf(e), false); return false; }
+  fillBriefForm(BRIEF);
+  bfMsg('✓ 已保存到本机（fl.brief）' + (BRIEF.enabled ? '，' + (BRIEF.freq === 'weekly' ? '每周一 ' : '每天 ') + BRIEF.time + ' 自动生成' : '，自动生成已关闭'), true);
+  toast('简报设置已保存');
+  return true;
+}
+/* 生成一份当前项目的简报：buildBrief → save_text_export 落盘（下载目录）→ 可选 notify_send 推送。
+   失败不弹窗：只在顶栏小提示；手动触发时才 toast。定时与手动走同一条链路。 */
+async function generateBrief(trigger) {
+  const manual = trigger === 'manual';
+  if (!isTauri) { briefHint('简报只在桌面应用里可用', true); return null; }
+  if (!briefSectionAllowed()) {
+    briefHint('⚠ 远程模式不支持生成简报', true);
+    if (manual) toast('远程模式不支持生成简报（仅本机模式可用）');
+    return null;
+  }
+  if (briefBusy) return null;
+  if (!D || !Array.isArray(D.nodes) || !D.nodes.length) {
+    briefHint('⚠ 当前项目没有任务，未生成简报', true);
+    if (manual) toast('当前项目没有任务，未生成简报');
+    return null;
+  }
+  briefBusy = true;
+  const btn = $('#bfNow'); if (btn) btn.disabled = true;
+  const nowMs = Date.now();
+  try {
+    const I = computeInsights(D, nowMs);
+    const B = computeBottlenecks(D, nowMs);
+    const T = computeTrends(D, nowMs, TREND_DAYS);
+    const C = cycleStats(D.nodes || [], TREND_DAYS, nowMs);
+    const md = buildBrief({
+      board: D.board || st.board || '',
+      project: (D.project && D.project.name) || '',
+      nodes: D.nodes || [],
+      insights: I,
+      trends: Object.assign({}, T, C),
+      bottlenecks: B,
+      nowMs: nowMs,
+      freq: BRIEF.freq
+    });
+    const fileName = briefFileName(nowMs);
+    const path = await invoke('save_text_export', { text: md, fileName });
+    let pushed = false, pushErr = '';
+    if (BRIEF.push) {
+      try { await invoke('notify_send', { title: BRIEF_TITLE, text: briefPushText(md) }); pushed = true; }
+      catch (e) { pushErr = msgOf(e); }
+    }
+    BRIEF_LAST = recordBrief(BRIEF_LAST, BRIEF, nowMs, { path: String(path || '') });
+    try { localStorage.setItem(BRIEF_LAST_KEY, JSON.stringify(BRIEF_LAST)); } catch (e) { /* 记录写不进也不影响文件已落盘 */ }
+    const hm = ((d => (d.getHours() < 10 ? '0' : '') + d.getHours() + ':' + (d.getMinutes() < 10 ? '0' : '') + d.getMinutes())(new Date(nowMs)));
+    const status = (BRIEF.push && !pushed) ? '简报 ' + hm + ' · 推送失败' : ('简报 ' + hm + (pushed ? ' · 已推送' : ''));
+    briefHint('✓ ' + status, BRIEF.push && !pushed);
+    if (manual) toast(pushed ? '简报已生成并推送' : '简报已生成：' + (path || fileName));
+    renderBriefLast();
+    if (pushErr) console.warn('简报推送失败：' + pushErr);
+    return { path: String(path || ''), pushed: pushed, pushErr: pushErr, text: md };
+  } catch (e) {
+    const msg = msgOf(e);
+    briefHint('⚠ 简报生成失败', true);
+    console.warn('简报生成失败：' + msg);
+    if (manual) toast('简报生成失败：' + msg);
+    return null;
+  } finally {
+    briefBusy = false;
+    if (btn) btn.disabled = false;
+  }
+}
+/* 轮询 tick 每分钟调一次：到点且本周期还没生成过才触发（独立窗口不自动生成，避免多窗重复落盘） */
+function maybeAutoBrief() {
+  if (!isTauri || DET.detached) return;
+  if (!BRIEF.enabled) return;
+  const nowMs = Date.now();
+  const minute = Math.floor(nowMs / 60000);
+  if (minute === briefLastMinute) return;
+  briefLastMinute = minute;
+  if (!D || !D.nodes || !D.nodes.length) return;
+  BRIEF_LAST = parseBriefLast(localStorage.getItem(BRIEF_LAST_KEY));
+  if (!isBriefDue(BRIEF, nowMs, BRIEF_LAST)) return;
+  generateBrief('auto');
 }
 /* ---------- 设置 · Harness 接入（Codex / DeepSeek / 本地模型） ---------- */
 let hDraft = null;      // 表单草稿 {codexEnabled, codexDir, deepseekEnabled, deepseekKeywords, localEnabled}
@@ -2731,6 +2886,13 @@ async function boot() {
       /* 其它窗口（主窗 / 独立窗）改了刷新频率：跟着改并重排定时器，恢复时也刷一次 */
       const ms = normalizePollMs(e.newValue);
       if (ms !== st.pollMs) setPollMs(ms, { persist: false, refresh: ms > 0 });
+    } else if (e.key === BRIEF_KEY) {
+      /* 其它窗口改了简报设置：跟着更新（配置只在内存缓存，定时判断立刻生效） */
+      BRIEF = parseBrief(e.newValue);
+      if (!$('#paneBrief').hidden) fillBriefForm(BRIEF);
+    } else if (e.key === BRIEF_LAST_KEY) {
+      BRIEF_LAST = parseBriefLast(e.newValue);
+      renderBriefLast();
     }
   });
   if (window.__HF_DEBUG) window.__liveDebug = { pad: livePad, selected: () => st.selected, live: () => LIVE, mode: () => st.mode };
@@ -3231,5 +3393,5 @@ function copyText(text) {
   });
 }
 
-window.__flow = { st: st, L: () => L, fit: fit, selectNode: selectNode, relayout: relayout, focusRunning: focusRunning, poll: poll, pollNow: refreshNow, poller: poller, openPollMenu: openPollMenu, exportPng: exportPng, exportSvgDiagram: exportSvgDiagram, exportMarkdownReport: exportMarkdownReport, exportMermaidDiagram: exportMermaidDiagram, exportCsvTable: exportCsvTable, openInsights: openInsights, closeInsights: closeInsights, openAlerts: openAlerts, openPortfolio: openPortfolio, jumpToNode: jumpToNode, setMinimap: setMinimap, setView: setView, renderTimeline: renderTimeline, setLayout: setLayout, get data() { return D; } };
+window.__flow = { st: st, L: () => L, fit: fit, selectNode: selectNode, relayout: relayout, focusRunning: focusRunning, poll: poll, pollNow: refreshNow, poller: poller, openPollMenu: openPollMenu, exportPng: exportPng, exportSvgDiagram: exportSvgDiagram, exportMarkdownReport: exportMarkdownReport, exportMermaidDiagram: exportMermaidDiagram, exportCsvTable: exportCsvTable, openInsights: openInsights, closeInsights: closeInsights, openAlerts: openAlerts, openPortfolio: openPortfolio, jumpToNode: jumpToNode, setMinimap: setMinimap, setView: setView, renderTimeline: renderTimeline, setLayout: setLayout, generateBrief: generateBrief, maybeAutoBrief: maybeAutoBrief, get data() { return D; } };
 boot();

@@ -22,6 +22,7 @@
     <div class="overview" id="overview" role="button" tabindex="0" title="项目进度 · 点击查看项目体检（I）"></div>
     <span class="costchip" id="costChip" hidden data-tauri-drag-region title="本看板任务累计 token 成本"></span>
     <div class="upd" id="upd" data-tauri-drag-region title="默认只读；只有在「新建任务」对话框里提交时，才会经本机 Hermes 写入 kanban"><i></i><span id="srcTxt">本地只读</span> · <span id="syncTxt">同步中…</span></div>
+    <span class="briefhint" id="briefHint" hidden data-tauri-drag-region></span>
     <button class="livebtn pollbtn" id="pollBtn" aria-pressed="false" title="刷新频率：1.5 秒 / 5 秒 / 15 秒 / 30 秒 / 暂停（点击选择，存本机 fl.poll）">
       <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
       <span id="pollTxt">刷新 1.5s</span>
@@ -141,6 +142,7 @@
       <button class="stab on" data-stab="conn" title="连接 Hermes">连接 Hermes</button>
       <button class="stab" data-stab="harness" title="Harness 接入">Harness 接入</button>
       <button class="stab" data-stab="notify" id="stabNotify" title="告警外发通知（webhook）">通知</button>
+      <button class="stab" data-stab="brief" id="stabBrief" title="每日 / 每周项目简报（Markdown 落盘 + 可选推送）">简报</button>
     </div>
     <div class="mb" id="paneConn">
       <div class="modes">
@@ -199,6 +201,31 @@
       <div class="ntip">URL 里带机器人 token，属于凭据：只回显已保存在本机的值（settings.json，权限 600），<b>不写浏览器存储、不打印到日志</b>。静默时段按本机当前时间判断（起止都可留空）；同一告警在「最小重复间隔」内已推过就不再推。远程模式下只读，此区块不显示。</div>
       <div class="testres" id="ntMsg" hidden></div>
     </div>
+    <div class="mb" id="paneBrief" hidden>
+      <div class="nrow">
+        <label class="hsw"><input type="checkbox" id="bfEnabled"><b>定时生成项目简报</b></label>
+        <span class="nhint">到设定时间把当前项目的 Markdown 简报写到「下载」目录（本机生成，不写 Hermes）</span>
+      </div>
+      <div class="fields">
+        <div class="ntgrid">
+          <label>频率
+            <select id="bfFreq">
+              <option value="daily">每日</option>
+              <option value="weekly">每周一</option>
+            </select>
+          </label>
+          <label>时间（HH:MM）
+            <input id="bfTime" placeholder="09:00" maxlength="5" inputmode="numeric" spellcheck="false" autocomplete="off">
+          </label>
+        </div>
+      </div>
+      <div class="nrow bfpush">
+        <label class="hsw"><input type="checkbox" id="bfPush"><b>同时推送 webhook</b></label>
+        <span class="nhint">复用「通知」里的 webhook 配置（需已启用）；未启用时只落盘、不推送，失败只在状态栏小提示</span>
+      </div>
+      <div class="ntip">到点检查跟着轮询每分钟做一次：当天（每周简报为本周一）已生成过就不再生成；错过设定时刻（应用没开）时下次检查补一份。文件名 <code>FlowLens-简报-YYYYMMDD.md</code>，写到「下载」目录。设置只存本机（fl.brief），远程模式下只读，此区块不显示。</div>
+      <div class="bfrow"><span class="bflast" id="bfLast">还没有生成过简报</span><span class="hmsg" id="bfMsg"></span></div>
+    </div>
     <div class="mf" id="footConn">
       <button class="btn" id="connTestBtn">测试连接</button>
       <div class="spacer"></div>
@@ -217,6 +244,12 @@
       <div class="spacer"></div>
       <button class="btn" id="ntCancel">取消</button>
       <button class="btn primary" id="ntSave">保存</button>
+    </div>
+    <div class="mf" id="footBrief" hidden>
+      <button class="btn" id="bfNow" title="按当前数据马上生成一份简报并落盘（同样可选推送）">立即生成简报</button>
+      <div class="spacer"></div>
+      <button class="btn" id="bfCancel">取消</button>
+      <button class="btn primary" id="bfSave">保存</button>
     </div>
   </div>
 </div>

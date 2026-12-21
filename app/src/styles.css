@@ -712,6 +712,12 @@ input:focus-visible{outline:none}
 #ntUrl{font:12px var(--mono)}
 .ntip{font-size:11px;line-height:1.65;color:var(--text-3);margin-top:12px}
 .ntip b{color:var(--text-2);font-weight:600}
+/* 简报区（设置弹窗「简报」tab） */
+.briefhint{font-size:11.5px;color:var(--text-3);white-space:nowrap;max-width:260px;overflow:hidden;text-overflow:ellipsis;margin-left:2px}
+.briefhint.bad{color:var(--st-blocked-ink)}
+.bfrow{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:10px;font-size:11.5px;color:var(--text-3)}
+.bfpush{margin-top:12px}
+.bflast{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #paneNotify .ntip + .testres{margin-top:10px}
 
 /* ---------- 视图切换：流程图 | 时间线 ---------- */

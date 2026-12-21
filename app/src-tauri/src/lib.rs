@@ -806,10 +806,11 @@ fn write_export_file(
     fallback: &str,
     home_override: Option<&std::path::Path>,
 ) -> Result<String, String> {
-    // 文件名白名单：只留字母数字 . _ -，避免路径穿越
+    // 文件名白名单：只留字母 / 数字（含中文等 Unicode 文字，供「FlowLens-简报-YYYYMMDD.md」）+ . _ -；
+    // 路径分隔符、空白、控制字符一律剔除，避免路径穿越
     let mut name: String = file_name
         .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        .filter(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '-'))
         .take(90)
         .collect();
     while name.contains("..") {
@@ -1083,6 +1084,34 @@ mod export_tests {
         assert!(!name.contains("..") && !name.contains(' ') && name.ends_with(".png"));
         let bad = write_png_export(b"not-a-png", "x.png", Some(&home));
         assert!(bad.is_err());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn keeps_cjk_brief_name_and_still_blocks_traversal() {
+        use super::write_text_export;
+        let home = tmp("cjk");
+        let md = "# FlowLens 简报\n";
+        // 每日简报：中文文件名原样保留（不再被净化成 FlowLens--20261221.md）
+        let p = write_text_export(md, "FlowLens-简报-20261221.md", Some(&home)).unwrap();
+        let pp = std::path::Path::new(&p);
+        assert_eq!(pp.parent(), Some(home.join("Downloads").as_path()));
+        assert_eq!(
+            pp.file_name(),
+            Some(std::ffi::OsStr::new("FlowLens-简报-20261221.md"))
+        );
+        // 同名二次落盘追加序号
+        let p2 = write_text_export(md, "FlowLens-简报-20261221.md", Some(&home)).unwrap();
+        assert_eq!(
+            std::path::Path::new(&p2).file_name(),
+            Some(std::ffi::OsStr::new("FlowLens-简报-20261221-1.md"))
+        );
+        // 中文名里夹路径穿越 / 空格：仍落 Downloads，名字里没有分隔符与 ..
+        let evil = write_text_export("x", "../../简报/evil name.md", Some(&home)).unwrap();
+        let ep = std::path::Path::new(&evil);
+        assert_eq!(ep.parent(), Some(home.join("Downloads").as_path()));
+        let name = ep.file_name().unwrap().to_string_lossy().to_string();
+        assert!(!name.contains("..") && !name.contains('/') && !name.contains(' '));
         let _ = std::fs::remove_dir_all(&home);
     }
 

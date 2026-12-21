@@ -972,3 +972,44 @@ test('回归：刷新频率控制接线（fl.poll / 统一调度器 / 顶栏刷�
   assert.ok(poll.includes('刷新已暂停'), '暂停文案在 poll.js（按钮文字「刷新已暂停」）');
   assert.ok(css.includes('.topbar .pollbtn.paused') && css.includes('body.poll-paused .upd i'), '暂停态有可见样式（按钮 + 顶栏同步点）');
 });
+
+test('回归：每日 / 每周简报接线（fl.brief / fl.brief.last / 落盘 + 可选推送 / 远程只读）', () => {
+  const fs = require('node:fs');
+  const js = fs.readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
+  const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const css = fs.readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  const brief = fs.readFileSync(new URL('../src/brief.js', import.meta.url), 'utf8');
+  // 纯函数模块
+  assert.ok(js.includes("from './brief.js'"), 'main.js 引入 brief.js');
+  assert.ok(brief.includes('export function buildBrief('), 'brief.js 导出 buildBrief');
+  assert.ok(brief.includes("BRIEF_KEY = 'fl.brief'") && brief.includes("BRIEF_LAST_KEY = 'fl.brief.last'"), 'localStorage 键 fl.brief / fl.brief.last');
+  assert.ok(!/https?:\/\//.test(brief), '简报配置里没有任何 webhook 地址（推送复用 notify_send 的 Rust 侧配置）');
+  // 设置弹窗「简报」区
+  assert.ok(html.includes('data-stab="brief"') && html.includes('id="stabBrief"'), '设置弹窗有「简报」tab');
+  assert.ok(html.includes('id="paneBrief"') && html.includes('id="footBrief"'), '简报 pane 与 footer 都在');
+  assert.ok(html.indexOf('id="paneNotify"') < html.indexOf('id="paneBrief"') && html.indexOf('id="paneBrief"') < html.indexOf('id="footConn"'), '简报 pane 位于通知与 footer 之间');
+  for (const id of ['bfEnabled', 'bfFreq', 'bfTime', 'bfPush', 'bfNow', 'bfSave', 'bfLast', 'bfMsg', 'briefHint']) {
+    assert.ok(html.includes('id="' + id + '"'), 'index.html 有 #' + id);
+  }
+  assert.ok(html.includes('value="daily"') && html.includes('value="weekly"') && html.includes('每周一'), '频率下拉：每日 / 每周一');
+  assert.ok(css.includes('.briefhint') && css.includes('.bfrow'), '简报区有小提示 / 行样式');
+  // main.js 接线：保存 / 立即生成 / 定时检查 / 落盘 / 推送
+  assert.ok(js.includes('localStorage.getItem(BRIEF_KEY)') && js.includes('localStorage.setItem(BRIEF_KEY'), '启动读 fl.brief、保存写 fl.brief');
+  assert.ok(js.includes('localStorage.setItem(BRIEF_LAST_KEY'), '生成成功后记 fl.brief.last（当天 / 本周一去重）');
+  assert.ok(js.includes('isBriefDue(BRIEF, nowMs, BRIEF_LAST)'), '定时检查走 isBriefDue 纯函数');
+  assert.ok(js.includes('maybeAutoBrief()'), '轮询 tick 里每分钟检查');
+  assert.ok(js.includes("invoke('save_text_export', { text: md, fileName })"), '落盘复用现有 save_text_export（fileName 走文件名）');
+  assert.ok(js.includes('briefFileName(nowMs)') && brief.includes("'FlowLens-简报-'"), '文件名 FlowLens-简报-YYYYMMDD.md');
+  assert.ok(js.includes("invoke('notify_send', { title: BRIEF_TITLE, text: briefPushText(md) })"), '勾选推送时复用 notify_send（截 3000 字符）');
+  assert.ok(js.includes("$('#bfNow').addEventListener('click'"), '「立即生成简报」按钮接线');
+  assert.ok(js.includes("$('#bfSave').addEventListener('click', saveBriefCfg)"), '保存按钮接线');
+  assert.ok(js.includes('generateBrief(\'auto\')') && js.includes("generateBrief('manual')"), '定时与手动同一条链路');
+  assert.ok(js.includes('!DET.detached'), '独立窗口不自动生成（避免多窗重复落盘）');
+  assert.ok(js.includes('e.key === BRIEF_KEY') && js.includes('e.key === BRIEF_LAST_KEY'), 'storage 事件跨窗同步简报设置与记录');
+  // 远程模式只读：整块隐藏 + 链路拒绝
+  assert.ok(js.includes('function briefSectionAllowed()'), '有本机模式判定');
+  assert.ok(js.includes("if (tab === 'brief' && !briefSectionAllowed()) tab = 'conn'"), 'setSettingsTab 挡住远程模式进入简报 tab');
+  assert.ok(js.includes("if (stab) stab.style.display = show ? '' : 'none'"), '远程模式隐藏「简报」tab');
+  assert.ok(js.includes('远程模式不支持生成简报'), '远程模式生成简报直接拒绝');
+  assert.ok(js.includes('syncBriefVisibility()'), 'syncConnMode 时同步简报区可见性');
+});
