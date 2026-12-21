@@ -1131,3 +1131,21 @@ html[data-density="loose"] .trow{padding-top:11px;padding-bottom:11px}
 .topbar .tgrp > .connbtn{border-radius:7px}
 .upd .updsep{opacity:.5;margin:0 1px}
 @media (max-width:1400px){.topbar .tgrp > .connbtn b{display:none}}
+
+
+/* 费用归因（FlowLens-45） */
+.costsec .ctabs{display:flex;align-items:center;gap:4px;margin:2px 0 6px}
+.costsec .ctab{border:1px solid var(--border);background:transparent;color:var(--text-2);font:inherit;font-size:11.5px;padding:2px 9px;border-radius:7px;cursor:pointer}
+.costsec .ctab.on{background:rgba(81,105,124,.14);color:var(--foreground);border-color:rgba(81,105,124,.45)}
+.costsec .ctab:hover{color:var(--foreground)}
+.costsec .ctools{margin-left:auto;display:flex;gap:4px}
+.costsec .btn.sm{font-size:11px;padding:2px 8px}
+.ctabwrap{max-height:220px;overflow:auto;border:1px solid var(--border);border-radius:8px;margin-top:4px}
+.ctabledim{width:100%;border-collapse:collapse;font-size:11.5px}
+.ctabledim th{position:sticky;top:0;background:var(--card,#fff);text-align:left;font-weight:500;color:var(--text-3);padding:4px 7px;border-bottom:1px solid var(--border);white-space:nowrap}
+.ctabledim td{padding:4px 7px;border-bottom:1px solid color-mix(in srgb,var(--foreground) 6%,transparent);white-space:nowrap}
+.ctabledim tr:last-child td{border-bottom:0}
+.ctabledim .cnm{max-width:220px;overflow:hidden;text-overflow:ellipsis}
+.ctabledim .cnum{text-align:right;font-variant-numeric:tabular-nums}
+.wastecap{margin:8px 0 4px;font-size:11.5px;color:var(--text-2);font-weight:600}
+.wastecap em{font-style:normal;font-weight:400;color:var(--text-3);margin-left:6px;font-size:11px}

@@ -6,6 +6,7 @@ import { liveCounts, liveGroupsHtml } from './live-ui.js';
 import { exportDiagram, exportSvg, exportMarkdown, exportMermaid, exportCsv, exportHtml, htmlFileName } from './export.js';
 import { computeInsights, computeBottlenecks, fmtDur as fmtDurMs, aggregateUsage, fmtTokens, fmtCost, fmtChipCost, sumCostUsd, criticalPathSet } from './insights.js';
 import { diffAlerts, mergeAlerts, fmtAgo, filterAlerts } from './alerts.js';
+import { fmtUsd, fmtTok, costDimRows, costCheck, costHeadline, costCsv as buildCostCsv, wasteEmptyText } from './cost.js';
 import { gitSectionHtml, hasWorkspace, commitsHtml } from './gitinfo.js';
 import { computeTrends, cycleStats, backlogSeries, makeSnapshot, parseSnapshots, pushSnapshot, snapshotsFor, diffSnapshot, sameMetrics, SNAPSHOTS_KEY, TREND_DAY_OPTIONS } from './trends.js';
 import { RULES_KEY, parseRules, upsertRule, removeRule, matchRules, ruleText } from './rules.js';
@@ -62,6 +63,9 @@ let UI = loadUiPrefs(); /* 界面偏好：紧凑度/字号/默认视图 */
 let LOGS = null; /* 抽屉日志页签缓存 {taskId, text, size, truncated, err, loading, q, errOnly} */
 let DOCTOR = null; /* 环境巡检结果缓存（体检面板内手动刷新） */
 let COSTDAYS = []; /* 近 30 天成本趋势缓存 */
+let COSTREPORT = null; /* FlowLens-45 费用归因报告缓存 */
+let COSTTAB = 'trend'; /* trend | assignee | model | project */
+try { const _ct = localStorage.getItem('fl.costTab'); if (['trend', 'assignee', 'model', 'project'].includes(_ct)) COSTTAB = _ct; } catch (_) { /* 忽略 */ }
 let ALERT_Q = '', ALERT_KIND = ''; /* 提醒筛选：关键字 + 类型 */
 let DIAG = { taskId: '', busy: false, text: '', err: '' }; /* 单卡 AI 诊断（不落盘，切换任务即失效） */
 let GITC = { key: '', list: null, loading: false }; /* 关联提交缓存：key = 任务号 + 工作区 */
@@ -4221,7 +4225,12 @@ async function runAiBrief() {
 /* ---------- 成本趋势 + 每日预算（FlowLens-36） ---------- */
 /* 每日预算读写走 uiprefs.js（budgetGet/budgetSet/budgetAlerted/budgetMarkAlerted） */
 function costTrendSectionHtml() {
-  return '<div class="isec costsec"><h4>近 30 天成本趋势 <em>本机模型用量</em></h4><div id="costBox"><div class="iempty">正在统计…</div></div></div>';
+  const tabs = [['trend', '日趋势'], ['assignee', '按负责人'], ['model', '按模型'], ['project', '按项目']];
+  return '<div class="isec costsec"><h4>费用归因 <em>近 30 天 · 本机模型用量</em></h4>' +
+    '<div class="ctabs">' + tabs.map(([k, l]) => '<button class="ctab' + (COSTTAB === k ? ' on' : '') + '" data-ctab="' + k + '">' + l + '</button>').join('') +
+    '<span class="ctools"><button class="btn sm" id="costRefresh">刷新</button><button class="btn sm" id="costCsv">导出 CSV</button></span></div>' +
+    '<div id="costBox"><div class="iempty">正在统计…</div></div>' +
+    '<div id="wasteBox"></div></div>';
 }
 function costTrendInnerHtml() {
   const days = COSTDAYS || [];
@@ -4244,14 +4253,71 @@ function costTrendInnerHtml() {
   return h;
 }
 async function loadCostTrend() {
-  if (!isTauri || CUR_MODE === 'remote') { COSTDAYS = []; paintCostTrend(); return; }
+  if (!isTauri || CUR_MODE === 'remote') { COSTDAYS = []; COSTREPORT = null; paintCostTrend(); return; }
   try { COSTDAYS = await invoke('usage_daily', { board: st.board, days: 30 }) || []; }
   catch (e) { COSTDAYS = []; }
+  try { COSTREPORT = await invoke('cost_attr', { board: st.board, days: 30 }) || null; }
+  catch (e) { COSTREPORT = { err: '费用归因读取失败：' + (e && e.message ? e.message : e) }; }
   paintCostTrend();
+}
+function costDimInnerHtml(dim) {
+  const R = COSTREPORT;
+  if (!R) return '<div class="iempty">正在统计…</div>';
+  if (R.err) return '<div class="iempty">' + esc(R.err) + '</div>';
+  const rows = costDimRows(R, dim);
+  if (!rows.length) return '<div class="iempty">近 ' + (R.days || 30) + ' 天没有成本记录</div>';
+  const chk = costCheck(R);
+  let h = '<div class="costsum">' + esc(costHeadline(R)) + (chk.ok ? '' : ' <span class="dbudget over">各维合计与总计对不平</span>') + '</div>';
+  h += '<div class="ctabwrap"><table class="ctabledim"><thead><tr><th>名称</th><th>成本</th><th>会话</th><th>入/出 tokens</th><th>任务</th><th>完成</th><th>每完成卡</th>' + (dim === 'assignee' ? '<th>失败 run</th>' : '') + '</tr></thead><tbody>';
+  for (const r of rows) {
+    h += '<tr><td class="cnm">' + esc(r.key) + '</td><td class="cnum">' + fmtUsd(r.costUsd) + '</td><td class="cnum">' + r.sessions + '</td><td class="cnum">' + fmtTok(r.inputTokens) + ' / ' + fmtTok(r.outputTokens) + '</td><td class="cnum">' + (r.tasks || 0) + '</td><td class="cnum">' + (r.doneTasks || 0) + '</td><td class="cnum">' + (r.costPerDone != null ? fmtUsd(r.costPerDone) : '—') + '</td>' + (dim === 'assignee' ? '<td class="cnum">' + (r.failedRuns || 0) + '</td>' : '') + '</tr>';
+  }
+  h += '</tbody></table></div>';
+  return h;
+}
+function wasteInnerHtml() {
+  const R = COSTREPORT;
+  if (!R || COSTTAB === 'trend') return '';
+  const list = R.waste || [];
+  let h = '<div class="wastecap">无效开销 Top 10 <em>非 done 任务的成本排行（本地模型没有单价时按 tokens 排）</em></div>';
+  if (!list.length) return h + '<div class="iempty">' + esc(wasteEmptyText(R)) + '</div>';
+  h += list.map(w => '<button class="irow" data-costjump="' + esc(w.taskId) + '" title="' + esc(w.title || '') + '"><span class="idot" style="--ic:var(--st-blocked)"></span><span class="iid">' + esc(w.taskId) + '</span><span class="ititle">' + esc(w.title || '（无标题）') + '</span><span class="ierr">' + esc((w.assignee || '(未分配)') + ' · ' + (w.status || '—') + (w.failedRuns ? ' · ⚠ ' + w.failedRuns + ' 次失败' : '')) + '</span><span class="imeta">' + esc(fmtUsd(w.costUsd) + ' · ' + w.sessions + ' 会话') + '</span></button>').join('');
+  return h;
 }
 function paintCostTrend() {
   const box = $('#costBox'); if (!box) return;
-  box.innerHTML = costTrendInnerHtml();
+  if (COSTTAB === 'trend') box.innerHTML = costTrendInnerHtml();
+  else box.innerHTML = costDimInnerHtml(COSTTAB);
+  const wb = $('#wasteBox');
+  if (wb) {
+    wb.innerHTML = wasteInnerHtml();
+    $$('#wasteBox [data-costjump]').forEach(x => x.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const id = x.dataset.costjump;
+      if (!id) return;
+      if (NM.has(id)) { closeInsights(); jumpToNode(id); }
+      else toast('这张卡（' + id + '）已不在当前项目里，看板里没有可定位的节点');
+    }));
+  }
+  $$('.costsec [data-ctab]').forEach(b => b.addEventListener('click', () => {
+    COSTTAB = b.dataset.ctab;
+    try { localStorage.setItem('fl.costTab', COSTTAB); } catch (_) { /* 忽略 */ }
+    $$('.costsec [data-ctab]').forEach(x => x.classList.toggle('on', x.dataset.ctab === COSTTAB));
+    paintCostTrend();
+  }));
+  const rf = $('#costRefresh');
+  if (rf) rf.addEventListener('click', () => { loadCostTrend(); });
+  const csvBtn = $('#costCsv');
+  if (csvBtn) csvBtn.addEventListener('click', async () => {
+    if (!isTauri) { toast('仅桌面应用可导出'); return; }
+    if (!COSTREPORT) { toast('还没有费用数据可导出'); return; }
+    try {
+      const d = new Date();
+      const ymd = d.getFullYear() + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0');
+      const path = await invoke('save_text_export', { text: buildCostCsv(COSTREPORT), fileName: 'flowlens-cost-' + (st.board || 'board') + '-' + ymd + '.csv' });
+      toast(path ? '已导出：' + path : '已导出 CSV');
+    } catch (e) { toast('导出失败：' + (e && e.message ? e.message : e)); }
+  });
   const sv = $('#costBudgetSave');
   if (sv) sv.addEventListener('click', () => {
     const inp = $('#costBudget');

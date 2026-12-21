@@ -225,7 +225,11 @@ function mainSrc() { return fs.readFileSync(new URL('../src/main.js', import.met
 function codeOnly(js) {
   return js.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:\\])\/\/.*$/gm, '$1');
 }
-function aiBlock(js) { return js.slice(js.indexOf('const AI = {'), js.indexOf('function openInsights()')); }
+function aiBlock(js) {
+  /* AI 周报区块止于成本区块注释（openInsights 之前还夹着成本/卡死雷达/失败指纹等无关函数） */
+  const end = js.indexOf('/* ---------- 成本趋势');
+  return js.slice(js.indexOf('const AI = {'), end > 0 ? end : js.indexOf('function openInsights()'));
+}
 
 test('main.js：导入 aibrief，体检弹窗接上 AI 周报区块，远程模式整块不渲染', () => {
   const js = mainSrc();

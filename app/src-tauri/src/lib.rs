@@ -3,6 +3,7 @@ pub mod agent_create;
 pub mod ai_brief;
 pub mod board_add;
 pub mod codex;
+pub mod cost;
 pub mod diagnose;
 pub mod doctor;
 pub mod failsig;
@@ -348,6 +349,15 @@ async fn diagnose_task(
 fn usage_daily(board: String, days: u32) -> Result<Vec<usage::DayUsage>, String> {
     require_local_mode("读取成本趋势")?;
     usage::usage_daily(&board, days)
+}
+
+/// 费用归因（FlowLens-45，只读）：按负责人 / 模型 / 项目拆成本 + 无效开销 Top 10。
+#[tauri::command]
+fn cost_attr(board: String, days: u32) -> cost::CostReport {
+    if let Err(e) = require_local_mode("读取费用归因") {
+        return cost::empty(days, failsig::now_sec(), &e);
+    }
+    cost::scan(&board, days)
 }
 
 /// 按任务 ID 查工作区提交列表（只读）：抽屉「工作区」用。
@@ -1278,6 +1288,7 @@ pub fn run() {
             failure_signatures,
             diagnose_task,
             usage_daily,
+            cost_attr,
             git_commits,
             board_window::open_board_window,
             ensure_project,

@@ -335,11 +335,11 @@ await step('抽屉：关闭', async () => {
   return { closed: true };
 });
 
-await step('项目体检：成本趋势 + 环境巡检 + 依赖链体检', async () => {
+await step('项目体检：费用归因 + 环境巡检 + 依赖链体检', async () => {
   await click('#overview');
   await page.waitForSelector('#insightMask:not([hidden])', { timeout: 6000 });
   const txt0 = await text('#insightBody');
-  must(txt0.includes('近 30 天成本趋势') && txt0.includes('环境巡检') && txt0.includes('依赖链体检'), '体检缺区块：' + txt0.slice(0, 120).replace(/\n/g, ' '));
+  must(txt0.includes('费用归因') && txt0.includes('环境巡检') && txt0.includes('依赖链体检'), '体检缺区块：' + txt0.slice(0, 120).replace(/\n/g, ' '));
   await page.waitForSelector('#docBox .dochead', { timeout: 15000 });
   await page.waitForFunction(() => {
     const c = document.querySelector('#costBox');
@@ -411,6 +411,31 @@ await step('失败指纹：体检面板区块 + 重新聚类 + 聚焦/复制（�
   }
   await shot('06c-failsig');
   return { rows: rows.length, sec, focused, copied };
+});
+
+await step('费用归因：Tab 切换（负责人/模型/项目）+ 各维合计 + 无效开销 Top 10', async () => {
+  await page.waitForSelector('#costBox .costbars, #costBox .iempty', { timeout: 15000 });
+  const hasCsv = !!(await page.$('#costCsv'));
+  await click('.costsec [data-ctab="assignee"]');
+  await page.waitForSelector('#costBox .ctabledim tbody tr, #costBox .iempty', { timeout: 8000 });
+  const head = (await text('#costBox .costsum')).replace(/\n/g, ' ');
+  const aRows = await page.$$eval('#costBox .ctabledim tbody tr', els => els.length);
+  const waste = await page.$$eval('#wasteBox .irow', els => els.length);
+  if (aRows) {
+    must(await page.$('#wasteBox'), '缺无效开销区块');
+    must(/\$/.test(head) && (head.includes('对不平') === false), '费用归因摘要异常：' + head.slice(0, 80));
+  }
+  await click('.costsec [data-ctab="model"]');
+  await page.waitForSelector('#costBox .ctabledim tbody tr, #costBox .iempty', { timeout: 8000 });
+  const mRows = await page.$$eval('#costBox .ctabledim tbody tr', els => els.length);
+  await click('.costsec [data-ctab="project"]');
+  await page.waitForSelector('#costBox .ctabledim tbody tr, #costBox .iempty', { timeout: 8000 });
+  const pRows = await page.$$eval('#costBox .ctabledim tbody tr', els => els.length);
+  must(hasCsv, '缺导出 CSV 按钮');
+  await shot('06d-cost');
+  await click('.costsec [data-ctab="trend"]');
+  await page.waitForSelector('#costBox', { timeout: 5000 });
+  return { head, aRows, mRows, pRows, waste, hasCsv };
 });
 
 await step('项目体检：重新巡检按钮', async () => {
