@@ -19,7 +19,7 @@ import { computeLayout, edgePath, LAYOUT_MODES, LAYOUT_LABELS, normalizeLayoutMo
 import { filterLogLines, renderLogHtml, countErrLines } from './logs.js';
 import { analyzeChains } from './chains.js';
 import { renderTableHtml, buildTableRows } from './tables.js';
-import { loadUiPrefs, saveUiPrefs, applyUiPrefs, DENSITY_OPTS, FONT_OPTS, VIEW_OPTS, budgetGet, budgetSet, budgetAlerted, budgetMarkAlerted } from './uiprefs.js';
+import { cleanUiPrefs, loadUiPrefs, saveUiPrefs, applyUiPrefs, DENSITY_OPTS, FONT_OPTS, VIEW_OPTS, budgetGet, budgetSet, budgetAlerted, budgetMarkAlerted } from './uiprefs.js';
 import { applyFilters, matchFilter, normalizeFilter, isFilterActive, filterCount, filterSummary, filterEq, PRIORITY_OPTIONS, DAY_OPTIONS, FAILURE_OPTIONS } from './filters.js';
 import { parseDetached, boardWindowPayload, detachedTitle, detachHint } from './windows.js';
 import { POLL_KEY, DEFAULT_POLL_MS, normalizePollMs, isPollPaused, pollLabel, pollButtonText, pollTitle, pollMenuItems, createPoller } from './poll.js';
@@ -1613,15 +1613,19 @@ function logsBodyHtml(n) {
   if (L.loading) return '<div class="empty">正在读取运行日志…</div>';
   if (L.err) return '<div class="empty">' + esc(L.err) + '</div>';
   const lines = filterLogLines(L.text, { errOnly: L.errOnly, query: L.q });
-  const errs = countErrLines(L.text);
-  const meta = '共 ' + fmtBytes(L.size) + (L.truncated ? ' · 只显示尾部 ' + fmtBytes(new Blob([L.text]).size) + '（较早内容已省略）' : '') + ' · 错误 ' + errs + ' 行';
+  const meta = logMetaText(L, lines);
   return '<div class="logsbar">' +
     '<input id="logQ" placeholder="搜索日志…" value="' + esc(L.q) + '" autocomplete="off" spellcheck="false">' +
     '<label class="logchk"><input type="checkbox" id="logErrOnly"' + (L.errOnly ? ' checked' : '') + '> 仅看错误</label>' +
     '<button class="btn" id="logCopy" title="复制当前筛选出的日志">复制</button>' +
     '<button class="btn" id="logReload">刷新</button></div>' +
-    '<div class="logmeta">' + esc(meta) + ' · 筛选后 ' + lines.length + ' 行</div>' +
+    '<div class="logmeta" id="logMeta">' + esc(meta) + '</div>' +
     '<div class="logbox" id="logBox">' + (lines.length ? renderLogHtml(lines, { query: L.q }) : '<div class="empty">' + (L.text ? '没有匹配的日志行' : '这个任务还没有日志文件') + '</div>') + '</div>';
+}
+/** 日志统计行：总量 / 错误数 / 当前筛选命中行数（搜索与「仅看错误」改动后要一起更新）。 */
+function logMetaText(L, lines) {
+  const errs = countErrLines(L.text);
+  return '共 ' + fmtBytes(L.size) + (L.truncated ? ' · 只显示尾部 ' + fmtBytes(new Blob([L.text]).size) + '（较早内容已省略）' : '') + ' · 错误 ' + errs + ' 行 · 筛选后 ' + lines.length + ' 行';
 }
 function fmtBytes(n) {
   const v = Number(n) || 0;
@@ -1645,6 +1649,7 @@ function repaintLogBox() {
   const box = $('#logBox'); if (!box || !LOGS) return;
   const lines = filterLogLines(LOGS.text, { errOnly: LOGS.errOnly, query: LOGS.q });
   box.innerHTML = lines.length ? renderLogHtml(lines, { query: LOGS.q }) : '<div class="empty">没有匹配的日志行</div>';
+  const meta = $('#logMeta'); if (meta) meta.textContent = logMetaText(LOGS, lines);
 }
 function bindLogsUI(n) {
   if (st.tab !== 'logs' || !LOGS || LOGS.taskId !== n.id) return;
@@ -2279,8 +2284,8 @@ function bind() {
   $('#connTestBtn').addEventListener('click', testConn);
   $('#connSave').addEventListener('click', saveConn);
   document.querySelectorAll('#connModal .stab').forEach(b => b.addEventListener('click', () => {
-    const t = b.dataset.stab;
-    setSettingsTab(t === 'harness' ? 'harness' : (t === 'notify' ? 'notify' : (t === 'brief' ? 'brief' : 'conn')));
+    /* 直接交给 setSettingsTab 做白名单校验（含 ui 页签）；这里再手写映射曾漏掉 ui，点了跳回连接页 */
+    setSettingsTab(b.dataset.stab);
   }));
   $('#bfSave').addEventListener('click', saveBriefCfg);
   $('#bfCancel').addEventListener('click', closeConn);

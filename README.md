@@ -13,7 +13,7 @@
 
 **同日新增（2026-12-20）**：① 主窗口「活动会话」面板——只显示**正在运行 / 报错**的会话（已完成不显示），点看板任务可定位节点；② 双形态：窗口形态 ↔ **灵动岛**（置顶悬浮、可拖到任意位置、靠近顶部自动居中吸附并避开 macOS 刘海；`flowlens --island` 可直接以灵动岛启动）。口径与验收见 `docs/06-活动会话与灵动岛.md`。
 
-**2026-12-21 收尾（FlowLens-01～27 全量交付）**：新增功能已全部写进文档（本 README「功能一览」/ [SECURITY.md](SECURITY.md) / `docs/04-路线图与验收.md` 收尾记录）。当前实测基线：前端 `node --test tests/` **289 通过 / 0 失败**，Rust `cargo test --lib` **136 通过 / 0 失败 / 3 ignored**，`cargo fmt` 干净，`pnpm build` 通过，`pnpm tauri build --bundles app` 成功并部署（build34）。
+**2026-12-21 逐页走查修复（build35）**：用 headless Chrome + 只读命令桥 `flowlens-bridge` 对真实 `dist` 产物 + 真实看板数据跑 38 步逐页点击走查（`app/e2e/clickthrough.mjs`），修掉 3 个真 bug——设置「界面」页签点不动（手写映射漏了 `ui`）、`cleanUiPrefs` 漏 import 导致设置页运行期报错、日志页签「筛选后 N 行」不随搜索 / 仅看错误刷新；新增静态防回归单测 `app/tests/imports.test.mjs`。当前实测基线：前端 `node --test tests/` **291 通过 / 0 失败**，走查 **38/38 通过 / 控制台 0 报错**，Rust `cargo test --lib` **136 通过 / 0 失败 / 3 ignored**，`cargo fmt` 干净，`pnpm build` 通过，`pnpm tauri build --bundles app` 成功并部署。
 
 ```bash
 cd app
@@ -146,7 +146,9 @@ PNG（`E`）、SVG（`⇧E`）、Markdown 快照（`⇧M`）、Mermaid（`.mmd`�
 ## 质量与测试
 
 - `app/src-tauri/tests/probe_fixture.rs` 在临时目录里搭一棵脱敏的 Hermes 数据树（看板库 + projects.db + state.db），经 `FLOWLENS_HOME` 驱动 `flowlens-probe` 做端到端断言（流程拓扑、边界/孤儿节点、执行流、活动会话、指纹、只读不落盘）。不依赖本机任何真实数据。
-- 单元测试基线（2026-12-21 实测）：前端 `cd app && node --check src/main.js && node --test tests/` → **289 passed / 0 failed**；Rust `cd app/src-tauri && cargo fmt && cargo test --lib` → **136 passed / 0 failed / 3 ignored**。前端纯函数模块（`app/src/*.js`）与 `app/tests/*.test.mjs` 一一对应。
+- 单元测试基线（2026-12-21 实测）：前端 `cd app && node --check src/main.js && node --test tests/` → **291 passed / 0 failed**；Rust `cd app/src-tauri && cargo fmt && cargo test --lib` → **136 passed / 0 failed / 3 ignored**。前端纯函数模块（`app/src/*.js`）与 `app/tests/*.test.mjs` 一一对应。
+- **逐页点击走查**：`cd app && node e2e/clickthrough.mjs --out <输出目录>`（需要本机 Chrome；可选 `FLOWLENS_PW` 指定 playwright 路径）——起本地静态服务指向 `app/dist`，起只读桥 `flowlens-bridge`（`app/src-tauri/src/bin/bridge.rs`，同名同参只读命令，写命令一律返回错误，窗口 / 托盘副作用为空桩）替前端 `invoke` 供真实本机看板数据，在 headless Chrome 里跑 38 步逐页点击，逐步记耗时 / 信息 / 错误，产出 `report.json` 与截图；全程不写任何看板数据。
+- **静态防回归**：`app/tests/imports.test.mjs` 校验 `main.js` 从本地 `./*.js` 导入的名字必须在该模块里有 `export`，且模块导出了而 `main.js` 在用却没 import 的名字也会报错（`cleanUiPrefs` 漏 import 这类构建期不报、运行期才炸的问题不再复发）。
 - GitHub Actions：前端构建 + macOS / Ubuntu / Windows 三平台 `cargo test --release --locked` + `cargo fmt --check`。
 - 安全口径见 [SECURITY.md](SECURITY.md)：默认只读、无遥测、写入仅本机模式、令牌只落本机 600 权限文件（macOS 走 Keychain）。
 
@@ -156,11 +158,12 @@ PNG（`E`）、SVG（`⇧E`）、Markdown 快照（`⇧M`）、Mermaid（`.mmd`�
 
 ## 下一步
 
-M0–M3 主体与 M4 的远程节点、轻干预、多项目总览均已落地，FlowLens-01～28 全量交付（功能清单见上「功能一览」，勾选记录见 `docs/04-路线图与验收.md`）。按现状（2026-12-21）真实剩余只有：
+M0–M3 主体与 M4 的远程节点、轻干预、多项目总览均已落地，FlowLens-01～43 全量交付（功能清单见上「功能一览」，勾选记录见 `docs/04-路线图与验收.md`）。构建期剩余事项：
 
 - **M3 剩余**：macOS 签名 / 公证（公开发布二进制时再做）；README 截图。
 - **跨平台实机验收**：`.github/workflows/bundle.yml` 三平台 job 已实跑全绿（macOS / Ubuntu / Windows 产物），但尚未在 Windows / Linux 真机上安装走查。
 - **远程模式差集**：远程接口不提供 git 现场、抽屉任务操作、AI 周报、失败回合明细与部分用量字段，界面在这些位置给空态 / 拒绝提示（口径见 `docs/07-连接本地与远程-Hermes.md`）。
+- **第三批新功能（FlowLens-44 起）**：推荐与设计见 `docs/04-路线图与验收.md` 末节「第三批新功能推荐与设计」（尚未实施）。
 
 ## 许可
 

@@ -1,0 +1,167 @@
+//! flowlens-bridge: 无 GUI 的只读命令桥（stdin/stdout JSON 行），给前端 e2e 点击走查用。
+//!
+//! 协议：每行一个 JSON 请求 `{"id": 1, "cmd": "get_flow", "args": {...}}`，
+//! 每行一个 JSON 响应 `{"id": 1, "ok": true, "data": ...}` 或 `{"id": 1, "ok": false, "error": "..."}`。
+//!
+//! 只实现只读命令（与 lib.rs 的 `#[tauri::command]` 同名同参）；写命令一律返回错误，
+//! 这样走查脚本不可能改到真实看板数据。窗口 / 托盘 / 通知类副作用命令做空操作桩。
+use flowlens_lib::{
+    doctor, gitinfo, harness_status, hermes, live, models, settings, tasklog, usage,
+};
+use serde_json::{json, Value};
+use std::io::{BufRead, Write};
+
+/// 取字符串参数：同时认 camelCase 与 snake_case（Tauri 会把前端 camelCase 转 snake_case）。
+fn arg_str(a: &Value, key: &str) -> Option<String> {
+    let camel: String = key
+        .split('_')
+        .enumerate()
+        .map(|(i, p)| {
+            if i == 0 {
+                p.to_string()
+            } else {
+                let mut c = p.chars();
+                match c.next() {
+                    Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+                    None => String::new(),
+                }
+            }
+        })
+        .collect();
+    a.get(key)
+        .or_else(|| a.get(&camel))
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+}
+
+fn arg_u64(a: &Value, key: &str) -> Option<u64> {
+    let camel: String = key
+        .split('_')
+        .enumerate()
+        .map(|(i, p)| {
+            if i == 0 {
+                p.to_string()
+            } else {
+                let mut c = p.chars();
+                match c.next() {
+                    Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+                    None => String::new(),
+                }
+            }
+        })
+        .collect();
+    a.get(key)
+        .or_else(|| a.get(&camel))
+        .and_then(|v| v.as_u64())
+}
+
+fn to_val<T: serde::Serialize>(x: &T) -> Result<Value, String> {
+    serde_json::to_value(x).map_err(|e| e.to_string())
+}
+
+fn dispatch(cmd: &str, a: &Value) -> Result<Value, String> {
+    match cmd {
+        "list_boards" => to_val(&hermes::list_boards()?),
+        "list_projects" => {
+            let board = arg_str(a, "board").ok_or("缺少 board")?;
+            to_val(&hermes::list_projects(&board)?)
+        }
+        "get_flow" => {
+            let board = arg_str(a, "board").ok_or("缺少 board")?;
+            let project = arg_str(a, "project").ok_or("缺少 project")?;
+            to_val(&hermes::get_flow(&board, &project)?)
+        }
+        "flow_rev" => {
+            let board = arg_str(a, "board").ok_or("缺少 board")?;
+            let project = arg_str(a, "project").ok_or("缺少 project")?;
+            to_val(&hermes::flow_rev(&board, &project)?)
+        }
+        "list_models" => to_val(&models::list_models()),
+        "list_live" => to_val(&live::list_live()?),
+        "git_info" => {
+            let path = arg_str(a, "path").ok_or("缺少 path")?;
+            to_val(&gitinfo::info(&path))
+        }
+        "git_commits" => {
+            let path = arg_str(a, "path").ok_or("缺少 path")?;
+            let task_id = arg_str(a, "task_id").ok_or("缺少 task_id")?;
+            to_val(&gitinfo::commits(&path, &task_id, 20))
+        }
+        "task_log" => {
+            let board = arg_str(a, "board").ok_or("缺少 board")?;
+            let task_id = arg_str(a, "task_id").ok_or("缺少 task_id")?;
+            let max_bytes = arg_u64(a, "max_bytes").map(|x| x as u32);
+            to_val(&tasklog::task_log(&board, &task_id, max_bytes))
+        }
+        "run_doctor" => {
+            let board = arg_str(a, "board").ok_or("缺少 board")?;
+            to_val(&doctor::report(&board))
+        }
+        "usage_daily" => {
+            let board = arg_str(a, "board").ok_or("缺少 board")?;
+            let days = arg_u64(a, "days").unwrap_or(30) as u32;
+            to_val(&usage::usage_daily(&board, days)?)
+        }
+        "get_settings" => to_val(&settings::load().view()),
+        "get_harness_settings" => to_val(&harness_status::view(&settings::load().harness)),
+        "probe_harness" => {
+            let cfg = settings::load().harness;
+            to_val(&harness_status::status(&cfg, doctor::now_sec()))
+        }
+        "notify_get" => to_val(&settings::load().notify),
+        /* 副作用 / 窗口 / 托盘 / 通知类：走查时做空操作桩 */
+        "set_mode"
+        | "set_tray_title"
+        | "system_notify"
+        | "open_external_link"
+        | "quit_app"
+        | "open_board_window"
+        | "island_layout"
+        | "island_after_move"
+        | "island_restore"
+        | "save_settings"
+        | "save_harness_settings"
+        | "notify_set" => Ok(Value::Null),
+        "island_visible" | "island_state" => Ok(json!(false)),
+        /* 写入类与模型调用：桥接一律拒绝（走查不碰真实数据、不耗 token） */
+        "create_task" | "create_board" | "create_project" | "ensure_project" | "task_action"
+        | "task_link" | "task_unlink" | "agent_create_task" | "save_png_export"
+        | "save_text_export" | "notify_send" | "notify_test" | "test_connection" | "ai_summary"
+        | "diagnose_task" => Err(format!("e2e 桥接不执行写入/模型命令：{cmd}")),
+        other => Err(format!("e2e 桥接未实现命令：{other}")),
+    }
+}
+
+fn main() {
+    let stdin = std::io::stdin();
+    let stdout = std::io::stdout();
+    let mut out = stdout.lock();
+    for line in stdin.lock().lines() {
+        let Ok(line) = line else { break };
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let req: Value = match serde_json::from_str(line) {
+            Ok(v) => v,
+            Err(e) => {
+                let _ = writeln!(
+                    out,
+                    "{}",
+                    json!({"id": null, "ok": false, "error": e.to_string()})
+                );
+                let _ = out.flush();
+                continue;
+            }
+        };
+        let id = req.get("id").cloned().unwrap_or(Value::Null);
+        let cmd = req.get("cmd").and_then(|v| v.as_str()).unwrap_or("");
+        let args = req.get("args").cloned().unwrap_or(Value::Null);
+        let resp = match dispatch(cmd, &args) {
+            Ok(data) => json!({"id": id, "ok": true, "data": data}),
+            Err(error) => json!({"id": id, "ok": false, "error": error}),
+        };
+        let _ = writeln!(out, "{}", resp);
+        let _ = out.flush();
+    }
+}

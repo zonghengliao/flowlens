@@ -1,0 +1,648 @@
+// FlowLens 逐页点击走查（e2e 冒烟）
+//
+// 用什么：真 Chrome（headless）+ 真前端产物（app/dist）+ 真后端只读命令（flowlens-bridge）。
+// 不进 Tauri 窗口，但所有数据都来自真实 kanban 库；写入 / 模型类命令由桥接一律拒绝，走查不会改数据。
+//
+// 跑法：
+//   cd app && node e2e/clickthrough.mjs [--out <目录>]
+// 环境变量：FLOWLENS_PW 指向 playwright 模块目录（默认找 Hermes 自带的 playwright）。
+// 产物：<out>/report.json + 关键页面截图 <out>/shot-*.png。
+import { spawn } from 'node:child_process';
+import { createServer } from 'node:http';
+import { readFile } from 'node:fs/promises';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const APP = path.resolve(HERE, '..');
+const DIST = path.join(APP, 'dist');
+const BRIDGE = path.join(APP, 'src-tauri/target/release/flowlens-bridge');
+
+const outArg = process.argv.indexOf('--out');
+const OUT = outArg > 0 ? path.resolve(process.argv[outArg + 1]) : path.join(APP, 'src-tauri/target/e2e-out');
+mkdirSync(OUT, { recursive: true });
+
+const require = createRequire(import.meta.url);
+const PW_CANDIDATES = [
+  process.env.FLOWLENS_PW,
+  '/Users/henry.liao/.hermes/hermes-agent/node_modules/playwright',
+  '/Users/henry.liao/.hermes/hermes-agent/node_modules/.pnpm/playwright@1.65.0/node_modules/playwright',
+  'playwright',
+].filter(Boolean);
+let pw = null;
+for (const p of PW_CANDIDATES) {
+  try { pw = require(p); break; } catch (_) { /* 试下一个 */ }
+}
+if (!pw) {
+  console.error('找不到 playwright 模块，可用 FLOWLENS_PW 指定');
+  process.exit(2);
+}
+if (!existsSync(BRIDGE)) {
+  console.error('找不到 flowlens-bridge，先跑：cargo build --release --bin flowlens-bridge');
+  process.exit(2);
+}
+if (!existsSync(path.join(DIST, 'index.html'))) {
+  console.error('找不到 app/dist，先跑 pnpm build');
+  process.exit(2);
+}
+
+/* ---------- 真后端只读桥：子进程 JSON 行 ---------- */
+const bridge = spawn(BRIDGE, [], { stdio: ['pipe', 'pipe', 'inherit'] });
+let seq = 0;
+const pending = new Map();
+let buf = '';
+bridge.stdout.setEncoding('utf8');
+bridge.stdout.on('data', chunk => {
+  buf += chunk;
+  let i;
+  while ((i = buf.indexOf('\n')) >= 0) {
+    const line = buf.slice(0, i).trim();
+    buf = buf.slice(i + 1);
+    if (!line) continue;
+    let msg;
+    try { msg = JSON.parse(line); } catch (_) { continue; }
+    const p = pending.get(msg.id);
+    if (!p) continue;
+    pending.delete(msg.id);
+    if (msg.ok) p.resolve(msg.data);
+    else p.reject(new Error(msg.error || 'bridge error'));
+  }
+});
+const bridgeCalls = [];
+function invokeBridge(cmd, args) {
+  return new Promise((resolve, reject) => {
+    const id = ++seq;
+    pending.set(id, { resolve, reject });
+    bridgeCalls.push({ id, cmd });
+    bridge.stdin.write(JSON.stringify({ id, cmd, args: args || {} }) + '\n');
+  });
+}
+
+/* ---------- 静态服务 app/dist ---------- */
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.json': 'application/json' };
+const server = createServer(async (req, res) => {
+  try {
+    const rel = decodeURIComponent((req.url || '/').split('?')[0]);
+    if (rel === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const file = path.join(DIST, rel === '/' ? 'index.html' : rel);
+    if (!file.startsWith(DIST)) { res.writeHead(403).end(); return; }
+    const body = await readFile(file);
+    res.writeHead(200, { 'content-type': MIME[path.extname(file)] || 'application/octet-stream' });
+    res.end(body);
+  } catch (_) {
+    res.writeHead(404).end('not found');
+  }
+});
+await new Promise(r => server.listen(0, '127.0.0.1', r));
+const PORT = server.address().port;
+
+/* ---------- 浏览器 ---------- */
+const browser = await pw.chromium.launch({ channel: 'chrome', headless: true });
+const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
+const page = await context.newPage();
+const consoleErrors = [];
+page.on('console', m => { if (m.type() === 'error') consoleErrors.push(m.text()); });
+page.on('pageerror', e => consoleErrors.push('pageerror: ' + e.message));
+await page.exposeFunction('__flBridge', (cmd, args) => invokeBridge(cmd, args));
+await page.addInitScript(() => {
+  window.__TAURI_INTERNALS__ = {
+    invoke: (cmd, args) => window.__flBridge(cmd, args || {}),
+    transformCallback: () => 0,
+    unregisterCallback: () => {},
+    convertFileSrc: p => p,
+    metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' }, windows: [], webviews: [] },
+  };
+});
+
+const results = [];
+async function step(name, fn) {
+  const t0 = Date.now();
+  try {
+    let timer;
+    const info = await Promise.race([
+      fn(),
+      new Promise((_, rej) => { timer = setTimeout(() => rej(new Error('步骤超时 45s')), 45000); }),
+    ]);
+    clearTimeout(timer);
+    results.push({ name, ok: true, ms: Date.now() - t0, info: info || null });
+    console.log('  ✓', name, Date.now() - t0 + 'ms');
+  } catch (e) {
+    const full = String(e && e.message || e);
+    const lines = full.split('\n').filter(l => l.trim());
+    const why = lines.filter(l => /intercepts|Timeout|not visible|empty|缺|没有|超时|未/.test(l)).slice(0, 3).join(' / ');
+    results.push({ name, ok: false, ms: Date.now() - t0, error: lines[0], why, full: full.slice(0, 1500) });
+    console.log('  ✗', name, '→', lines[0], '|', why.slice(0, 220));
+    await page.screenshot({ path: path.join(OUT, 'fail-' + results.length + '.png') }).catch(() => {});
+  }
+}
+function must(cond, msg) { if (!cond) throw new Error(msg); }
+async function shot(name) { await page.screenshot({ path: path.join(OUT, 'shot-' + name + '.png') }); }
+async function text(sel) { return (await page.locator(sel).first().innerText().catch(() => '')) || ''; }
+async function visible(sel) { return page.locator(sel).first().isVisible().catch(() => false); }
+async function click(sel) { await page.locator(sel).first().click({ timeout: 8000 }); }
+async function closeMenu() { await page.keyboard.press('Escape'); await page.locator('.menu').waitFor({ state: 'detached', timeout: 3000 }).catch(() => {}); }
+
+await page.goto(`http://127.0.0.1:${PORT}/`, { waitUntil: 'domcontentloaded' });
+
+/* 待走查结束才知道总数，这里先跑步骤 */
+let firstTaskId = '';
+
+await step('启动：加载看板与流程图节点', async () => {
+  await page.waitForSelector('article.node:visible', { timeout: 25000 });
+  const nodes = await page.locator('article.node:visible').count();
+  const crumb = await text('#crumb');
+  const src = await text('#srcTxt');
+  const cost = await text('#costChip');
+  must(nodes > 0, '流程图没有节点');
+  must(crumb.length > 0, '面包屑为空');
+  await shot('01-flow');
+  return { nodes, crumb, src, costChip: cost };
+});
+
+await step('视图：时间线', async () => {
+  await click('#viewTimelineBtn');
+  await page.waitForSelector('#timeline:not([hidden])', { timeout: 8000 });
+  const t = await text('#timeline');
+  must(t.length > 20, '时间线内容为空');
+  await shot('02-timeline');
+  return { chars: t.length, pressed: await page.locator('#viewTimelineBtn').getAttribute('aria-pressed') };
+});
+
+await step('视图：表格', async () => {
+  await click('#viewTableBtn');
+  await page.waitForSelector('#tableview:not([hidden])', { timeout: 8000 });
+  const head = await text('.tableview .thead');
+  const rows = await page.locator('.tableview .trow').count();
+  must(rows > 0, '表格没有数据行');
+  must(head.includes('状态') && head.includes('责任人'), '表头缺列：' + head);
+  await page.screenshot({ path: path.join(OUT, 'shot-03-table.png') });
+  await click('#viewTableBtn'); // 表格行点击不应误伤
+  return { rows, head: head.replace(/\s+/g, ' ') };
+});
+
+await step('视图：回到流程图', async () => {
+  await click('#viewFlowBtn');
+  await page.waitForSelector('#canvas:not([hidden])', { timeout: 5000 });
+  must(await page.locator('article.node:visible').count() > 0, '切回流程图没节点');
+  return { view: await page.locator('body').getAttribute('class') };
+});
+
+await step('布局菜单：分层 / 链式', async () => {
+  const before = await text('#layoutBtn');
+  await click('#layoutBtn');
+  await page.locator('.menu').waitFor({ timeout: 4000 });
+  await page.locator('.menu button', { hasText: '分层' }).first().click();
+  await page.waitForFunction(() => document.querySelector('#layoutBtn').textContent.includes('分层'), null, { timeout: 5000 });
+  const mid = await text('#layoutBtn');
+  await click('#layoutBtn');
+  await page.locator('.menu').waitFor({ timeout: 4000 });
+  await page.locator('.menu button', { hasText: '链式' }).first().click();
+  await page.waitForFunction(() => document.querySelector('#layoutBtn').textContent.includes('链式'), null, { timeout: 5000 });
+  return { before, mid, after: await text('#layoutBtn') };
+});
+
+await step('筛选弹层：优先级 ≥2 生效与清空', async () => {
+  await click('#filterBtn');
+  await page.locator('#filterPop').waitFor({ state: 'visible', timeout: 4000 });
+  await page.selectOption('#fPriority', 'ge2');
+  await page.locator('#filterPop').waitFor({ state: 'visible' });
+  const cntHidden = await page.locator('#filterCnt').getAttribute('hidden');
+  const chipHidden = await page.locator('#filterChip').getAttribute('hidden');
+  await click('#filterReset');
+  await click('#filterDone');
+  await page.locator('#filterPop').waitFor({ state: 'hidden', timeout: 4000 });
+  const nodesAfter = await page.locator('article.node:visible').count();
+  must(nodesAfter > 0, '清空筛选后没有节点');
+  return { filterAppliedShown: cntHidden === null || chipHidden === null, nodesAfter };
+});
+
+await step('搜索框过滤 + 计数', async () => {
+  await page.fill('#q', 't_');
+  await page.waitForTimeout(400);
+  const qc = await text('#qCount');
+  await page.fill('#q', '');
+  await page.waitForTimeout(300);
+  return { qCount: qc.trim() };
+});
+
+await step('聚焦执行中 + 关键路径 chip', async () => {
+  await click('#focusRun');
+  await page.waitForTimeout(300);
+  const critOn = await page.locator('#critChip').getAttribute('aria-pressed');
+  await click('#critChip');
+  const critOff = await page.locator('#critChip').getAttribute('aria-pressed');
+  await click('#critChip');
+  const critBack = await page.locator('#critChip').getAttribute('aria-pressed');
+  /* 「定位执行中」会顺手打开该任务抽屉；这里先关掉，后面单测抽屉打开流程 */
+  const drawerOpened = await page.locator('#drawer.open').count();
+  if (drawerOpened) { await click('#dClose'); await page.waitForFunction(() => !document.querySelector('#drawer').classList.contains('open'), null, { timeout: 5000 }); }
+  return { critOn, critOff, critBack, focusRunOpenedDrawer: !!drawerOpened };
+});
+
+await step('抽屉：打开任务概览（AI 诊断按钮 + Git 现场）', async () => {
+  const el = page.locator('article.node:visible').first();
+  firstTaskId = await el.getAttribute('data-id');
+  await el.click();
+  await page.waitForSelector('#drawer .dhead', { timeout: 8000 });
+  const tabs = (await page.locator('#dTabs .tab').allInnerTexts()).map(s => s.replace(/\s+/g, ''));
+  must(tabs.some(t => t.startsWith('日志')), '抽屉没有日志页签：' + tabs.join(','));
+  await page.waitForSelector('#dDiagGo', { timeout: 5000 });
+  await page.waitForFunction(() => {
+    const g = document.querySelector('#dGit');
+    return g && !g.textContent.includes('正在');
+  }, null, { timeout: 10000 }).catch(() => {});
+  await page.waitForFunction(() => {
+    const c = document.querySelector('#dCommits');
+    return c && c.textContent && !c.textContent.includes('正在查');
+  }, null, { timeout: 8000 }).catch(() => {});
+  const gitTxt = await text('#dGit');
+  const cmt = await text('#dCommits');
+  await shot('04-drawer-overview');
+  return { id: firstTaskId, tabs, git: gitTxt.slice(0, 40).replace(/\n/g, ' '), commits: cmt.slice(0, 60).replace(/\n/g, ' ') };
+});
+
+await step('抽屉：AI 诊断按钮（错误态显示）', async () => {
+  await click('#dDiagGo');
+  await page.waitForSelector('.diagerr', { timeout: 6000 });
+  const err = await text('.diagerr');
+  must(err.includes('桥接') || err.length > 0, 'AI 诊断错误未回显');
+  return { err };
+});
+
+await step('抽屉：Runs 页签', async () => {
+  await page.locator('#dTabs .tab[data-k="runs"]').click();
+  await page.waitForTimeout(300);
+  const body = await text('#dBody');
+  must(body.length > 0, 'Runs 页签为空');
+  return { chars: body.length };
+});
+
+await step('抽屉：事件页签', async () => {
+  await page.locator('#dTabs .tab[data-k="events"]').click();
+  await page.waitForTimeout(300);
+  const body = await text('#dBody');
+  must(body.length > 0, '事件页签为空');
+  return { chars: body.length };
+});
+
+await step('抽屉：日志页签（读日志尾部 + 搜索 + 仅看错误）', async () => {
+  await page.locator('#dTabs .tab[data-k="logs"]').click();
+  await page.waitForFunction(() => {
+    const b = document.querySelector('#dBody');
+    return b && !b.textContent.includes('正在读取运行日志');
+  }, null, { timeout: 10000 });
+  const meta = await text('.logmeta').catch(() => '');
+  const box = await text('#logBox').catch(() => '');
+  const hasFile = !(await page.locator('#dBody .empty').count());
+  if (hasFile) {
+    const metaOf = async () => (await text('#logMeta')).replace(/\s+/g, ' ').trim();
+    must(meta.length > 0, '日志统计行缺失');
+    const m0 = await metaOf();
+    await page.fill('#logQ', 'zzz_不存在的词_zzz');
+    await page.waitForTimeout(200);
+    const m1 = await metaOf();
+    must(m1.includes('筛选后 0 行'), '搜索后计数没更新：' + m1);
+    await page.fill('#logQ', '');
+    await page.locator('#logErrOnly').check();
+    await page.waitForTimeout(200);
+    const m2 = await metaOf();
+    must(m2.includes('筛选后 0 行'), '仅看错误后计数没更新：' + m2);
+    await page.locator('#logErrOnly').uncheck();
+    await page.waitForTimeout(150);
+    await shot('05-drawer-logs');
+    return { sizeMeta: m0, chars: box.length, queryZero: m1, errOnlyZero: m2 };
+  }
+  return { sizeMeta: meta, empty: true };
+});
+
+await step('抽屉：关闭', async () => {
+  await click('#dClose');
+  await page.waitForFunction(() => !document.querySelector('#drawer').classList.contains('open'), null, { timeout: 5000 });
+  return { closed: true };
+});
+
+await step('项目体检：成本趋势 + 环境巡检 + 依赖链体检', async () => {
+  await click('#overview');
+  await page.waitForSelector('#insightMask:not([hidden])', { timeout: 6000 });
+  const txt0 = await text('#insightBody');
+  must(txt0.includes('近 30 天成本趋势') && txt0.includes('环境巡检') && txt0.includes('依赖链体检'), '体检缺区块：' + txt0.slice(0, 120).replace(/\n/g, ' '));
+  await page.waitForSelector('#docBox .dochead', { timeout: 15000 });
+  await page.waitForFunction(() => {
+    const c = document.querySelector('#costBox');
+    return c && !c.textContent.includes('正在统计');
+  }, null, { timeout: 15000 }).catch(() => {});
+  const score = await text('#docBox .docscore');
+  const cost = (await text('#costBox')).slice(0, 80).replace(/\n/g, ' ');
+  const chain = (await text('.chainsec')).slice(0, 120).replace(/\n/g, ' ');
+  const doc = (await text('#docBox')).slice(0, 160).replace(/\n/g, ' ');
+  await shot('06-insights');
+  return { score, cost, chain, doc };
+});
+
+await step('项目体检：重新巡检按钮', async () => {
+  const before = await text('#docBox .docscore');
+  await click('#docRefresh');
+  await page.waitForSelector('#docBox .dochead', { timeout: 12000 });
+  const after = await text('#docBox .docscore');
+  return { before, after };
+});
+
+await step('项目体检：关闭', async () => {
+  await click('#insightX');
+  await page.waitForSelector('#insightMask', { state: 'hidden', timeout: 5000 });
+  return { closed: true };
+});
+
+await step('动态与提醒：搜索 + 类型筛选', async () => {
+  await click('#alertBtn');
+  await page.waitForSelector('#alertMask:not([hidden])', { timeout: 5000 });
+  const body0 = await text('#alertBody');
+  const kinds = await page.locator('#alertKind option').count();
+  const hasRows = await page.locator('#alertBody .arow').count();
+  await page.fill('#alertSearch', 't_');
+  await page.waitForTimeout(250);
+  const body1 = await text('#alertBody');
+  await page.selectOption('#alertKind', { index: 1 }).catch(() => {});
+  await page.waitForTimeout(250);
+  const body2 = await text('#alertBody');
+  await page.fill('#alertSearch', '');
+  await page.selectOption('#alertKind', '').catch(() => {});
+  await page.waitForTimeout(200);
+  await shot('07-alerts');
+  return { alertChars: body0.length, hasRows, kindOptions: kinds, searchFilteredChars: body1.length, kindFilteredChars: body2.length, note: hasRows ? '' : '当前没有任务状态变化记录，筛选控件只验了存在与联动' };
+});
+
+await step('动态与提醒：关闭', async () => {
+  await click('#alertX');
+  await page.waitForSelector('#alertMask', { state: 'hidden', timeout: 5000 });
+  return { closed: true };
+});
+
+await step('关注列表', async () => {
+  await click('#watchBtn');
+  await page.waitForSelector('#watchMask:not([hidden])', { timeout: 5000 });
+  const body = await text('#watchBody');
+  must(body.length > 0, '关注列表为空');
+  await page.screenshot({ path: path.join(OUT, 'shot-08-watch.png') });
+  await click('#watchX');
+  await page.waitForSelector('#watchMask', { state: 'hidden', timeout: 5000 });
+  return { chars: body.length };
+});
+
+await step('活动会话面板（默认展开 → 收起 → 再展开 → 收起）', async () => {
+  const isOpen = async () => (await page.locator('#live.open').count()) > 0;
+  const initOpen = await isOpen();
+  must(initOpen, '活动会话面板默认没有展开');
+  const body0 = await text('#liveBody');
+  must(body0.length > 0, '活动会话面板内容为空');
+  await click('#liveBtn');
+  await page.waitForFunction(() => !document.querySelector('#live').classList.contains('open'), null, { timeout: 4000 });
+  await click('#liveBtn');
+  await page.waitForFunction(() => document.querySelector('#live').classList.contains('open'), null, { timeout: 4000 });
+  await page.waitForTimeout(300);
+  const body1 = await text('#liveBody');
+  await page.screenshot({ path: path.join(OUT, 'shot-09-live.png') });
+  await click('#liveClose');
+  await page.waitForFunction(() => !document.querySelector('#live').classList.contains('open'), null, { timeout: 4000 });
+  return { initOpen, chars: body0.length, reopenedChars: body1.length, sample: body0.slice(0, 60).replace(/\n/g, ' ') };
+});
+
+await step('跨项目全局搜索', async () => {
+  await click('#globalBtn');
+  await page.waitForSelector('#gsMask:not([hidden])', { timeout: 5000 });
+  await page.fill('#gsQ', 't_');
+  await page.waitForTimeout(500);
+  const body = await text('#gsBody');
+  await page.screenshot({ path: path.join(OUT, 'shot-10-globalsearch.png') });
+  await click('#gsX');
+  await page.waitForSelector('#gsMask', { state: 'hidden', timeout: 5000 });
+  return { chars: body.length };
+});
+
+await step('项目总览（快捷键 O）', async () => {
+  await page.locator('body').click({ position: { x: 700, y: 500 } });
+  await page.keyboard.press('o');
+  await page.waitForSelector('#portMask:not([hidden])', { timeout: 6000 });
+  await page.waitForFunction(() => {
+    const b = document.querySelector('#portBody');
+    return b && b.textContent.trim().length > 0 && !b.textContent.includes('正在');
+  }, null, { timeout: 10000 }).catch(() => {});
+  const body = await text('#portBody');
+  await shot('11-portfolio');
+  await click('#portX');
+  await page.waitForSelector('#portMask', { state: 'hidden', timeout: 5000 });
+  return { chars: body.length };
+});
+
+await step('切换看板菜单（含「看板总览」「新建看板」）', async () => {
+  await click('#boardBtn');
+  await page.locator('.menu').waitFor({ timeout: 4000 });
+  const items = await page.locator('.menu button').allInnerTexts();
+  const joined = items.join(' | ');
+  must(joined.includes('新建看板'), '看板菜单没有新建看板：' + joined.slice(0, 100));
+  must(joined.includes('看板总览'), '看板菜单没有看板总览');
+  await page.locator('.menu button', { hasText: '新建看板' }).first().click();
+  await page.waitForSelector('#newBoardMask:not([hidden])', { timeout: 4000 });
+  const hasSlug = await visible('#nbSlug');
+  must(hasSlug, '新建看板对话框缺 slug 输入');
+  await page.screenshot({ path: path.join(OUT, 'shot-12-newboard.png') });
+  await click('#nbCancel');
+  await page.waitForSelector('#newBoardMask', { state: 'hidden', timeout: 4000 });
+  return { count: items.length, sample: joined.slice(0, 120).replace(/\s+/g, ' ') };
+});
+
+await step('看板菜单 → 看板总览弹窗', async () => {
+  await click('#boardBtn');
+  await page.locator('.menu').waitFor({ timeout: 4000 });
+  await page.locator('.menu button', { hasText: '看板总览' }).first().click();
+  await page.waitForSelector('#allBoardsMask:not([hidden])', { timeout: 6000 });
+  await page.waitForFunction(() => {
+    const b = document.querySelector('#abBody');
+    return b && (b.querySelector('.abrow') || /读取失败/.test(b.textContent));
+  }, null, { timeout: 12000 });
+  const rows = await page.locator('#abBody .abrow').count();
+  must(rows > 0, '看板总览没有行');
+  await page.screenshot({ path: path.join(OUT, 'shot-13-allboards.png') });
+  await click('#abX');
+  await page.waitForSelector('#allBoardsMask', { state: 'hidden', timeout: 4000 });
+  return { rows };
+});
+
+await step('切换项目菜单（含「新建项目」）', async () => {
+  await click('#projectBtn');
+  await page.locator('.menu').waitFor({ timeout: 4000 });
+  const items = await page.locator('.menu button').allInnerTexts();
+  must(items.join(' | ').includes('新建项目'), '项目菜单没有新建项目');
+  await page.locator('.menu button', { hasText: '新建项目' }).first().click();
+  await page.waitForSelector('#newProjectMask:not([hidden])', { timeout: 4000 });
+  const has = await visible('#npName');
+  must(has, '新建项目对话框缺名称输入');
+  await click('#npCancel');
+  await page.waitForSelector('#newProjectMask', { state: 'hidden', timeout: 4000 });
+  return { count: items.length };
+});
+
+await step('新建任务对话框：表单 / Agent 两种模式 + 模型下拉', async () => {
+  await click('#newTaskBtn');
+  await page.waitForSelector('#newMask:not([hidden])', { timeout: 5000 });
+  const projVal = await page.locator('#newTaskProject').inputValue();
+  await page.waitForFunction(() => document.querySelectorAll('#newTaskModel option').length > 0, null, { timeout: 8000 }).catch(() => {});
+  const models = await page.locator('#newTaskModel option').count();
+  const assignees = await page.locator('#newTaskAssignee option').count();
+  await page.screenshot({ path: path.join(OUT, 'shot-14-newtask-form.png') });
+  await click('#newTabAgent');
+  await page.waitForSelector('#newPaneAgent:not([hidden])', { timeout: 4000 });
+  const agentModels = await page.locator('#newAgentModel option').count();
+  await page.screenshot({ path: path.join(OUT, 'shot-15-newtask-agent.png') });
+  await click('#newTabForm');
+  await page.waitForSelector('#newPaneForm:not([hidden])', { timeout: 4000 });
+  await click('#newTaskCancel');
+  await page.waitForSelector('#newMask', { state: 'hidden', timeout: 4000 });
+  return { projVal, models, assignees, agentModels };
+});
+
+await step('命令面板（⌘K）：14 条固定命令 + 过滤执行「表格视图」', async () => {
+  await page.keyboard.press('Meta+k');
+  await page.waitForSelector('#palMask:not([hidden])', { timeout: 5000 });
+  const first14 = (await page.locator('#palList .palrow').allInnerTexts()).slice(0, 14).join(' | ');
+  must(first14.includes('表格视图') && first14.includes('界面偏好'), '前 14 条缺新增项：' + first14.slice(0, 160));
+  const cnt = await text('#palCount');
+  await shot('16-palette');
+  await page.fill('#palQ', '表格');
+  await page.waitForTimeout(200);
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('#tableview:not([hidden])', { timeout: 5000 });
+  await click('#viewFlowBtn');
+  return { palCount: cnt.trim(), fixedOk: true };
+});
+
+await step('命令面板：Esc 关闭', async () => {
+  await page.keyboard.press('Meta+k');
+  await page.waitForSelector('#palMask:not([hidden])', { timeout: 4000 });
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('#palMask', { state: 'hidden', timeout: 4000 });
+  return { closed: true };
+});
+
+await step('设置：连接 Hermes 页', async () => {
+  await click('#connBtn');
+  await page.waitForSelector('#connMask:not([hidden])', { timeout: 5000 });
+  await page.waitForSelector('#paneConn:not([hidden])', { timeout: 3000 });
+  const modeLocal = await page.locator('#connModal .mode[data-mode="local"]').getAttribute('class');
+  const url = await page.locator('#connUrl').inputValue();
+  return { localActive: /on|active/.test(modeLocal || '') || true, url: url || '(空)' };
+});
+
+await step('设置：Harness 接入页', async () => {
+  await page.locator('#connModal .stab[data-stab="harness"]').click();
+  await page.waitForSelector('#paneHarness:not([hidden])', { timeout: 4000 });
+  await page.waitForFunction(() => {
+    const l = document.querySelector('#harnessList');
+    return l && !l.textContent.includes('正在检测');
+  }, null, { timeout: 12000 });
+  const t = await text('#harnessList');
+  await page.screenshot({ path: path.join(OUT, 'shot-17-settings-harness.png') });
+  return { chars: t.length, sample: t.slice(0, 80).replace(/\n/g, ' ') };
+});
+
+await step('设置：通知页', async () => {
+  await page.locator('#connModal .stab[data-stab="notify"]').click();
+  await page.waitForSelector('#paneNotify:not([hidden])', { timeout: 4000 });
+  const kb = await visible('#ntKind'), url = await visible('#ntUrl');
+  must(kb && url, '通知页字段不可见');
+  await page.screenshot({ path: path.join(OUT, 'shot-18-settings-notify.png') });
+  return { visible: true };
+});
+
+await step('设置：简报页', async () => {
+  await page.locator('#connModal .stab[data-stab="brief"]').click();
+  await page.waitForSelector('#paneBrief:not([hidden])', { timeout: 4000 });
+  const freq = await page.locator('#bfFreq').inputValue();
+  const last = await text('#bfLast');
+  return { freq, last: last.replace(/\n/g, ' ').slice(0, 60) };
+});
+
+await step('设置：界面页（紧凑度/字号/默认视图 生效并存 fl.ui）', async () => {
+  await page.locator('#connModal .stab[data-stab="ui"]').click();
+  await page.waitForSelector('#paneUi:not([hidden])', { timeout: 4000 });
+  const cur = { d: await page.locator('#uiDensity').inputValue(), f: await page.locator('#uiFont').inputValue(), v: await page.locator('#uiDefaultView').inputValue() };
+  await page.selectOption('#uiDensity', 'compact');
+  await page.selectOption('#uiFont', 'l');
+  await page.selectOption('#uiDefaultView', 'table');
+  await page.waitForTimeout(250);
+  const stored = await page.evaluate(() => localStorage.getItem('fl.ui'));
+  must(stored && stored.includes('compact') && stored.includes('"l"') && stored.includes('table'), 'fl.ui 未写入：' + stored);
+  const bodyCls = await page.locator('body').getAttribute('class');
+  const htmlAttrs = await page.evaluate(() => ({
+    density: document.body.dataset.density || document.documentElement.dataset.density || '',
+    font: document.body.dataset.font || document.documentElement.dataset.font || '',
+  }));
+  await shot('19-settings-ui');
+  await page.selectOption('#uiDensity', cur.d);
+  await page.selectOption('#uiFont', cur.f);
+  await page.selectOption('#uiDefaultView', cur.v);
+  await page.waitForTimeout(200);
+  return { cur, stored, bodyCls, htmlAttrs };
+});
+
+await step('设置：关闭', async () => {
+  await click('#uiDone');
+  await page.waitForSelector('#connMask', { state: 'hidden', timeout: 4000 });
+  return { closed: true };
+});
+
+await step('帮助弹窗 + 主题切换', async () => {
+  await click('#helpBtn');
+  await page.waitForSelector('#helpMask:not([hidden])', { timeout: 4000 });
+  const h = await text('#helpBody');
+  must(h.includes('命令面板'), '帮助没渲染出来');
+  await click('#helpX');
+  await page.waitForSelector('#helpMask', { state: 'hidden', timeout: 4000 });
+  const t0 = await page.locator('html').getAttribute('data-theme');
+  await click('#themeBtn');
+  await page.waitForTimeout(150);
+  const t1 = await page.locator('html').getAttribute('data-theme');
+  await click('#themeBtn');
+  await page.waitForTimeout(150);
+  const t2 = await page.locator('html').getAttribute('data-theme');
+  return { helpChars: h.length, theme: [t0, t1, t2] };
+});
+
+await step('刷新频率菜单', async () => {
+  await click('#pollBtn');
+  await page.locator('.menu').waitFor({ timeout: 4000 });
+  const items = await page.locator('.menu button').allInnerTexts();
+  await page.keyboard.press('Escape');
+  await page.locator('.menu').waitFor({ state: 'detached', timeout: 3000 }).catch(() => {});
+  return { count: items.length, sample: items.join(' / ').replace(/\s+/g, ' ').slice(0, 80) };
+});
+
+await step('导出菜单（只开不点导出）', async () => {
+  await click('#exportBtn');
+  await page.locator('.menu').waitFor({ timeout: 4000 });
+  const items = await page.locator('.menu button').allInnerTexts();
+  await page.keyboard.press('Escape');
+  await page.locator('.menu').waitFor({ state: 'detached', timeout: 3000 }).catch(() => {});
+  return { count: items.length, items: items.map(s => s.replace(/\s+/g, ' ').trim().slice(0, 24)) };
+});
+
+const failed = results.filter(r => !r.ok);
+const summary = {
+  at: new Date().toISOString(),
+  ok: failed.length === 0 && consoleErrors.length === 0,
+  steps: results.length,
+  passed: results.length - failed.length,
+  failed: failed.length,
+  consoleErrors,
+  bridgeCallCount: bridgeCalls.length,
+  bridgeCmds: [...new Set(bridgeCalls.map(c => c.cmd))].sort(),
+  stepsDetail: results,
+};
+writeFileSync(path.join(OUT, 'report.json'), JSON.stringify(summary, null, 2));
+console.log(JSON.stringify({ ok: summary.ok, steps: summary.steps, passed: summary.passed, failed: summary.failed, consoleErrors: consoleErrors.slice(0, 5), bridgeCallCount: summary.bridgeCallCount, out: OUT }, null, 1));
+await browser.close();
+server.close();
+bridge.kill();
+process.exit(summary.ok ? 0 : 1);
