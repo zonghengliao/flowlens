@@ -1261,3 +1261,5 @@ body:has(.drawer.open) .rpside{right:402px}
 .aroww.acked .arow{opacity:.55}
 .aack{flex:none;align-self:center;padding:3px 7px;border:1px solid var(--border);border-radius:6px;background:transparent;color:var(--text-3);font-size:11px;cursor:pointer;white-space:nowrap}
 .aack:hover{color:var(--text);border-color:var(--text-3)}
+
+.dochead .doccopy{margin-left:auto}

@@ -11,6 +11,7 @@ import { fmtUsd, fmtTok, costDimRows, costCheck, costHeadline, costCsv as buildC
 import { gitSectionHtml, hasWorkspace, commitsHtml } from './gitinfo.js';
 import { computeTrends, cycleStats, backlogSeries, makeSnapshot, parseSnapshots, pushSnapshot, snapshotsFor, diffSnapshot, sameMetrics, SNAPSHOTS_KEY, TREND_DAY_OPTIONS } from './trends.js';
 import { buildDaily, remainingCount, forecastEta, regressScan, REG_BASE_DAYS } from './forecast.js';
+import { doctorDigest } from './digest.js';
 import { RULES_KEY, parseRules, upsertRule, removeRule, matchRules, ruleText } from './rules.js';
 import { collapseChain as foldChain, aggExpandIds } from './fold.js';
 import { bigBoardAgg, chunkList, EVENT_BATCH } from './perf.js';
@@ -4848,7 +4849,7 @@ function doctorInnerHtml() {
   if (R.score === 0 && R.items && R.items.length === 1 && R.items[0].id === 'err') return '<div class="iempty">' + esc(R.items[0].detail || '巡检失败') + '</div>';
   const cls = R.score >= 85 ? 'ok' : (R.score >= 60 ? 'warn' : 'bad');
   /* FlowLens-55：远程轻量体检——只含远程 API 可读项（API/DB 可读性/队列），其余项 level=na 标「远程不可用」，不参与扣分 */
-  let h = '<div class="dochead"><span class="docscore ' + cls + (R.lite ? ' lite' : '') + '">' + (R.lite ? '轻量健康分' : '健康分') + ' <b>' + R.score + '</b> / 100</span><span class="diagtip">' + (R.lite ? '远程轻量体检 · 仅远程可读项计分，其余标「远程不可用」' : '只读巡检') + ' · 最后 ' + esc(rel((R.at || 0) * 1000 || Date.now())) + '</span></div><div class="doclist">';
+  let h = '<div class="dochead"><span class="docscore ' + cls + (R.lite ? ' lite' : '') + '">' + (R.lite ? '轻量健康分' : '健康分') + ' <b>' + R.score + '</b> / 100</span><span class="diagtip">' + (R.lite ? '远程轻量体检 · 仅远程可读项计分，其余标「远程不可用」' : '只读巡检') + ' · 最后 ' + esc(rel((R.at || 0) * 1000 || Date.now())) + '</span><button class="sbtn doccopy" id="docCopy" title="复制体检摘要（健康分 + 异常项），方便贴群或存档">复制摘要</button></div><div class="doclist">';
   for (const it of (R.items || [])) {
     const lv = it.level === 'na' ? 'na' : (it.level || 'ok');
     h += '<div class="docrow ' + esc(lv) + '"><i class="docdot"></i><div class="docmain"><div class="doclabel">' + esc(it.label || it.id || '') + '</div><div class="docdetail">' + esc(it.detail || '') + '</div>' + (it.hint && it.level !== 'ok' && lv !== 'na' ? '<div class="dochint">' + esc(it.hint) + '</div>' : '') + '</div></div>';
@@ -4856,7 +4857,14 @@ function doctorInnerHtml() {
   h += '</div>';
   return h;
 }
-function paintDoctor() { const box = $('#docBox'); if (box) box.innerHTML = doctorInnerHtml(); }
+function paintDoctor() {
+  const box = $('#docBox'); if (!box) return;
+  box.innerHTML = doctorInnerHtml();
+  const cb = $('#docCopy');
+  if (cb) cb.addEventListener('click', () => {
+    copyText(doctorDigest(DOCTOR).text).then(() => toast('体检摘要已复制到剪贴板')).catch(e => toast('复制失败：' + msgOf(e)));
+  });
+}
 let doctorBusy = false;
 async function loadDoctor() {
   if (!isTauri) {
