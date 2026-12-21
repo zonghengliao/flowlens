@@ -8,7 +8,7 @@
 //! 不会把窗口丢到看不见的地方（位置无效就不恢复位置，交给系统居中）。
 
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// 尺寸下限（与 tauri.conf.json 的 minWidth / minHeight 保持一致）
 pub const MIN_W: f64 = 1200.0;
@@ -29,18 +29,26 @@ pub struct WindowGeom {
     pub maximized: bool,
 }
 
-pub fn geom_path() -> PathBuf {
-    if let Ok(v) = std::env::var("FLOWLENS_WINDOW_FILE") {
-        let v = v.trim();
-        if !v.is_empty() {
-            return PathBuf::from(v);
-        }
+/// 解析几何文件路径：FLOWLENS_WINDOW_FILE 覆盖（空白视为未设置），否则配置目录下 window.json。
+/// 环境变量由调用方传读取器：生产传进程 env，测试传假 map（不改进程全局 env）。
+fn geom_path_from(env: crate::settings::EnvLookup) -> PathBuf {
+    if let Some(v) = crate::settings::non_empty(env("FLOWLENS_WINDOW_FILE")) {
+        return PathBuf::from(v);
     }
-    crate::settings::config_dir().join("window.json")
+    crate::settings::config_dir_with(env).join("window.json")
+}
+
+pub fn geom_path() -> PathBuf {
+    let env: crate::settings::EnvLookup = &crate::settings::env_lookup;
+    geom_path_from(env)
 }
 
 pub fn load() -> Option<WindowGeom> {
-    let body = std::fs::read_to_string(geom_path()).ok()?;
+    load_at(&geom_path())
+}
+
+fn load_at(p: &Path) -> Option<WindowGeom> {
+    let body = std::fs::read_to_string(p).ok()?;
     let g: WindowGeom = serde_json::from_str(&body).ok()?;
     if let Some(w) = g.w {
         if !(w.is_finite() && w > 0.0) {
@@ -56,14 +64,17 @@ pub fn load() -> Option<WindowGeom> {
 }
 
 pub fn save(g: &WindowGeom) -> Result<(), String> {
-    let p = geom_path();
+    save_at(&geom_path(), g)
+}
+
+fn save_at(p: &Path, g: &WindowGeom) -> Result<(), String> {
     if let Some(dir) = p.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
     let body = serde_json::to_string_pretty(g).map_err(|e| e.to_string())?;
     let tmp = p.with_extension("json.tmp");
     std::fs::write(&tmp, body).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &p).map_err(|e| e.to_string())
+    std::fs::rename(&tmp, p).map_err(|e| e.to_string())
 }
 
 /// 校验后的可恢复尺寸：太小的丢掉，太大的夹回上限。
@@ -116,8 +127,8 @@ mod tests {
 
     #[test]
     fn roundtrip_with_file_override() {
+        // 显式传路径读写：不改进程 env，与并行测试互不干扰。
         let f = std::env::temp_dir().join(format!("fl_win_{}.json", std::process::id()));
-        std::env::set_var("FLOWLENS_WINDOW_FILE", &f);
         let g = WindowGeom {
             x: Some(120),
             y: Some(80),
@@ -125,10 +136,30 @@ mod tests {
             h: Some(940.0),
             maximized: false,
         };
-        save(&g).unwrap();
-        assert_eq!(load().unwrap(), g);
+        save_at(&f, &g).unwrap();
+        assert_eq!(load_at(&f).unwrap(), g);
         let _ = std::fs::remove_file(&f);
-        std::env::remove_var("FLOWLENS_WINDOW_FILE");
+    }
+
+    /// FLOWLENS_WINDOW_FILE 覆盖：用假 env map 验证（不改进程全局 env）。
+    #[test]
+    fn geom_path_honors_env_override() {
+        let e = |k: &str| match k {
+            "FLOWLENS_WINDOW_FILE" => Some(" /tmp/x/win.json ".to_string()),
+            _ => None,
+        };
+        assert_eq!(geom_path_from(&e), PathBuf::from("/tmp/x/win.json"));
+
+        // 空白按未设置处理 → 落回配置目录下的 window.json
+        let blank = |k: &str| (k == "FLOWLENS_WINDOW_FILE").then(|| "   ".to_string());
+        assert!(geom_path_from(&blank).ends_with("window.json"));
+
+        // 未设覆盖且给了 FLOWLENS_CONFIG_DIR → 落在该目录下
+        let cfg = |k: &str| (k == "FLOWLENS_CONFIG_DIR").then(|| "/tmp/x/cfg".to_string());
+        assert_eq!(
+            geom_path_from(&cfg),
+            PathBuf::from("/tmp/x/cfg/window.json")
+        );
     }
 
     #[test]
