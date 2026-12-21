@@ -11,6 +11,7 @@ import { computeTrends, makeSnapshot, parseSnapshots, pushSnapshot, snapshotsFor
 import { RULES_KEY, parseRules, upsertRule, removeRule, matchRules, ruleText } from './rules.js';
 import { collapseChain as foldChain, aggExpandIds } from './fold.js';
 import { VIEWS_KEY, WATCH_KEY, parseViews, cleanView, viewSummary, watchKey, parseWatch, cleanWatch, flattenRows, searchRows, upsertWatch, removeWatch } from './views.js';
+import { buildTimeline, barPct } from './timeline.js';
 
 /* ---------- tiny dom helpers ---------- */
 const $ = (s, r) => (r || document).querySelector(s);
@@ -31,7 +32,7 @@ let boards = [], projects = [];
 let rev = null, lastSyncAt = 0;
 const st = {
   board: null, project: null, hidden: new Set(['archived']), q: '', selected: null, collapseDone: true, expandedRuns: new Set(),
-  tab: 'overview', k: 1, tx: 0, ty: 0, theme: 'light', mode: 'window'
+  tab: 'overview', k: 1, tx: 0, ty: 0, theme: 'light', mode: 'window', view: 'flow'
 };
 let LIVE = null, liveSig = '', livePolling = false;
 let gitTok = 0; /* 工作区 git 现场请求序号：丢弃过期返回 */
@@ -659,6 +660,85 @@ function zoomAt(cx, cy, factor) {
   st.k = k2; applyView();
 }
 
+/* ---------- 视图切换：流程图 / 时间线（甘特） ---------- */
+// 只切换覆盖层与按钮状态；流程图 DOM/布局保持在下面不销毁，切回时原样继续用。
+function setView(v) {
+  const next = v === 'timeline' ? 'timeline' : 'flow';
+  st.view = next;
+  try { localStorage.setItem('fl.view', next); } catch (_) { /* ignore */ }
+  if (next === 'timeline') closeDrawer();
+  applyViewMode();
+  if (next === 'timeline') renderTimeline();
+}
+function applyViewMode() {
+  const tl = st.view === 'timeline';
+  document.body.classList.toggle('view-timeline', tl);
+  const box = $('#timeline'); if (box) box.hidden = !tl;
+  const bf = $('#viewFlowBtn'), bt = $('#viewTimelineBtn');
+  if (bf) { bf.classList.toggle('on', !tl); bf.setAttribute('aria-pressed', String(!tl)); }
+  if (bt) { bt.classList.toggle('on', tl); bt.setAttribute('aria-pressed', String(tl)); }
+  if (!tl) applyView();
+}
+function fmtTs(ms) {
+  if (!ms) return '';
+  const d = new Date(ms), p = n => String(n).padStart(2, '0');
+  return (d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+}
+function fmtClockMs(ms) {
+  const d = new Date(ms), p = n => String(n).padStart(2, '0');
+  return p(d.getHours()) + ':' + p(d.getMinutes());
+}
+function tlTicks(min, max) {
+  // 同一天只显示 HH:mm（刻度密一些也不挤）；跨天显示 MM-DD HH:mm 并把刻度降到 3 个，避免窄屏标签重叠
+  const sameDay = new Date(min).toDateString() === new Date(max).toDateString();
+  const n = sameDay ? 5 : 3;
+  let h = '';
+  for (let i = 0; i < n; i++) {
+    const t = min + ((max - min) * i) / (n - 1);
+    const pos = (i * 100) / (n - 1);
+    h += '<span class="tl-tick" style="left:' + pos + '%">' + esc(sameDay ? fmtClockMs(t) : fmtTs(t)) + '</span>';
+  }
+  return h;
+}
+function renderTimeline() {
+  const box = $('#timeline');
+  if (!box) return;
+  box.classList.toggle('live-open', !!livePad());
+  if (!D) { box.innerHTML = '<div class="tl-empty">暂无任务时间线</div>'; return; }
+  // 沿用筛选条的状态过滤与搜索词：隐藏状态不出现，搜索不命中变淡
+  const vis = D.nodes.filter(n => !st.hidden.has(n.status));
+  const T = buildTimeline(vis, Date.now());
+  if (!T.rows.length) { box.innerHTML = '<div class="tl-empty">暂无任务时间线</div>'; return; }
+  const q = st.q;
+  const rows = T.rows.map(r => {
+    const n = NM.get(r.id) || {};
+    const stName = n.status || r.status || 'todo';
+    const lbl = STATUS[stName] ? STATUS[stName][0] : stName;
+    const openEnded = !(n.completedAt != null ? n.completedAt : n.completed_at);
+    const ongoing = openEnded && stName === 'running';
+    const p = barPct(r, T.min, T.max);
+    const hit = !q || matchNode(n, q);
+    const tip = (r.title || r.id) + '\n' + lbl + ' · ' + (r.assignee || '未指派') +
+      '\n开始 ' + fmtTs(r.start) + (ongoing ? ' · 进行中（截至 ' + fmtTs(r.end) + '）' : openEnded ? ' · 未完成（截至 ' + fmtTs(r.end) + '）' : ' · 结束 ' + fmtTs(r.end)) +
+      '\n时长 ' + (fmtDurMs(r.ms) || '—');
+    return '<button class="tl-row' + (hit ? '' : ' dim') + (st.selected === r.id ? ' sel' : '') + '" data-tl="' + esc(r.id) + '" title="' + esc(tip) + '">' +
+      '<span class="tl-info"><span class="tl-name">' + esc(r.title || r.id) + '</span>' +
+      '<span class="tl-meta"><b>' + esc(r.assignee || '未指派') + '</b> · ' + esc(lbl) + '</span></span>' +
+      '<span class="tl-track"><i class="tl-bar st-' + esc(stName) + (ongoing ? ' ongoing' : openEnded ? ' open' : '') + '" style="left:' + p.left.toFixed(2) + '%;width:' + p.width.toFixed(2) + '%"></i></span>' +
+      '<span class="tl-dur">' + esc(fmtDurMs(r.ms) || '—') + '</span></button>';
+  }).join('');
+  box.innerHTML =
+    '<div class="tl-head"><div class="tl-title">任务时间线<span>共 ' + T.rows.length + ' 个任务 · 按开始时间排序 · 跨度 ' + esc(fmtDurMs(T.max - T.min) || '0s') + '</span></div>' +
+    '<div class="tl-range">' + esc(fmtTs(T.min)) + ' → ' + esc(fmtTs(T.max)) + '</div></div>' +
+    '<div class="tl-axisrow"><span class="tl-axlbl">任务 / 负责人</span><div class="tl-ticks">' + tlTicks(T.min, T.max) + '</div><span class="tl-dur">时长</span></div>' +
+    '<div class="tl-body">' + rows + '</div>';
+  $$('#timeline .tl-row').forEach(b => b.addEventListener('click', () => {
+    const id = b.dataset.tl;
+    setView('flow');
+    jumpToNode(id);
+  }));
+}
+
 /* ---------- selection & drawer ---------- */
 function hotEdges(id) {
   $$('#edges path.hot').forEach(p => p.classList.remove('hot'));
@@ -1235,6 +1315,7 @@ function bind() {
   $('#helpX').addEventListener('click', closeHelp);
   $('#helpMask').addEventListener('pointerdown', e => { if (e.target === $('#helpMask')) closeHelp(); });
   $('#viewBtn').addEventListener('click', e => { e.stopPropagation(); viewMenu($('#viewBtn')); });
+  $$('#viewSw [data-view]').forEach(b => b.addEventListener('click', () => setView(b.dataset.view)));
   $('#viewX').addEventListener('click', closeSaveView);
   $('#viewCancel').addEventListener('click', closeSaveView);
   $('#viewSave').addEventListener('click', confirmSaveView);
@@ -1322,6 +1403,7 @@ function applySearch() {
   }
   const qc = $('#qCount');
   if (qc) { qc.textContent = st.q ? String(hits) : ''; qc.classList.toggle('none', !!st.q && !hits); }
+  if (st.view === 'timeline') renderTimeline();
 }
 function jumpFirstMatch() {
   if (!st.q || !D) return;
@@ -1466,6 +1548,7 @@ function showEmptyBoard(slug) {
   buildTop(); buildChips(); buildNodes(); buildLegend();
   const ed = $('#edges'); if (ed) ed.innerHTML = '';
   $('#syncTxt').textContent = '当前看板无项目';
+  if (st.view === 'timeline') renderTimeline();
   showFatal('看板 ' + slug + ' 下没有注册项目', '点左上角「看板」可切回其它看板或新建看板；在 Hermes 工作区里注册项目（profiles/<profile>/projects.db）后会出现在这里');
 }
 
@@ -2011,6 +2094,9 @@ async function boot() {
   st.mode = (localStorage.getItem('fl.mode') === 'island') ? 'island' : 'window';
   const liveWant = localStorage.getItem('fl.liveOn') !== '0';
   bind();
+  st.view = localStorage.getItem('fl.view') === 'timeline' ? 'timeline' : 'flow';
+  applyViewMode();
+  if (st.view === 'timeline') renderTimeline();
   renderLive();
   toggleLive(liveWant);
   startConstellation(document.querySelector('.stage'));
@@ -2437,5 +2523,5 @@ function copyText(text) {
   });
 }
 
-window.__flow = { st: st, L: () => L, fit: fit, selectNode: selectNode, relayout: relayout, focusRunning: focusRunning, poll: poll, exportPng: exportPng, exportSvgDiagram: exportSvgDiagram, exportMarkdownReport: exportMarkdownReport, exportMermaidDiagram: exportMermaidDiagram, exportCsvTable: exportCsvTable, openInsights: openInsights, closeInsights: closeInsights, openAlerts: openAlerts, openPortfolio: openPortfolio, jumpToNode: jumpToNode, setMinimap: setMinimap, get data() { return D; } };
+window.__flow = { st: st, L: () => L, fit: fit, selectNode: selectNode, relayout: relayout, focusRunning: focusRunning, poll: poll, exportPng: exportPng, exportSvgDiagram: exportSvgDiagram, exportMarkdownReport: exportMarkdownReport, exportMermaidDiagram: exportMermaidDiagram, exportCsvTable: exportCsvTable, openInsights: openInsights, closeInsights: closeInsights, openAlerts: openAlerts, openPortfolio: openPortfolio, jumpToNode: jumpToNode, setMinimap: setMinimap, setView: setView, renderTimeline: renderTimeline, get data() { return D; } };
 boot();
