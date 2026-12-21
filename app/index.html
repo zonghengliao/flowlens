@@ -418,6 +418,22 @@
     </div>
   </div>
 </div>
+<div class="modal-mask" id="allBoardsMask" hidden>
+  <div class="modal allboards" role="dialog" aria-modal="true" aria-labelledby="abTitle">
+    <div class="mh">
+      <div>
+        <div class="mt" id="abTitle">看板总览</div>
+        <div class="ms" id="abSub">一屏看所有看板</div>
+      </div>
+      <div class="phdr">
+        <button class="btn idesc" id="abReload" title="重新读取所有看板">刷新</button>
+        <button class="mx" id="abX" title="关闭 (Esc)">×</button>
+      </div>
+    </div>
+    <div class="mb" id="abBody"></div>
+    <div class="mf"><span class="ihint">只读 · 点击任意行切到该看板 · 项目数取各看板已注册项目 · 按 Esc 关闭</span></div>
+  </div>
+</div>
 <div class="toast" id="toast"></div>
 <script type="module" src="/src/main.js"></script>
 </body>

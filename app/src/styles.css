@@ -735,3 +735,33 @@ body.view-timeline .zoomctl,body.view-timeline .minimap,body.view-timeline .lege
 .tl-dur{font:11px var(--mono);color:var(--text-2);text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
 .tl-empty{flex:1;display:grid;place-items:center;color:var(--text-3);font-size:12.5px}
 .tl-bar.open{opacity:.72;border-top-right-radius:0;border-bottom-right-radius:0;border-right:2px dashed color-mix(in srgb,var(--sc) 70%,transparent);box-sizing:border-box}
+
+/* ---------- 跨看板总览弹窗 ---------- */
+.modal.allboards{width:min(760px,calc(100vw - 32px))}
+.modal.allboards .mb{max-height:62vh;overflow:auto;padding:8px}
+.ablist{display:flex;flex-direction:column;gap:2px}
+.abrow{display:grid;grid-template-columns:minmax(150px,1.05fr) 60px minmax(0,2.2fr) 14px;align-items:center;gap:10px;width:100%;padding:10px 12px;border:1px solid transparent;border-radius:10px;background:transparent;color:var(--text);cursor:pointer;text-align:left;font:inherit;transition:background .12s,border-color .12s}
+.abrow:hover{background:var(--subtle);border-color:var(--border)}
+.abrow:focus-visible{outline:2px solid var(--brand-2);outline-offset:1px}
+.abrow.cur{background:color-mix(in srgb,var(--brand) 10%,transparent);border-color:var(--brand-2)}
+.abname{display:flex;align-items:baseline;gap:6px;min-width:0;flex-wrap:wrap}
+.abname b{font-size:12.5px;font-weight:650;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.abslug{font:10.5px var(--mono);color:var(--text-3);white-space:nowrap}
+.abtag{flex:none;font-size:10px;line-height:1.5;padding:1px 6px;border-radius:6px;background:color-mix(in srgb,var(--brand) 18%,transparent);color:var(--brand);font-weight:600}
+.abproj{display:inline-flex;align-items:baseline;gap:3px;justify-content:flex-end;white-space:nowrap}
+.abproj b{font:600 12.5px var(--mono);color:var(--text);font-variant-numeric:tabular-nums}
+.abproj span{font-size:10.5px;color:var(--text-3)}
+.abproj.na b{color:var(--text-3)}
+.abchips{display:flex;flex-wrap:wrap;align-items:center;gap:4px;min-width:0}
+.abchip{display:inline-flex;align-items:center;gap:4px;padding:1px 7px 1px 6px;border:1px solid var(--border);border-radius:999px;background:var(--subtle);font-size:10.5px;color:var(--text-2);white-space:nowrap}
+.abchip i{flex:none;width:6px;height:6px;border-radius:50%;background:var(--c,var(--text-3))}
+.abchip b{font:600 10.5px var(--mono);color:var(--text);font-variant-numeric:tabular-nums}
+.abchip.none{color:var(--text-3);border-style:dashed;background:transparent}
+.abgo{font-size:15px;line-height:1;color:var(--text-3);text-align:right}
+.abrow:hover .abgo{color:var(--brand)}
+.abstate{padding:22px 8px;text-align:center;font-size:12px;color:var(--text-3)}
+.abstate.bad{color:var(--st-blocked-ink)}
+@media (max-width:620px){
+  .abrow{grid-template-columns:minmax(0,1.2fr) 56px 14px}
+  .abchips{grid-column:1 / -1;grid-row:2}
+}

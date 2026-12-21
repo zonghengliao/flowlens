@@ -12,6 +12,7 @@ import { RULES_KEY, parseRules, upsertRule, removeRule, matchRules, ruleText } f
 import { collapseChain as foldChain, aggExpandIds } from './fold.js';
 import { VIEWS_KEY, WATCH_KEY, parseViews, cleanView, viewSummary, watchKey, parseWatch, cleanWatch, flattenRows, searchRows, upsertWatch, removeWatch } from './views.js';
 import { buildTimeline, barPct } from './timeline.js';
+import { allBoardsRows, allBoardsHtml, boardDisplayName } from './allboards.js';
 
 /* ---------- tiny dom helpers ---------- */
 const $ = (s, r) => (r || document).querySelector(s);
@@ -342,8 +343,10 @@ function openBoardMenu(anchor) {
     html: '<b>' + esc(b.slug) + '</b><span class="cnt">' + boardTotal(b) + ' 任务</span>',
     on: b.slug === st.board, slug: b.slug
   }));
+  items.push({ html: '<b>看板总览…</b><span class="cnt">' + boards.length + ' 个看板</span>', cls: 'allboards', overview: true });
   items.push({ html: '<b>＋ 新建看板…</b><span class="cnt">创建后切换</span>', cls: 'newboard', newBoard: true });
   openMenu(anchor, '切换看板', items, it => {
+    if (it.overview) { openAllBoards(); return; }
     if (it.newBoard) { openNewBoard(); return; }
     if (it.slug !== st.board) switchBoard(it.slug);
   });
@@ -1275,6 +1278,17 @@ function bind() {
   $('#nbGo').addEventListener('click', submitNewBoard);
   $('#newBoardMask').addEventListener('pointerdown', e => { if (e.target === $('#newBoardMask')) closeNewBoard(); });
   $('#newBoardMask .modal').addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); closeNewBoard(); } });
+  $('#abX').addEventListener('click', closeAllBoards);
+  $('#abReload').addEventListener('click', () => { loadAllBoards(); });
+  $('#allBoardsMask').addEventListener('pointerdown', e => { if (e.target === $('#allBoardsMask')) closeAllBoards(); });
+  $('#allBoardsMask .modal').addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); closeAllBoards(); } });
+  $('#abBody').addEventListener('click', e => {
+    const row = e.target.closest('.abrow'); if (!row) return;
+    const slug = row.dataset.slug || '';
+    closeAllBoards();
+    /* 当前看板行只关窗：重走 switchBoard 会把项目重置成该看板第一个 */
+    if (slug && slug !== st.board) switchBoard(slug);
+  });
   $('#nbSlug').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); submitNewBoard(); } });
   $('#nbName').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); submitNewBoard(); } });
   $('#newTaskGo').addEventListener('click', submitNewTask);
@@ -1373,7 +1387,7 @@ function bind() {
     const tag = (e.target.tagName || '').toLowerCase();
     if (tag === 'input' || tag === 'textarea') { if (e.key === 'Escape') { e.target.blur(); } return; }
     if (e.metaKey || e.ctrlKey || e.altKey) return;
-    if (e.key === 'Escape') { if (!$('#newBoardMask').hidden) closeNewBoard(); else if (!$('#newMask').hidden) closeNewTask(); else if (!$('#insightMask').hidden) closeInsights(); else if (!$('#alertMask').hidden) closeAlerts(); else if (!$('#portMask').hidden) closePortfolio(); else if (!$('#gsMask').hidden) closeGlobalSearch(); else if (!$('#watchMask').hidden) closeWatch(); else if (!$('#viewMask').hidden) closeSaveView(); else if (!$('#helpMask').hidden) closeHelp(); else if (!$('#connMask').hidden) closeConn(); else if (menuEl) closeMenu(); else closeDrawer(); }
+    if (e.key === 'Escape') { if (!$('#allBoardsMask').hidden) closeAllBoards(); else if (!$('#newBoardMask').hidden) closeNewBoard(); else if (!$('#newMask').hidden) closeNewTask(); else if (!$('#insightMask').hidden) closeInsights(); else if (!$('#alertMask').hidden) closeAlerts(); else if (!$('#portMask').hidden) closePortfolio(); else if (!$('#gsMask').hidden) closeGlobalSearch(); else if (!$('#watchMask').hidden) closeWatch(); else if (!$('#viewMask').hidden) closeSaveView(); else if (!$('#helpMask').hidden) closeHelp(); else if (!$('#connMask').hidden) closeConn(); else if (menuEl) closeMenu(); else closeDrawer(); }
     else if (e.key === '?') { openHelp(); }
     else if (e.key === 'g' || e.key === 'G') { openGlobalSearch(); }
     else if (e.key === 'w' || e.key === 'W') { openWatch(); }
@@ -1801,6 +1815,48 @@ async function submitAgentTask(show) {
     newBusy = false; go.disabled = false; go.textContent = goLabel();
     show('bad', '创建失败：' + msgOf(e));
   }
+}
+/* ---------- 跨看板总览（只读；看板下拉菜单「看板总览…」） ---------- */
+let abTok = 0; /* 请求序号：关窗 / 刷新后丢弃过期返回 */
+function closeAllBoards() {
+  const m = $('#allBoardsMask');
+  if (m) m.hidden = true;
+  abTok++; /* 取消在途请求，别让晚到的结果写进已关闭的弹窗 */
+}
+async function openAllBoards() {
+  closeMenu();
+  $('#allBoardsMask').hidden = false;
+  await loadAllBoards();
+}
+async function loadAllBoards() {
+  const tok = ++abTok;
+  const body = $('#abBody');
+  const sub = $('#abSub');
+  body.innerHTML = allBoardsHtml({ phase: 'loading' });
+  if (sub) sub.textContent = '读取中… · 只读';
+  let list;
+  try {
+    list = await invoke('list_boards');
+  } catch (e) {
+    if (tok !== abTok) return;
+    body.innerHTML = allBoardsHtml({ phase: 'error', err: msgOf(e) });
+    if (sub) sub.textContent = '读取失败 · 只读';
+    return;
+  }
+  if (tok !== abTok) return;
+  if (!Array.isArray(list)) list = [];
+  /* 项目数：复用现有 list_projects({ board })，逐看板并发；单个看板失败按 null（界面显示「—」），不拖垮整页 */
+  const counts = {};
+  await Promise.all(list.map(async b => {
+    try {
+      const ps = await invoke('list_projects', { board: b.slug });
+      counts[b.slug] = Array.isArray(ps) ? ps.length : 0;
+    } catch (e) { counts[b.slug] = null; }
+  }));
+  if (tok !== abTok) return;
+  const rows = allBoardsRows(list, counts, st.board);
+  body.innerHTML = allBoardsHtml({ phase: 'ready', rows });
+  if (sub) sub.textContent = '共 ' + rows.length + ' 个看板 · 当前 ' + boardDisplayName(st.board) + ' · 只读';
 }
 /* ---------- 新建看板（看板下拉菜单最下面一项） ---------- */
 let newBoardBusy = false;
