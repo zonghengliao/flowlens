@@ -229,3 +229,104 @@ export function computeInsights(flow, now = Date.now()) {
     critical, anomalies,
   };
 }
+
+/* ---------- 用量与成本（Node.usage，后端只读汇总各 profile state.db 的 token 与费用） ---------- */
+
+// usage 字段兜底：非有限数一律按 0 算，避免 NaN 扩散到聚合结果
+function usageNum(v) {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : 0;
+}
+
+// 去掉小数尾部的 0：'1.00' -> '1'，'1.50' -> '1.5'，'12.3' 不变
+function trimZeros(s) {
+  if (s.indexOf('.') < 0) return s;
+  return s.replace(/0+$/, '').replace(/\.$/, '');
+}
+
+/**
+ * token 紧凑写法：小于 1000 原样显示，1000 以上按 12.3k / 1.23M / 1.1B 缩写。
+ * 非法输入按 0 处理，返回 '0'。
+ */
+export function fmtTokens(v) {
+  const n = usageNum(v);
+  if (n <= 0) return '0';
+  const units = [[1e9, 'B'], [1e6, 'M'], [1e3, 'k']];
+  for (const [base, suffix] of units) {
+    if (n >= base) {
+      const x = n / base;
+      const s = x >= 100 ? x.toFixed(0) : (x >= 10 ? x.toFixed(1) : x.toFixed(2));
+      return trimZeros(s) + suffix;
+    }
+  }
+  return String(Math.round(n));
+}
+
+/**
+ * 费用格式化：默认 4 位小数（$0.0123），顶栏 chip 用 2 位。
+ * 非法输入按 0 处理。
+ */
+export function fmtCost(usd, digits = 4) {
+  const n = usageNum(usd);
+  const d = Math.max(0, Math.min(6, Math.round(digits)));
+  return '$' + n.toFixed(d);
+}
+
+/**
+ * 顶栏累计费用 chip 文案：
+ * ≥ $0.01 显示两位小数（$0.12）；不足 1 美分但大于 0 显示 <$0.01（避免假装是 0）；其余 $0.00。
+ */
+export function fmtChipCost(usd) {
+  const n = usageNum(usd);
+  if (!(n > 0)) return '$0.00';
+  if (n < 0.01) return '<$0.01';
+  return '$' + n.toFixed(2);
+}
+
+/**
+ * 按模型聚合用量：把带 usage 的任务按 model 分组，
+ * 汇总每个模型的 任务数 / 输入 / 输出 / 缓存读 / 缓存写 / 推理 / 费用，并给出总计。
+ * 无 usage（null / 非对象）的任务直接跳过，不参与统计也不计入任务数。
+ * 返回 { models, total, hasUsage }；models 按费用降序、费用相同按任务数降序排列。
+ */
+export function aggregateUsage(nodes) {
+  const list = (Array.isArray(nodes) ? nodes : []).filter(n => n && n.usage && typeof n.usage === 'object');
+  const byModel = new Map();
+  const total = { tasks: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, costUsd: 0 };
+  for (const n of list) {
+    const u = n.usage;
+    const key = String(u.model == null ? '' : u.model).trim() || '(未知)';
+    let g = byModel.get(key);
+    if (!g) {
+      g = { model: key, tasks: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, costUsd: 0 };
+      byModel.set(key, g);
+    }
+    const input = usageNum(u.inputTokens), output = usageNum(u.outputTokens);
+    const cacheRead = usageNum(u.cacheReadTokens), cacheWrite = usageNum(u.cacheWriteTokens);
+    const reasoning = usageNum(u.reasoningTokens), cost = usageNum(u.costUsd);
+    g.tasks += 1;
+    g.inputTokens += input; g.outputTokens += output;
+    g.cacheReadTokens += cacheRead; g.cacheWriteTokens += cacheWrite; g.reasoningTokens += reasoning; g.costUsd += cost;
+    total.tasks += 1;
+    total.inputTokens += input; total.outputTokens += output;
+    total.cacheReadTokens += cacheRead; total.cacheWriteTokens += cacheWrite; total.reasoningTokens += reasoning; total.costUsd += cost;
+  }
+  const models = Array.from(byModel.values())
+    .sort((a, b) => b.costUsd - a.costUsd || b.tasks - a.tasks || a.model.localeCompare(b.model));
+  return { models, total, hasUsage: list.length > 0 };
+}
+
+/**
+ * 全看板累计费用（顶栏 chip 用）：返回 { total, has }。
+ * has 表示是否存在带 usage 的任务（false 时 chip 应隐藏，total 恒为 0）。
+ */
+export function sumCostUsd(nodes) {
+  let total = 0, has = false;
+  for (const n of (Array.isArray(nodes) ? nodes : [])) {
+    const u = n && n.usage;
+    if (!u || typeof u !== 'object') continue;
+    has = true;
+    total += usageNum(u.costUsd);
+  }
+  return { total, has };
+}

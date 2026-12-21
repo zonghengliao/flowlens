@@ -4,7 +4,7 @@ import { startConstellation } from './stars.js';
 import { invoke } from '@tauri-apps/api/core';
 import { liveCounts, liveGroupsHtml } from './live-ui.js';
 import { exportDiagram, exportSvg, exportMarkdown, exportMermaid, exportCsv } from './export.js';
-import { computeInsights, fmtDur as fmtDurMs } from './insights.js';
+import { computeInsights, fmtDur as fmtDurMs, aggregateUsage, fmtTokens, fmtCost, fmtChipCost, sumCostUsd } from './insights.js';
 import { diffAlerts, mergeAlerts, fmtAgo } from './alerts.js';
 import { computeTrends, makeSnapshot, parseSnapshots, pushSnapshot, snapshotsFor, diffSnapshot, sameMetrics, SNAPSHOTS_KEY } from './trends.js';
 import { RULES_KEY, parseRules, upsertRule, removeRule, matchRules, ruleText } from './rules.js';
@@ -287,6 +287,18 @@ function buildTop() {
     '<div class="obar" title="项目进度（不含归档）">' + segs + '</div>' +
     '<span class="otext"><b>' + done + '</b> / ' + total + ' 已完成</span>' +
     (running ? '<span class="runpill"><i></i>' + running + ' 执行中</span>' : '');
+  renderCostChip();
+}
+
+/* 顶栏费用 chip：本看板任务累计 token 成本（只读，随 get_flow 每次刷新更新；没有任何 usage 数据时隐藏） */
+function renderCostChip() {
+  const el = $('#costChip');
+  if (!el) return;
+  const s = sumCostUsd((D && D.nodes) || []);
+  if (!s.has) { el.hidden = true; el.textContent = ''; return; }
+  el.hidden = false;
+  el.textContent = fmtChipCost(s.total);
+  el.title = '本看板任务累计 token 成本：$' + s.total.toFixed(4) + '（只读汇总各 profile 的会话用量，不写回 Hermes）';
 }
 
 /* ---------- dropdown menus ---------- */
@@ -721,6 +733,25 @@ function renderDrawer() {
     invoke('open_external_link', { url: b.dataset.open }).then(() => toast('已打开链接')).catch(e => toast('打开失败：' + msgOf(e)));
   }));
 }
+/* 任务用量块：这个任务的 token 与费用（后端 Node.usage 只读汇总；无 usage 时调用方不会渲染） */
+function usageSection(u) {
+  if (!u) return '';
+  const model = String(u.model == null ? '' : u.model).trim();
+  const shortModel = model.split('/').slice(-1)[0] || model;
+  const parts = [
+    '输入 ' + fmtTokens(u.inputTokens),
+    '输出 ' + fmtTokens(u.outputTokens),
+    '缓存读 ' + fmtTokens(u.cacheReadTokens) + ' token'
+  ];
+  if ((u.cacheWriteTokens || 0) > 0) parts.push('缓存写 ' + fmtTokens(u.cacheWriteTokens));
+  if ((u.reasoningTokens || 0) > 0) parts.push('推理 ' + fmtTokens(u.reasoningTokens));
+  return '<div class="sec usagesec"><h4>用量' +
+    (shortModel ? '<em title="' + esc(model) + '">' + esc(shortModel) + '</em>' : '') + '</h4>' +
+    '<div class="usageline">' +
+    parts.map(p => '<span>' + esc(p) + '</span>').join('<i>·</i>') +
+    '<i>·</i><span>费用 <b>' + fmtCost(u.costUsd, 4) + '</b></span>' +
+    '</div></div>';
+}
 function tabOverview(n) {
   const now = nowS();
   const dur = n.status === 'running' && !n.orphan && n.startedAt ? ('已运行 ' + fmtClock(now - n.startedAt)) : (n.startedAt && n.completedAt ? fmtDur(n.completedAt - n.startedAt) : '—');
@@ -736,6 +767,7 @@ function tabOverview(n) {
     (n.branch ? '<div class="full"><label>分支</label><code>' + esc(n.branch) + '</code></div>' : '') +
     (n.workspace ? '<div class="full"><label>工作区</label><code>' + esc(n.workspace) + '</code></div>' : '') +
     '</div>';
+  if (n.usage) h += usageSection(n.usage);
   h += lightSection(n);
   h += depSection(n);
   if (n.orphan) h += '<div class="sec"><div class="quote" style="border-left-color:var(--st-blocked)">任务状态仍是 running，但当前 run 已经结束（僵尸 claim）。不显示实时执行流；dispatcher 清理后会恢复。</div></div>';
@@ -2246,6 +2278,25 @@ function closeHelp() { const m = $('#helpMask'); if (m) m.hidden = true; }
 let lastInsights = null;
 function closeInsights() { const m = $('#insightMask'); if (m) m.hidden = true; }
 function fsDur(ms) { return fmtDurMs(ms) || '0s'; }
+/* 体检 · 模型与用量：按模型聚合 token 费用（aggregateUsage 纯函数，只读；无 usage 数据时显示空态说明） */
+function usageSectionHtml() {
+  const U = aggregateUsage((D && D.nodes) || []);
+  let h = '<div class="isec usec"><h4>模型与用量 <em>' + U.total.tasks + ' 个任务有 usage</em></h4>';
+  if (!U.hasUsage) {
+    return h + '<div class="iempty">暂无用量数据（远程模式不提供，或任务会话还没有产生 token 记录）</div></div>';
+  }
+  h += '<div class="utbl"><div class="urow uhead"><span>模型</span><span>任务</span><span>输入</span><span>输出</span><span>费用</span></div>';
+  for (const g of U.models) {
+    h += '<div class="urow"><span class="uname" title="' + esc(g.model) + '">' + esc(g.model) + '</span>' +
+      '<span>' + g.tasks + '</span><span>' + fmtTokens(g.inputTokens) + '</span><span>' + fmtTokens(g.outputTokens) + '</span>' +
+      '<span class="ucost">' + fmtCost(g.costUsd, 4) + '</span></div>';
+  }
+  const t = U.total;
+  h += '<div class="urow utot"><span>总计</span><span>' + t.tasks + '</span><span>' + fmtTokens(t.inputTokens) + '</span><span>' + fmtTokens(t.outputTokens) + '</span>' +
+    '<span class="ucost">' + fmtCost(t.costUsd, 4) + '</span></div>';
+  h += '</div><div class="unote">token 与费用来自各 profile 会话库的只读汇总，费用优先取实际计费、缺省用估算</div></div>';
+  return h;
+}
 function openInsights() {
   if (!D) { toast('数据还没加载好'); return; }
   closeMenu();
@@ -2312,6 +2363,7 @@ function openInsights() {
   } else {
     h += '<div class="isec"><h4>数据检查 <em>0</em></h4><div class="iempty">依赖图无循环、无悬空引用、无异常状态 ✓</div></div>';
   }
+  h += usageSectionHtml();
   h += '<div class="isec"><h4>下一步可开工 <em>' + I.next.length + '</em></h4>' + rows(I.next, n =>
     '<button class="irow" data-jump="' + esc(n.id) + '"><span class="idot" style="--ic:var(--st-' + n.status + ')"></span><span class="iid">' + esc(n.id) + '</span><span class="ititle">' + esc(n.title) + '</span><span class="imeta">' + esc(statusLabel(n)) + ' · ' + (n.pending.length ? ('等 ' + n.pending.length + ' 个上游') : '上游已满足') + '</span></button>', '没有待办任务') + '</div>';
   $('#insightBody').innerHTML = h;
