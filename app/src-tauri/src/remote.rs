@@ -1117,6 +1117,72 @@ pub fn board_probe(r: &Remote, board: &str) -> Result<BoardProbe, String> {
     Ok(p)
 }
 
+/// 远程 worker 停滞近似探测（FlowLens-58）：`GET /api/plugins/kanban/workers/active?board=X`。
+/// 只读：只数活跃 worker、按 API 返回的启动时间算运行最久时长（无心跳字段，故称「近似」）。
+#[derive(Serialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkersProbe {
+    pub active: i64,
+    pub max_run_secs: Option<i64>,
+    pub has_heartbeat: bool,
+    pub max_idle_secs: Option<i64>,
+}
+
+/// 纯函数：从 workers/active 的 JSON 算活跃数与运行/空闲最久时长。
+/// 兼容 `{"workers":[...]}` 与顶层数组；时间字段秒级 epoch（启动时间取 `started_at`/`startedAt`，
+/// 心跳取 `last_heartbeat_at`/`heartbeat_at`/`last_seen_at`，有就用、没有如实返回 `has_heartbeat=false`）。
+pub fn count_workers_payload(v: &Value, now: i64) -> WorkersProbe {
+    let arr = v
+        .get("workers")
+        .and_then(|x| x.as_array())
+        .or_else(|| v.as_array());
+    let mut p = WorkersProbe::default();
+    let Some(arr) = arr else { return p };
+    for w in arr {
+        if !w.is_object() {
+            continue;
+        }
+        p.active += 1;
+        let st = {
+            let a = jf(w, "started_at");
+            if a > 0.0 {
+                a
+            } else {
+                jf(w, "startedAt")
+            }
+        };
+        if st > 0.0 {
+            let run = (now - st as i64).max(0);
+            p.max_run_secs = Some(p.max_run_secs.map_or(run, |m: i64| m.max(run)));
+        }
+        let hb = {
+            let mut x = jf(w, "last_heartbeat_at");
+            if x <= 0.0 {
+                x = jf(w, "heartbeat_at");
+            }
+            if x <= 0.0 {
+                x = jf(w, "last_seen_at");
+            }
+            x
+        };
+        if hb > 0.0 {
+            p.has_heartbeat = true;
+            let idle = (now - hb as i64).max(0);
+            p.max_idle_secs = Some(p.max_idle_secs.map_or(idle, |m: i64| m.max(idle)));
+        }
+    }
+    p
+}
+
+/// 远程 worker 探测（只读 HTTP；10 秒超时）。
+pub fn workers_probe(r: &Remote, board: &str) -> Result<WorkersProbe, String> {
+    let v = r.get(
+        &format!("/api/plugins/kanban/workers/active?board={}", enc(board)),
+        Some(Duration::from_secs(10)),
+    )?;
+    Ok(count_workers_payload(&v, now_ts() as i64))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1210,5 +1276,35 @@ mod tests {
         assert_eq!(p.archived, 1);
         assert_eq!(p.other, 1, "scheduled 归 other，不混进 ready");
         assert_eq!(count_board_payload(&serde_json::json!({})).total, 0);
+    }
+
+    #[test]
+    fn workers_payload_counts_run_and_optional_heartbeat() {
+        let now = 1_000_000i64;
+        let v = serde_json::json!({"workers": [
+            {"task_id": "t1", "started_at": now - 1800},
+            {"task_id": "t2", "started_at": now - 300}
+        ]});
+        let p = count_workers_payload(&v, now);
+        assert_eq!(p.active, 2);
+        assert_eq!(p.max_run_secs, Some(1800));
+        assert!(!p.has_heartbeat, "没有心跳字段就不假装有");
+        assert_eq!(p.max_idle_secs, None);
+        // 有心跳 → 用它算空闲
+        let v2 = serde_json::json!([{"task_id": "t3", "started_at": now - 60, "last_heartbeat_at": now - 900}]);
+        let q = count_workers_payload(&v2, now);
+        assert_eq!(
+            (q.active, q.max_run_secs, q.has_heartbeat, q.max_idle_secs),
+            (1, Some(60), true, Some(900))
+        );
+        // 空 / 非对象 → 全 0，不 panic
+        assert_eq!(
+            count_workers_payload(&serde_json::json!({"workers": []}), now),
+            WorkersProbe::default()
+        );
+        assert_eq!(
+            count_workers_payload(&serde_json::json!({"workers": [1, "x"]}), now),
+            WorkersProbe::default()
+        );
     }
 }

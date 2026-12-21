@@ -456,6 +456,9 @@ pub fn report(board: &str) -> DoctorReport {
 
 /// 远程模式轻量体检（FlowLens-55）：远程 API 可得的「API 可达 / 看板数据库可读性 / 任务队列」，
 /// 其余需直读本机数据库、日志、磁盘的项一律标 `na`「远程不可用」，不编造数据；`na` 不参与扣分。
+/// FlowLens-58：远程 worker 运行超过该秒数判「疑似停滞」（与卡死雷达默认卡死线一致）。
+pub const STALL_WARN_SECS: i64 = 1200;
+
 pub fn remote_report(r: &crate::remote::Remote, board: &str) -> DoctorReport {
     let now = now_sec();
     let b = board.trim();
@@ -513,6 +516,52 @@ pub fn remote_report(r: &crate::remote::Remote, board: &str) -> DoctorReport {
                     "队列正常"
                 },
             ));
+            // FlowLens-58：远程 worker 停滞近似（按 workers/active 的启动时间，无心跳）
+            match crate::remote::workers_probe(r, b) {
+                Ok(w) => {
+                    if w.active == 0 {
+                        items.push(item(
+                            "workers",
+                            "远程活跃 worker",
+                            "ok",
+                            "当前没有活跃 worker",
+                            "队列空闲",
+                        ));
+                    } else {
+                        let run = w.max_run_secs.unwrap_or(0);
+                        let stalled = run >= STALL_WARN_SECS;
+                        let mut detail = format!(
+                            "活跃 {} 个 · 运行最久 {}（远程近似：仅 API 启动时间，无心跳）",
+                            w.active,
+                            fmt_duration(run)
+                        );
+                        if w.has_heartbeat {
+                            detail.push_str(&format!(
+                                " · 最久空闲 {}",
+                                fmt_duration(w.max_idle_secs.unwrap_or(0))
+                            ));
+                        }
+                        items.push(item(
+                            "workers",
+                            "远程活跃 worker",
+                            if stalled { "warn" } else { "ok" },
+                            &detail,
+                            if stalled {
+                                "运行时长已超卡死线，回到本机或让远程端检查该 worker"
+                            } else {
+                                "运行时长在正常范围"
+                            },
+                        ));
+                    }
+                }
+                Err(_) => items.push(item(
+                    "workers",
+                    "远程活跃 worker",
+                    "na",
+                    "远程不可用（workers 接口未返回）",
+                    "",
+                )),
+            }
         }
         Err(e) => {
             items.push(item(
@@ -535,6 +584,13 @@ pub fn remote_report(r: &crate::remote::Remote, board: &str) -> DoctorReport {
                 "warn",
                 "远程 API 不可达，读不到队列",
                 "API 恢复后点「重新巡检」",
+            ));
+            items.push(item(
+                "workers",
+                "远程活跃 worker",
+                "na",
+                "远程不可用（API 不可达）",
+                "",
             ));
         }
     }
@@ -748,5 +804,77 @@ mod tests {
         assert_eq!(bad.items[0].id, "board");
         assert_eq!(bad.items[0].level, "bad");
         assert_eq!(bad.score, 0);
+    }
+
+    fn two_shot_http(
+        board_body: &'static str,
+        workers_body: &'static str,
+    ) -> (u16, std::thread::JoinHandle<()>) {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let h = std::thread::spawn(move || {
+            for _ in 0..2 {
+                if let Ok((mut s, _)) = l.accept() {
+                    let mut buf = [0u8; 2048];
+                    let n = s.read(&mut buf).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let body = if req.contains("workers/active") {
+                        workers_body
+                    } else {
+                        board_body
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = s.write_all(resp.as_bytes());
+                }
+            }
+        });
+        (port, h)
+    }
+
+    #[test]
+    fn remote_report_workers_stall_is_approximate_warn() {
+        let now = now_sec();
+        let wb: &'static str = Box::leak(
+            format!(
+                r#"{{"workers":[{{"task_id":"t","started_at":{}}}]}}"#,
+                now - 3600
+            )
+            .into_boxed_str(),
+        );
+        let (port, h) = two_shot_http(
+            r#"{"columns":[{"tasks":[{"id":"a","status":"done"}]}]}"#,
+            wb,
+        );
+        let r = crate::remote::Remote::new(&format!("http://127.0.0.1:{port}"), "tok").unwrap();
+        let rep = remote_report(&r, "dev");
+        h.join().unwrap();
+        let w = item_of(&rep, "workers");
+        assert_eq!(w.level, "warn", "运行 1 小时应报疑似停滞");
+        assert!(w.detail.contains("活跃 1 个"));
+        assert!(w.detail.contains("近似"), "口径要写明是近似：{}", w.detail);
+        assert!(!w.detail.contains("最久空闲"), "没心跳就不报空闲");
+        assert_eq!(item_of(&rep, "queue").level, "ok");
+        assert_eq!(rep.score, 100 - 8, "只有 workers 一项 warn 扣 8");
+    }
+
+    #[test]
+    fn remote_report_workers_idle_and_missing_api() {
+        let now = now_sec();
+        let empty: &'static str = r#"{"workers":[]}"#;
+        let (port, h) = two_shot_http(
+            r#"{"columns":[{"tasks":[{"id":"a","status":"done"}]}]}"#,
+            empty,
+        );
+        let r = crate::remote::Remote::new(&format!("http://127.0.0.1:{port}"), "tok").unwrap();
+        let rep = remote_report(&r, "dev");
+        h.join().unwrap();
+        assert_eq!(item_of(&rep, "workers").level, "ok");
+        assert!(item_of(&rep, "workers").detail.contains("没有活跃 worker"));
+        let _ = now;
     }
 }
