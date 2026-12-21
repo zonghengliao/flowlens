@@ -2,6 +2,7 @@ pub mod activity;
 pub mod agent_create;
 pub mod board_add;
 pub mod codex;
+pub mod gitinfo;
 pub mod harness;
 pub mod harness_status;
 pub mod hermes;
@@ -105,6 +106,13 @@ fn create_board(slug: String, name: Option<String>) -> Result<board_add::Created
 #[tauri::command]
 fn list_models() -> Vec<models::ModelChoice> {
     models::list_models()
+}
+
+/// 任务抽屉 · 任务工作区 git 现场（只读）：分支、HEAD、最后一笔提交、未提交改动统计。
+/// 只跑只读 git 查询，不写入任何东西。
+#[tauri::command]
+fn git_info(path: String) -> gitinfo::GitInfo {
+    gitinfo::info(&path)
 }
 
 /// 前端传的项目引用（只取需要的三个字段）。
@@ -740,6 +748,7 @@ pub fn run() {
             create_task,
             create_board,
             list_models,
+            git_info,
             ensure_project,
             agent_create_task,
             list_live,
