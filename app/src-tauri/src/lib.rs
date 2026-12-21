@@ -13,6 +13,7 @@ pub mod harness;
 pub mod harness_status;
 pub mod hermes;
 pub mod live;
+pub mod macnotify;
 pub mod model;
 pub mod models;
 pub mod notify;
@@ -1122,8 +1123,13 @@ fn write_export_file(
 }
 
 /// 系统通知：仅供本地提醒，不写任何数据、不联网。失败静默忽略。
+/// FlowLens-51：已授权原生通知（macOS UNUserNotificationCenter）时走原生（点击可定位任务，id=任务号）；
+/// 未授权 / bridge / probe 回退 osascript。
 #[tauri::command]
-fn system_notify(title: String, body: String) {
+fn system_notify(title: String, body: String, id: Option<String>) {
+    if macnotify::send(&title, &body, id.as_deref()) {
+        return;
+    }
     spawn_notify(&title, &body);
 }
 
@@ -1363,6 +1369,8 @@ pub fn run() {
             if let Err(e) = build_tray(app) {
                 eprintln!("创建系统托盘失败：{e}");
             }
+            // FlowLens-51：注册原生通知 delegate 并申请授权（非 .app 运行自动跳过）
+            macnotify::init(&app.handle().clone());
             Ok(())
         })
         // 主窗口红叉 = 真正退出（灵动岛窗口隐藏时否则进程会挂着，Dock 点不开）

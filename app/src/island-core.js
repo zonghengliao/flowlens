@@ -47,8 +47,9 @@ export function ringGeometry(pct, radius = RING_SMALL_R) {
  * 两者都可能为 null（还没取到 / 读取失败），此时 hasFlow=false，界面退回原来的活动会话口径。
  * @param {any} flow get_flow 返回的 Flow（可能为 null）
  * @param {any} live list_live 返回的 LiveData（可能为 null）
+ * @param {any} stall stall_scan 返回的卡死雷达报告（FlowLens-51，可能为 null / 未扫）
  */
-export function islandSummary(flow, live) {
+export function islandSummary(flow, live, stall) {
   const hasFlow = !!(flow && Array.isArray(flow.nodes));
   const all = hasFlow ? flow.nodes.filter(n => n && typeof n === 'object') : [];
   // 与 computeInsights 完全一致的统计范围：项目内任务，不含归档与「项目外」边界节点
@@ -59,6 +60,12 @@ export function islandSummary(flow, live) {
   const blocked = scope.filter(n => n.status === 'blocked').length;
   const zombie = scope.filter(n => n.orphan).length;
   const pct = ringPct(done, total);
+
+  // 卡死雷达口径（与 stallSummary 一致）：orphan / stalled 都算卡死，slow 算偏慢；
+  // stall 为 null（没扫、远程模式、读取失败）时两个数都是 0，胶囊不显示卡死徽标。
+  const sItems = (stall && Array.isArray(stall.items)) ? stall.items : [];
+  const stuck = sItems.filter(x => x && (x.level === 'orphan' || x.level === 'stalled')).length;
+  const slow = sItems.filter(x => x && x.level === 'slow').length;
 
   const lr = (live && Array.isArray(live.running)) ? live.running : [];
   const le = (live && Array.isArray(live.errors)) ? live.errors : [];
@@ -82,6 +89,8 @@ export function islandSummary(flow, live) {
     blocked,                                     // 看板里 blocked 的任务数
     zombie,                                      // 僵尸认领（running 但 run 已结束）
     err,                                         // 活动会话里报错的会话数
+    stuck,                                       // 疑似卡死 / 孤儿 run 数（卡死雷达）
+    slow,                                        // 偏慢数（卡死雷达）
     curTitle,
     curId: curNode && curNode.id != null ? String(curNode.id) : (curLive && curLive.taskId ? String(curLive.taskId) : ''),
   };

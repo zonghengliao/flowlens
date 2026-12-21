@@ -1227,3 +1227,16 @@ body:has(.drawer.open) .rpside{right:402px}
 #auditTable tr.bad td.r{color:#b4574a}
 #auditTable td.n{color:var(--muted-foreground);max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .auditempty{padding:16px 12px;font-size:12px;color:var(--muted-foreground);text-align:center}
+
+/* ===== 规则命中历史（FlowLens-51） ===== */
+.ahits{margin:8px 0 2px;border:1px solid var(--border);border-radius:9px;padding:6px 8px}
+.ahhead{display:flex;align-items:center;gap:8px;font-size:11.5px;color:var(--muted-foreground);margin-bottom:4px}
+.ahhead #hitSub{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ahlist{max-height:150px;overflow:auto}
+.ahrow{display:flex;align-items:center;gap:6px;padding:4px 2px;border-top:1px solid var(--border);font-size:11.5px}
+.ahrow:first-child{border-top:0}
+.ahrow .aht{flex:none;color:var(--muted-foreground);font-variant-numeric:tabular-nums}
+.ahrow .ahk{flex:none;font-weight:600}
+.ahrow .ahtxt{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ahrow button{flex:none}
+.ahits .ahempty{font-size:11.5px;color:var(--muted-foreground);padding:6px 2px}

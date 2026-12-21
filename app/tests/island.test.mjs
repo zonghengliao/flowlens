@@ -252,3 +252,16 @@ test('接线：托盘标题命令 set_tray_title 在主窗口 / 灵动岛轮询�
   assert.ok(main.includes("invoke('set_tray_title', { text: trayTitle(D) }).catch(() => {})"));
   assert.ok(island.includes("invoke('set_tray_title', { text: trayTitle(flow) }).catch(() => {})"));
 });
+
+test('islandSummary：卡死雷达 stuck / slow 计数（FlowLens-51）', async () => {
+  const { islandSummary } = await import('../src/island-core.js');
+  const stall = { items: [{ level: 'stalled' }, { level: 'orphan' }, { level: 'slow' }, { level: 'slow' }, { level: 'ok' }] };
+  const s = islandSummary(flowFixture(), liveFixture(), stall);
+  assert.equal(s.stuck, 2);
+  assert.equal(s.slow, 2);
+  const none = islandSummary(flowFixture(), liveFixture());
+  assert.equal(none.stuck, 0);
+  assert.equal(none.slow, 0);
+  const bad = islandSummary(flowFixture(), liveFixture(), { items: 'x' });
+  assert.equal(bad.stuck, 0);
+});

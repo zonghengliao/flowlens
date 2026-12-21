@@ -478,6 +478,28 @@ await step('动态与提醒：搜索 + 类型筛选', async () => {
   return { alertChars: body0.length, hasRows, kindOptions: kinds, searchFilteredChars: body1.length, kindFilteredChars: body2.length, note: hasRows ? '' : '当前没有任务状态变化记录，筛选控件只验了存在与联动' };
 });
 
+await step('动态与提醒：规则命中历史（FlowLens-51）', async () => {
+  /* 只测展示与清空：喂两条假命中，断言文案/行数/按钮在；不点重推（bridge 只读会拒绝） */
+  await page.evaluate(() => window.__flow.hits.load([
+    { ts: 1766280000000, rid: 'manong|blocked', assignee: 'manong', kind: 'blocked', key: 't_b:blocked', taskId: 't_b', text: '任务 B 阻塞了', tone: 'bad' },
+    { ts: 1766279000000, rid: '|done', assignee: '', kind: 'done', key: 't_a|done', taskId: 't_a', text: '任务 A 完成', tone: 'ok' },
+  ]));
+  const sub = await text('#hitSub');
+  const rows = await page.evaluate(() => [...document.querySelectorAll('#hitList .ahrow')].map(r => r.textContent));
+  const btns = await page.locator('#hitList .ahrow').first().locator('button').count();
+  await shot('07b-alert-hits');
+  let ok = sub === '规则命中历史 · 共 2 条（最多保留 200 条）'
+    && rows.length === 2 && rows[0].includes('manong · 阻塞') && rows[0].includes('任务 B 阻塞了')
+    && rows[1].includes('任意 · 完成') && btns === 2;
+  await page.evaluate(() => window.__flow.hits.clear());
+  const sub2 = await text('#hitSub');
+  const empty = await text('#hitList');
+  if (!ok || sub2 !== '规则命中历史 · 共 0 条（最多保留 200 条）' || !empty.includes('还没有命中')) {
+    throw new Error('规则命中历史断言失败 ' + JSON.stringify({ sub, sub2, rows, btns, empty }));
+  }
+  return { sub, rows: rows.length, btns };
+});
+
 await step('动态与提醒：关闭', async () => {
   await click('#alertX');
   await page.waitForSelector('#alertMask', { state: 'hidden', timeout: 5000 });

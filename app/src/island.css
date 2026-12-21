@@ -76,6 +76,9 @@ button{font:inherit;color:inherit}
 /* 报错会话：红色「!」徽标 + 数字 */
 .sum .bang{width:12px;height:12px;flex:none;border-radius:50%;background:var(--err);color:#fff;font-size:8.5px;font-weight:800;line-height:12px;text-align:center}
 .sum .cnt.errc b{color:var(--err)}
+/* 卡死雷达：疑似卡死数（琥珀色 ⏱ + 数字） */
+.sum .cnt.stk b{color:#b4713a}
+.sum .cnt.stk .warn-ic{font-size:10px;line-height:1;flex:none}
 .chev{
   width:26px; height:26px; flex:none; border:0; border-radius:50%; background:transparent;
   display:grid; place-items:center; cursor:pointer; color:var(--text-3);

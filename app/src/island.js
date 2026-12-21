@@ -4,6 +4,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { liveGroupsHtml, esc } from './live-ui.js';
 import { islandSummary, ringGeometry, trayTitle, RING_SMALL_R, RING_BIG_R } from './island-core.js';
+import { stallPrefsGet } from './stall.js';
 
 /* FlowLens 灵动岛：置顶悬浮小条 + 展开面板
  * · 胶囊：完成进度环（done/total）+ 执行中数量 + 当前执行任务标题 + 阻塞 / 报错小圆点
@@ -22,6 +23,7 @@ let expanded = false;
 let active = false;
 let data = null;        // list_live 返回（活动会话）
 let flow = null;        // get_flow 返回（当前看板 / 项目）
+let stall = null; /* stall_scan 报告（卡死雷达） */
 let sel = null;         // { board, project } 当前跟随的看板 / 项目
 let selFor = null;      // sel 按哪份 fl.v1 选择（board|project）解析来的；null = 尚未解析成功（下拍重试）
 let polling = false;
@@ -141,6 +143,7 @@ function renderPill(s) {
     parts.push('<span class="cnt" title="' + s.runningLive + ' 个活动会话运行中"><i class="ld run pulse"></i><b>' + s.runningLive + '</b><span class="run-t">运行中</span></span>');
   }
   if (s.blocked > 0) parts.push('<span class="cnt blk" title="' + s.blocked + ' 个任务阻塞，等人工处理"><i class="bd"></i><b>' + s.blocked + '</b></span>');
+  if (s.stuck > 0) parts.push('<span class="cnt stk" title="' + s.stuck + ' 个任务疑似卡死 / 孤儿 run（卡死雷达）"><span class="warn-ic">⏱</span><b>' + s.stuck + '</b></span>');
   if (s.err > 0) parts.push('<span class="cnt errc" title="' + s.err + ' 个活动会话报错"><span class="bang">!</span><b>' + s.err + '</b></span>');
   let head;
   if (s.curTitle) {
@@ -163,6 +166,8 @@ function renderPhead(s) {
   if (s.blocked > 0) bits.push('<span class="warn">阻塞 ' + s.blocked + '</span>');
   if (s.zombie > 0) bits.push('<span class="warn">僵尸认领 ' + s.zombie + '</span>');
   if (s.err > 0) bits.push('<span class="warn">报错会话 ' + s.err + '</span>');
+  if (s.stuck > 0) bits.push('<span class="warn">疑似卡死 ' + s.stuck + '</span>');
+  if (s.slow > 0) bits.push('<span class="warn">偏慢 ' + s.slow + '</span>');
   if (s.runningLive > 0) bits.push('<span>活动会话 ' + s.runningLive + '</span>');
   if (!bits.length) bits.push('<span>空闲 · 无执行中任务</span>');
   $phText.innerHTML =
@@ -176,7 +181,7 @@ function syncTrayTitle() {
 }
 
 function render(s) {
-  s = s || islandSummary(flow, data);
+  s = s || islandSummary(flow, data, stall);
   renderPill(s);
   renderPhead(s);
   syncTrayTitle();
@@ -187,7 +192,7 @@ function render(s) {
 /* 帧签名：摘要数字 / 标题 / 会话列表任一变化才重绘（不用把整份 flow 序列化，太大） */
 function sigOf(s) {
   return [
-    s.hasFlow, s.done, s.total, s.running, s.runningLive, s.blocked, s.zombie, s.err,
+    s.hasFlow, s.done, s.total, s.running, s.runningLive, s.blocked, s.zombie, s.err, s.stuck, s.slow,
     s.curTitle, s.curId, JSON.stringify(data || {})
   ].join('|');
 }
@@ -213,7 +218,13 @@ async function refresh() {
     ]);
     if (liveRes != null) data = liveRes;
     if (flowRes != null) flow = flowRes;
-    const s = islandSummary(flow, data);
+    /* 卡死雷达（FlowLens-51）：灵动岛胶囊显示卡死数；远程模式不扫（main 窗口会写 fl.remote），失败保留上一帧 */
+    if (sel && localStorage.getItem('fl.remote') !== '1') {
+      const P = stallPrefsGet();
+      try { stall = await invoke('stall_scan', { board: sel.board, slowSecs: P.slowSecs, stallSecs: P.stallSecs }).catch(() => stall); }
+      catch (e) { /* 保留上一帧 */ }
+    } else if (sel) { stall = null; }
+    const s = islandSummary(flow, data, stall);
     const sig = sigOf(s);
     if (sig !== lastSig) { lastSig = sig; render(s); }
   } catch (e) {

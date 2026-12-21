@@ -2,6 +2,7 @@ import './styles.css';
 import './live.css';
 import { startConstellation } from './stars.js';
 import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import { liveCounts, liveGroupsHtml } from './live-ui.js';
 import { exportDiagram, exportSvg, exportMarkdown, exportMermaid, exportCsv, exportHtml, htmlFileName } from './export.js';
 import { computeInsights, computeBottlenecks, fmtDur as fmtDurMs, aggregateUsage, fmtTokens, fmtCost, fmtChipCost, sumCostUsd, criticalPathSet } from './insights.js';
@@ -44,6 +45,7 @@ import { buildTimeline as buildReplayTimeline, replayRange, snapshotAt, recentAt
 import { QUERY_TARGETS, queryTemplates, queryTemplate, querySummary, queryErrorText, queryCsv, queryCsvName, queryHint, queryColKind, queryHistAdd } from './query.js';
 import { parseSearch, matchSearch, searchSummary, searchSuggest } from './searchops.js';
 import { auditSummary, auditRow, auditCsv, auditCsvName } from './audit.js';
+import { parseHits, appendHits, hitRuleLabel, repushText, HITS_KEY } from './rulehist.js';
 
 /* ---------- tiny dom helpers ---------- */
 const $ = (s, r) => (r || document).querySelector(s);
@@ -95,7 +97,9 @@ function setTrendDays(d) {
 /* ---------- 保存视图 / 关注任务 / 跨项目搜索（全在本机，不写 Hermes） ---------- */
 let VIEWS = [], WATCH = [], GS_ROWS = [], GS_HITS = [], gsLoading = false, gsCache = null, gsToken = 0;
 let RULES = [], SNAPS = [];
+let HITS = []; /* 规则命中历史（FlowLens-51，本机 localStorage，最多 200 条） */
 try { RULES = parseRules(localStorage.getItem(RULES_KEY) || '[]'); } catch (e) { RULES = []; }
+try { HITS = parseHits(localStorage.getItem(HITS_KEY) || '[]'); } catch (e) { HITS = []; }
 try { SNAPS = parseSnapshots(localStorage.getItem(SNAPSHOTS_KEY) || '[]'); } catch (e) { SNAPS = []; }
 try { VIEWS = parseViews(localStorage.getItem(VIEWS_KEY) || '[]'); } catch (e) { VIEWS = []; }
 try { WATCH = parseWatch(localStorage.getItem(WATCH_KEY) || '[]'); } catch (e) { WATCH = []; }
@@ -181,10 +185,12 @@ function processAlerts(prevNodes, nextNodes, prevAtMs, nowMs) {
   pushNotifyFor(newOnes); /* webhook 外发有自己的开关，不受下面「系统通知」开关影响 */
   if (!alertsEnabled) return;
   const hits = matchRules(newOnes, RULES);
+  if (hits.length) { HITS = appendHits(HITS, hits, nowMs); saveHits(); const hm = $('#alertMask'); if (hm && !hm.hidden) renderHits(); }
   const hitKeys = new Set(hits.map(h => h.alert.key));
   hits.slice(0, 3).forEach(h => invoke('system_notify', {
     title: 'FlowLens 规则 · ' + (h.rule.assignee || '任意') + ' · ' + (ALERT_KINDS[h.rule.kind] || h.rule.kind),
-    body: h.alert.text
+    body: h.alert.text,
+    id: h.alert.id || ''
   }).catch(() => {}));
   const rest = newOnes.filter(a => !hitKeys.has(a.key));
   if (document.hasFocus()) {
@@ -192,7 +198,7 @@ function processAlerts(prevNodes, nextNodes, prevAtMs, nowMs) {
     const n = newOnes.length;
     toast((hits.length ? '规则命中 ' : '新动态 ') + (n > 1 ? n + ' 条：' : '') + first.text + (n > 1 ? ' 等' : ''));
   } else {
-    rest.slice(0, 3).forEach(a => invoke('system_notify', { title: 'FlowLens · ' + (ALERT_KINDS[a.kind] || '动态'), body: a.text }).catch(() => {}));
+    rest.slice(0, 3).forEach(a => invoke('system_notify', { title: 'FlowLens · ' + (ALERT_KINDS[a.kind] || '动态'), body: a.text, id: a.id || '' }).catch(() => {}));
     if (rest.length > 3) invoke('system_notify', { title: 'FlowLens', body: '另有 ' + (rest.length - 3) + ' 条新动态' }).catch(() => {});
   }
 }
@@ -212,6 +218,23 @@ function renderAlerts() {
     if (a.id && NM.has(a.id)) jumpToNode(a.id); else toast('该任务不在当前项目中');
   }));
 }
+function saveHits() { try { localStorage.setItem(HITS_KEY, JSON.stringify(HITS)); } catch (_) {} }
+function hitTime(ts) {
+  const d = new Date(Number(ts) || 0); const p = x => String(x).padStart(2, '0');
+  return p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+}
+function renderHits() {
+  const sub = $('#hitSub'); if (sub) sub.textContent = '规则命中历史 · 共 ' + HITS.length + ' 条（最多保留 200 条）';
+  const box = $('#hitList'); if (!box) return;
+  if (!HITS.length) { box.innerHTML = '<div class="ahempty">还没有命中：自定义规则（上方）命中新动态时会在这里留一条，可重推和定位。</div>'; return; }
+  box.innerHTML = HITS.slice(0, 30).map((h, i) =>
+    '<div class="ahrow"><span class="aht">' + esc(hitTime(h.ts)) + '</span>' +
+    '<span class="ahk">' + esc(hitRuleLabel(h)) + '</span>' +
+    '<span class="ahtxt" title="' + esc(h.text) + '">' + esc(h.text) + '</span>' +
+    '<button class="btn sm" data-hrep="' + i + '" title="再发一次系统通知">重推</button>' +
+    '<button class="btn sm" data-hloc="' + i + '" title="定位到该任务">定位</button></div>'
+  ).join('');
+}
 function openAlerts() {
   closeMenu();
   alertUnread = 0; saveAlerts(); updateBell();
@@ -230,6 +253,7 @@ function openAlerts() {
   if (sub) sub.textContent = '最近的任务状态变化（保存在本机） · 共 ' + ALERTS.length + ' 条';
   renderAlerts();
   renderRules();
+  renderHits();
   $('#alertMask').hidden = false;
   const rw = $('#ruleWho'); if (rw) setTimeout(() => rw.focus(), 0);
 }
@@ -2234,6 +2258,22 @@ function bind() {
   $('#alertClear').addEventListener('click', () => { ALERTS = []; alertUnread = 0; saveAlerts(); updateBell(); renderAlerts(); toast('动态记录已清空'); });
   $('#ruleAdd').addEventListener('click', addRuleFromForm);
   $('#ruleWho').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); addRuleFromForm(); } });
+  $('#hitList').addEventListener('click', e => {
+    const rp = e.target.closest('[data-hrep]');
+    if (rp) {
+      const h = HITS[+rp.dataset.hrep]; const t = repushText(h);
+      if (!t) { toast('这条记录没有摘要，推不了'); return; }
+      invoke('system_notify', { title: t.title, body: t.body, id: h.taskId || '' }).then(() => toast('已重推：' + t.title)).catch(err => toast('重推失败：' + msgOf(err)));
+      return;
+    }
+    const lc = e.target.closest('[data-hloc]');
+    if (lc) {
+      const h = HITS[+lc.dataset.hloc]; if (!h) return;
+      closeAlerts();
+      if (h.taskId && NM.has(h.taskId)) jumpToNode(h.taskId); else toast(h.taskId ? '该任务不在当前项目里' : '这条记录没有任务号');
+    }
+  });
+  $('#hitClear').addEventListener('click', () => { HITS = []; saveHits(); renderHits(); toast('规则命中历史已清空'); });
   $('#ruleList').addEventListener('click', e => {
     const del = e.target.closest('[data-rdel]');
     if (del) { RULES = removeRule(RULES, del.dataset.rdel); saveRules(); renderRules(); toast('规则已删除'); return; }
@@ -2307,6 +2347,7 @@ function bind() {
   $('#newTaskBody').addEventListener('keydown', e => { if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); submitNewTask(); } });
   $('#connX').addEventListener('click', closeConn);
   bindAuditUi();
+  bindLocate();
   $('#connCancel').addEventListener('click', closeConn);
   $('#connMask').addEventListener('pointerdown', e => { if (e.target === $('#connMask')) closeConn(); });
   document.querySelectorAll('#connModal .mode').forEach(b => b.addEventListener('click', () => { connMode = b.dataset.mode === 'remote' ? 'remote' : 'local'; syncConnMode(); }));
@@ -3270,6 +3311,19 @@ async function loadAudit() {
   const wrap = $('.auditwrap'); if (wrap) wrap.classList.toggle('none', !list.length);
   if (statEl) statEl.title = list.length > 50 ? '表格只显示最近 50 条，导出含全部 ' + list.length + ' 条' : '';
 }
+/* 通知点击定位（FlowLens-51）：后端原生通知被点击时 emit `fl:locate`（payload=任务 id），
+   这里把该任务在画布上定位并打开抽屉；浏览器走查（无 Tauri 事件通道）静默忽略。 */
+function bindLocate() {
+  try {
+    const p = listen('fl:locate', ev => {
+      const id = ev && ev.payload != null ? String(ev.payload) : '';
+      if (!id) return;
+      if (NM.has(id)) { closeAlerts(); jumpToNode(id); toast('已定位到 ' + id); }
+      else toast('任务 ' + id + ' 不在当前项目里');
+    });
+    if (p && p.catch) p.catch(() => {});
+  } catch (_) { /* 非 Tauri 环境 */ }
+}
 function bindAuditUi() {
   const rb = $('#auditReload');
   if (rb) rb.addEventListener('click', async () => { await loadAudit(); toast('审计已刷新'); });
@@ -3656,6 +3710,7 @@ function renderConnBadge(mode) {
   const b = $('#connTxt'), btn = $('#connBtn'), src = $('#srcTxt');
   const remote = mode === 'remote';
   CUR_MODE = remote ? 'remote' : 'local'; /* 远程只读：不外发通知、设置里不显示通知区块 */
+  try { localStorage.setItem('fl.remote', remote ? '1' : '0'); } catch (_) {} /* 灵动岛据此决定要不要扫卡死雷达（远程只读不扫） */
   if (b) b.textContent = remote ? '远程' : '本地';
   if (btn) {
     btn.classList.toggle('remote', remote);
@@ -5116,5 +5171,6 @@ function bindQueryUi() {
 
 window.__flow = { st: st, L: () => L, fit: fit, selectNode: selectNode, relayout: relayout, focusRunning: focusRunning, poll: poll, pollNow: refreshNow, poller: poller, openPollMenu: openPollMenu, exportPng: exportPng, exportSvgDiagram: exportSvgDiagram, exportMarkdownReport: exportMarkdownReport, exportMermaidDiagram: exportMermaidDiagram, exportCsvTable: exportCsvTable, exportHtmlReport: exportHtmlReport, openInsights: openInsights, closeInsights: closeInsights, openAlerts: openAlerts, openStall: openStall, closeStall: closeStall, pollStall: pollStall, pollFailsig: pollFailsig, focusFailGroup: focusFailGroup, clearFocus: clearFocus, openPortfolio: openPortfolio, jumpToNode: jumpToNode, setMinimap: setMinimap, setView: setView, renderTimeline: renderTimeline, setLayout: setLayout, generateBrief: generateBrief, maybeAutoBrief: maybeAutoBrief, replay: { enter: enterReplay, exit: exitReplay, seek: replaySeek, toggle: replayToggle, timeline: () => RP.timeline, snap: () => RP.snap, state: () => ({ on: RP.on, t: RP.t, playing: RP.playing, speed: RP.speed, min: RP.range.min, max: RP.range.max, n: RP.timeline.length }) }, search: { parse: parseSearch, match: (n, q) => matchSearch(n, parseSearch(q)), summary: q => searchSummary(parseSearch(q)) },
   audit: { list: () => AUDIT_LIST, reload: loadAudit },
+  hits: { list: () => HITS, clear: () => { HITS = []; saveHits(); renderHits(); }, render: renderHits, load: arr => { HITS = parseHits(arr); renderHits(); } },
   query: { open: openQuery, close: closeQuery, run: runQueryNow, state: () => ({ open: !!($('#queryMask') && !$('#queryMask').hidden), target: queryTarget(), res: QRES }) }, lkState: () => ({ dragging: !!LK, pop: LKC ? { kind: LKC.kind, parent: LKC.parent, child: LKC.child, busy: LKC.busy, err: LKC.err } : null }), get data() { return D; } };
 boot();
