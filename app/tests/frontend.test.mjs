@@ -533,10 +533,36 @@ test('设置页：连接 Hermes + Harness 接入（Codex / DeepSeek），且不�
   assert.ok(html.includes('id="harnessList"') && html.includes('id="harnessSave"') && html.includes('id="harnessProbe"'));
   for (const cmd of ['get_harness_settings', 'probe_harness', 'save_harness_settings']) assert.ok(js.includes(cmd), cmd);
   assert.ok(js.includes('hCodexEn') && js.includes('hDeepKeys') && js.includes('hLocalEn'));
-  const pane = html.slice(html.indexOf('id="paneHarness"'), html.indexOf('id="footHarness"'));
+  // 切片只到 Harness 面板结束：其后是「通知」面板（webhook URL 按需求用密码框，不属于 Harness 的 API Key）
+  const pane = html.slice(html.indexOf('id="paneHarness"'), html.indexOf('id="paneNotify"'));
   assert.ok(!/<input[^>]*type="password"/.test(pane), 'Harness 面板不得收集口令 / API Key');
   assert.ok(css.includes('.hcard') && css.includes('.stabrow'));
   assert.ok(fs.readFileSync(new URL('../src/live-ui.js', import.meta.url), 'utf8').includes("codex: 'Codex'"));
+});
+
+test('设置页「通知」区：webhook 配置只走本机命令，不落 localStorage / 不打印', () => {
+  const fs = require('node:fs');
+  const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const js = fs.readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
+  const css = fs.readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  assert.ok(html.includes('data-stab="notify"') && html.includes('id="paneNotify"') && html.includes('id="footNotify"'));
+  for (const id of ['ntEnabled', 'ntKind', 'ntUrl', 'ntQuietStart', 'ntQuietEnd', 'ntMinInt', 'ntSave', 'ntTest']) {
+    assert.ok(html.includes(`id="${id}"`), id);
+  }
+  assert.ok(/<input[^>]*id="ntUrl"[^>]*type="password"/.test(html), 'webhook URL 要用密码输入框');
+  assert.ok(html.includes('value="feishu"') && html.includes('value="dingtalk"') && html.includes('value="generic"'), '渠道下拉：飞书 / 钉钉 / 通用');
+  for (const cmd of ["invoke('notify_get')", "invoke('notify_set'", "invoke('notify_test'", "invoke('notify_send'"]) {
+    assert.ok(js.includes(cmd), cmd);
+  }
+  assert.ok(js.includes('pushNotifyFor(newOnes)'), '新告警才考虑外发');
+  const pStart = js.indexOf('function processAlerts(');
+  const pGate = js.indexOf('if (!alertsEnabled) return;', pStart);
+  assert.ok(pStart > 0 && pGate > pStart && js.slice(pStart, pGate).includes('pushNotifyFor(newOnes)'), '外发要在「系统通知」开关之前判定，受自己的开关管');
+  assert.ok(js.includes('NOTIFY_SENT_KEY') && js.includes('DET.detached') && js.includes("CUR_MODE === 'remote'"), '抑制记录 / 独立窗口 / 远程模式都要挡住外发');
+  // url 属凭据：不许把 webhook 地址写进浏览器存储或打印到控制台
+  assert.ok(!/localStorage\.setItem\([^)]*(NOTIFY_CFG|ntUrl|\.url)/.test(js), 'url 不得写入 localStorage');
+  assert.ok(!/console\.\w+\([^)]*(NOTIFY_CFG|ntUrl|\.url)/.test(js), 'url 不得打印到控制台');
+  assert.ok(css.includes('.ntgrid') && css.includes('.ntip'));
 });
 
 test('窗口：默认尺寸加大、顶栏按钮不压缩换行、几何记忆（window.json）', () => {

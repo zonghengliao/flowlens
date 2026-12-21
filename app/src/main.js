@@ -18,6 +18,7 @@ import { computeLayout, edgePath, LAYOUT_MODES, LAYOUT_LABELS, normalizeLayoutMo
 import { applyFilters, matchFilter, normalizeFilter, isFilterActive, filterCount, filterSummary, filterEq, PRIORITY_OPTIONS, DAY_OPTIONS, FAILURE_OPTIONS } from './filters.js';
 import { parseDetached, boardWindowPayload, detachedTitle, detachHint } from './windows.js';
 import { POLL_KEY, DEFAULT_POLL_MS, normalizePollMs, isPollPaused, pollLabel, pollButtonText, pollTitle, pollMenuItems, createPoller } from './poll.js';
+import { NOTIFY_SENT_KEY, NOTIFY_TITLE, NOTIFY_TEST_TEXT, normalizeNotify, notifyCfgFromForm, parseSent, collectPushes, alertNotifyText } from './notify.js';
 
 /* ---------- tiny dom helpers ---------- */
 const $ = (s, r) => (r || document).querySelector(s);
@@ -109,6 +110,27 @@ function addRuleFromForm() {
   saveRules(); renderRules(); who.value = ''; who.focus();
   toast('已添加规则：' + ruleText(rule));
 }
+/* ---------- 告警外发（webhook）：前端做静默时段 + 最小间隔抑制，Rust 侧负责真正发 HTTP ---------- */
+let NOTIFY_CFG = normalizeNotify(null); /* 通知配置只在内存（url 属凭据，不写 localStorage） */
+let CUR_MODE = 'local';                 /* 当前数据源模式：'remote' 只读（不外发，设置里不显示通知区块） */
+function readSentRaw() { try { return localStorage.getItem(NOTIFY_SENT_KEY) || ''; } catch (_) { return ''; } }
+function saveSentMap(map) { try { localStorage.setItem(NOTIFY_SENT_KEY, JSON.stringify(map)); } catch (_) {} }
+/* 只对新告警考虑外发；失败静默（warn 里不带 url / 配置） */
+function pushNotifyFor(newOnes) {
+  if (!isTauri || DET.detached) return;  /* 独立窗口只读展示，外发由主窗口负责，避免同一条告警推两遍 */
+  if (CUR_MODE === 'remote') return;     /* 远程模式只读：不外发 */
+  if (!NOTIFY_CFG || !NOTIFY_CFG.enabled) return;
+  try {
+    const r = collectPushes(newOnes, NOTIFY_CFG, Date.now(), parseSent(readSentRaw()));
+    if (!r.push.length) return;
+    saveSentMap(r.sent);
+    for (const a of r.push) {
+      const text = alertNotifyText(a);
+      if (!text) continue;
+      invoke('notify_send', { title: NOTIFY_TITLE, text }).catch(e => console.warn('通知外发失败：' + msgOf(e)));
+    }
+  } catch (e) { console.warn('通知外发跳过：' + msgOf(e)); }
+}
 function processAlerts(prevNodes, nextNodes, prevAtMs, nowMs) {
   const fresh = diffAlerts(prevNodes, nextNodes, { now: nowMs, prevNow: prevAtMs || nowMs, staleMinutes: alertStaleMin });
   if (!fresh.length) return;
@@ -118,6 +140,7 @@ function processAlerts(prevNodes, nextNodes, prevAtMs, nowMs) {
   if (!newOnes.length) { saveAlerts(); return; }
   alertUnread += newOnes.length;
   saveAlerts(); updateBell();
+  pushNotifyFor(newOnes); /* webhook 外发有自己的开关，不受下面「系统通知」开关影响 */
   if (!alertsEnabled) return;
   const hits = matchRules(newOnes, RULES);
   const hitKeys = new Set(hits.map(h => h.alert.key));
@@ -1586,10 +1609,21 @@ function bind() {
   document.querySelectorAll('#connModal .mode').forEach(b => b.addEventListener('click', () => { connMode = b.dataset.mode === 'remote' ? 'remote' : 'local'; syncConnMode(); }));
   $('#connTestBtn').addEventListener('click', testConn);
   $('#connSave').addEventListener('click', saveConn);
-  document.querySelectorAll('#connModal .stab').forEach(b => b.addEventListener('click', () => setSettingsTab(b.dataset.stab === 'harness' ? 'harness' : 'conn')));
+  document.querySelectorAll('#connModal .stab').forEach(b => b.addEventListener('click', () => {
+    const t = b.dataset.stab;
+    setSettingsTab(t === 'harness' ? 'harness' : (t === 'notify' ? 'notify' : 'conn'));
+  }));
   $('#harnessProbe').addEventListener('click', probeHarnessDraft);
   $('#harnessCancel').addEventListener('click', closeConn);
   $('#harnessSave').addEventListener('click', saveHarness);
+  $('#ntSave').addEventListener('click', saveNotify);
+  $('#ntTest').addEventListener('click', testNotify);
+  $('#ntCancel').addEventListener('click', closeConn);
+  $('#ntMinInt').addEventListener('keydown', e => { if (e.key === 'Enter') saveNotify(); });
+  ['#ntUrl', '#ntQuietStart', '#ntQuietEnd'].forEach(sel => {
+    const el = $(sel);
+    if (el) el.addEventListener('keydown', e => { if (e.key === 'Enter') testNotify(); });
+  });
   $('#connUrl').addEventListener('keydown', e => { if (e.key === 'Enter') $('#connToken').focus(); });
   $('#connToken').addEventListener('keydown', e => { if (e.key === 'Enter') testConn(); });
   $('#liveBtn').addEventListener('click', () => toggleLive());
@@ -2304,6 +2338,7 @@ function openConn() {
   if (!isTauri) return;
   invoke('get_settings').then(s => {
     connMode = s.mode === 'remote' ? 'remote' : 'local';
+    CUR_MODE = connMode;
     $('#connUrl').value = s.url || '';
     $('#connToken').value = '';
     $('#connToken').placeholder = s.hasToken ? '已保存 · 留空则沿用现有令牌' : 'Dashboard session token';
@@ -2314,16 +2349,23 @@ function openConn() {
     syncConnMode();
     setSettingsTab('conn');
     loadHarness();
+    loadNotifyForm();
     $('#connMask').hidden = false;
     setTimeout(() => { if (connMode === 'remote') $('#connUrl').focus(); }, 40);
   }).catch(e => toast('读取连接设置失败：' + msgOf(e)));
 }
-function closeConn() { $('#connMask').hidden = true; }
+function closeConn() {
+  $('#connMask').hidden = true;
+  /* webhook 地址属凭据：关窗即清空输入框，下次打开重新从本机配置回填 */
+  const nu = $('#ntUrl'); if (nu) nu.value = '';
+  ntMsg('', null);
+}
 function syncConnMode() {
   document.querySelectorAll('#connModal .mode').forEach(b => b.classList.toggle('on', b.dataset.mode === connMode));
   $('#connFields').style.display = connMode === 'remote' ? '' : 'none';
   $('#connTestBtn').style.display = connMode === 'remote' ? '' : 'none';
   $('#connTest').hidden = true;
+  syncNotifyVisibility();
 }
 function connTestLine(ok, msg) {
   const el = $('#connTest');
@@ -2354,23 +2396,107 @@ async function saveConn() {
   } catch (e) { connTestLine(false, '✗ ' + msgOf(e)); }
   finally { $('#connSave').disabled = false; }
 }
-/* ---------- 设置 · Harness 接入（Codex / DeepSeek / 本地模型） ---------- */
-let hDraft = null;      // 表单草稿 {codexEnabled, codexDir, deepseekEnabled, deepseekKeywords, localEnabled}
-let hStatus = null;     // 最近一次探测结果
-let hProbeTimer = 0, hProbing = false;
-
+/* ---------- 设置 · 通知（告警外发 webhook） ---------- */
+let settingsTab = 'conn';
+/* 只有「当前已保存的是本机模式」且「草稿没切到远程」才显示通知区（后端 notify_set/notify_test/notify_send 都有本机模式守卫） */
+function notifySectionAllowed() { return CUR_MODE !== 'remote' && connMode !== 'remote'; }
+function ntMsg(text, ok) {
+  const el = $('#ntMsg'); if (!el) return;
+  if (!text) { el.hidden = true; el.className = 'testres'; el.textContent = ''; return; }
+  el.hidden = false;
+  el.className = 'testres ' + (ok === null || ok === undefined ? '' : (ok ? 'ok' : 'bad'));
+  el.textContent = text;
+}
+function syncNotifyVisibility() {
+  const show = notifySectionAllowed();
+  const stab = $('#stabNotify'); if (stab) stab.style.display = show ? '' : 'none';
+  if (!show && settingsTab === 'notify') setSettingsTab('conn');
+}
+function notifyFormDraft() {
+  return {
+    enabled: !!($('#ntEnabled') && $('#ntEnabled').checked),
+    url: ($('#ntUrl') && $('#ntUrl').value) || '',
+    kind: ($('#ntKind') && $('#ntKind').value) || 'feishu',
+    quietStart: ($('#ntQuietStart') && $('#ntQuietStart').value) || '',
+    quietEnd: ($('#ntQuietEnd') && $('#ntQuietEnd').value) || '',
+    minIntervalSec: ($('#ntMinInt') && $('#ntMinInt').value) || ''
+  };
+}
+function fillNotifyForm(cfg) {
+  const c = normalizeNotify(cfg);
+  const en = $('#ntEnabled'), kind = $('#ntKind'), url = $('#ntUrl');
+  const qs = $('#ntQuietStart'), qe = $('#ntQuietEnd'), mi = $('#ntMinInt');
+  if (en) en.checked = c.enabled;
+  if (kind) kind.value = c.kind;
+  if (url) url.value = c.url;
+  if (qs) qs.value = c.quietStart;
+  if (qe) qe.value = c.quietEnd;
+  if (mi) mi.value = String(c.minIntervalSec);
+  ntMsg('', null);
+}
+async function loadNotifyCfg() {
+  if (!isTauri) return NOTIFY_CFG;
+  try { NOTIFY_CFG = normalizeNotify(await invoke('notify_get')); }
+  catch (e) { console.warn('读取通知配置失败（按未启用处理）：' + msgOf(e)); }
+  return NOTIFY_CFG;
+}
+async function loadNotifyForm() {
+  if (!isTauri || !notifySectionAllowed()) return;
+  try { NOTIFY_CFG = normalizeNotify(await invoke('notify_get')); fillNotifyForm(NOTIFY_CFG); }
+  catch (e) { ntMsg('读取通知设置失败：' + msgOf(e), false); }
+}
+async function saveNotify() {
+  if (!notifySectionAllowed()) { ntMsg('远程模式只读：切到本地模式并保存后才能保存通知配置', false); return; }
+  const r = notifyCfgFromForm(notifyFormDraft());
+  if (r.error) { ntMsg(r.error, false); return; }
+  const btn = $('#ntSave'); btn.disabled = true;
+  ntMsg('正在保存通知设置…', null);
+  try {
+    await invoke('notify_set', { cfg: r.cfg });
+    NOTIFY_CFG = normalizeNotify(r.cfg);
+    fillNotifyForm(NOTIFY_CFG);
+    ntMsg('✓ 已保存到本机 settings.json（权限 600），不写浏览器存储', true);
+    toast('通知设置已保存');
+  } catch (e) { ntMsg('✗ ' + msgOf(e), false); }
+  finally { btn.disabled = false; }
+}
+async function testNotify() {
+  if (!notifySectionAllowed()) { ntMsg('远程模式只读：切到本地模式并保存后才能发送测试通知', false); return; }
+  const r = notifyCfgFromForm(notifyFormDraft());
+  if (r.error) { ntMsg(r.error, false); return; }
+  if (!r.cfg.url) { ntMsg('先填写 Webhook URL，再发送测试通知', false); return; }
+  const btn = $('#ntTest'); btn.disabled = true;
+  ntMsg('正在发送测试通知…', null);
+  /* 测试用当前填写的内容（不落盘、不要求已启用）：临时按启用口径送后端，地址为空/非法会得到明确中文报错 */
+  const cfg = Object.assign({}, r.cfg, { enabled: true });
+  try {
+    await invoke('notify_test', { cfg, text: NOTIFY_TEST_TEXT });
+    ntMsg('✓ 测试通知已发送，请查看群消息（配置未保存，记得点保存）', true);
+    toast('测试通知已发送');
+  } catch (e) { ntMsg('✗ ' + msgOf(e), false); }
+  finally { btn.disabled = false; }
+}
 function setSettingsTab(tab) {
-  const harness = tab === 'harness';
+  if (tab !== 'conn' && tab !== 'harness' && tab !== 'notify') tab = 'conn';
+  if (tab === 'notify' && !notifySectionAllowed()) tab = 'conn';
+  settingsTab = tab;
   document.querySelectorAll('#connModal .stab').forEach(b => {
     const on = b.dataset.stab === tab;
     b.classList.toggle('on', on);
     b.setAttribute('aria-selected', on ? 'true' : 'false');
   });
-  $('#paneConn').hidden = harness;
-  $('#paneHarness').hidden = !harness;
-  $('#footConn').hidden = harness;
-  $('#footHarness').hidden = !harness;
+  $('#paneConn').hidden = tab !== 'conn';
+  $('#paneHarness').hidden = tab !== 'harness';
+  $('#paneNotify').hidden = tab !== 'notify';
+  $('#footConn').hidden = tab !== 'conn';
+  $('#footHarness').hidden = tab !== 'harness';
+  $('#footNotify').hidden = tab !== 'notify';
 }
+/* ---------- 设置 · Harness 接入（Codex / DeepSeek / 本地模型） ---------- */
+let hDraft = null;      // 表单草稿 {codexEnabled, codexDir, deepseekEnabled, deepseekKeywords, localEnabled}
+let hStatus = null;     // 最近一次探测结果
+let hProbeTimer = 0, hProbing = false;
+
 function adapterOf(id) {
   return hStatus && hStatus.adapters ? hStatus.adapters.find(a => a.id === id) : null;
 }
@@ -2487,6 +2613,7 @@ async function saveHarness() {
 function renderConnBadge(mode) {
   const b = $('#connTxt'), btn = $('#connBtn'), src = $('#srcTxt');
   const remote = mode === 'remote';
+  CUR_MODE = remote ? 'remote' : 'local'; /* 远程只读：不外发通知、设置里不显示通知区块 */
   if (b) b.textContent = remote ? '远程' : '本地';
   if (btn) {
     btn.classList.toggle('remote', remote);
@@ -2616,6 +2743,7 @@ async function boot() {
     showFatal('这个页面要跑在 FlowLens 桌面应用里（Tauri 运行时不可用）。');
     return;
   }
+  await loadNotifyCfg(); /* 通知配置（本机 settings.json）就位后再起轮询，避免首轮告警漏推 / 误推 */
   await initData(true);
 }
 

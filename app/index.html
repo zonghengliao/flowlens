@@ -133,13 +133,14 @@
     <div class="mh">
       <div>
         <div class="mt" id="connTitle">设置</div>
-        <div class="ms">连接 Hermes 数据源 · Harness 接入（Codex / DeepSeek）</div>
+        <div class="ms">连接 Hermes 数据源 · Harness 接入（Codex / DeepSeek）· 告警外发通知</div>
       </div>
       <button class="mx" id="connX" title="关闭 (Esc)">×</button>
     </div>
     <div class="stabrow" aria-label="设置分区">
       <button class="stab on" data-stab="conn" title="连接 Hermes">连接 Hermes</button>
       <button class="stab" data-stab="harness" title="Harness 接入">Harness 接入</button>
+      <button class="stab" data-stab="notify" id="stabNotify" title="告警外发通知（webhook）">通知</button>
     </div>
     <div class="mb" id="paneConn">
       <div class="modes">
@@ -167,6 +168,37 @@
       <div class="htip">只读接入：Harness 决定「活动会话」读取哪些来源、怎么贴标签，不写回任何数据，也<b>不需要 API Key</b>（FlowLens 不调用模型 API）。Codex 会话从本机 Codex 会话目录读取；DeepSeek 从 Hermes 会话库按模型名匹配。</div>
       <div class="hlist" id="harnessList"><div class="hempty">正在检测适配器…</div></div>
     </div>
+    <div class="mb" id="paneNotify" hidden>
+      <div class="nrow">
+        <label class="hsw"><input type="checkbox" id="ntEnabled"><b>启用告警外发通知</b></label>
+        <span class="nhint">新告警（开始执行 / 阻塞 / 僵尸认领 / 完成 / 返工 / 运行超时）时向 webhook 推送一条消息</span>
+      </div>
+      <div class="fields">
+        <label>渠道
+          <select id="ntKind">
+            <option value="feishu">飞书</option>
+            <option value="dingtalk">钉钉</option>
+            <option value="generic">通用 JSON</option>
+          </select>
+        </label>
+        <label>Webhook URL
+          <input id="ntUrl" type="password" placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/…" spellcheck="false" autocomplete="new-password">
+        </label>
+        <div class="ntgrid">
+          <label>静默开始
+            <input id="ntQuietStart" placeholder="22:00（留空不静默）" maxlength="5" inputmode="numeric" spellcheck="false" autocomplete="off">
+          </label>
+          <label>静默结束
+            <input id="ntQuietEnd" placeholder="08:00（可跨午夜）" maxlength="5" inputmode="numeric" spellcheck="false" autocomplete="off">
+          </label>
+          <label>最小重复间隔（秒）
+            <input id="ntMinInt" type="number" min="0" step="1" placeholder="300（0 = 不限制）" inputmode="numeric">
+          </label>
+        </div>
+      </div>
+      <div class="ntip">URL 里带机器人 token，属于凭据：只回显已保存在本机的值（settings.json，权限 600），<b>不写浏览器存储、不打印到日志</b>。静默时段按本机当前时间判断（起止都可留空）；同一告警在「最小重复间隔」内已推过就不再推。远程模式下只读，此区块不显示。</div>
+      <div class="testres" id="ntMsg" hidden></div>
+    </div>
     <div class="mf" id="footConn">
       <button class="btn" id="connTestBtn">测试连接</button>
       <div class="spacer"></div>
@@ -179,6 +211,12 @@
       <span class="hmsg" id="harnessMsg"></span>
       <button class="btn" id="harnessCancel">取消</button>
       <button class="btn primary" id="harnessSave">保存 Harness 设置</button>
+    </div>
+    <div class="mf" id="footNotify" hidden>
+      <button class="btn" id="ntTest" title="用当前填写的内容发一条测试通知（不保存、不要求已启用）">发送测试</button>
+      <div class="spacer"></div>
+      <button class="btn" id="ntCancel">取消</button>
+      <button class="btn primary" id="ntSave">保存</button>
     </div>
   </div>
 </div>
