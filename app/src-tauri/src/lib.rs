@@ -115,6 +115,116 @@ fn git_info(path: String) -> gitinfo::GitInfo {
     gitinfo::info(&path)
 }
 
+/* ---------- 多窗口：把某个看板 / 项目弹成独立窗口（只读展示，不写 Hermes） ---------- */
+
+/// 独立窗口 label 只保留 Tauri 允许的字符（字母数字 + `-` / `_`），过长截断，避免非法 label。
+fn window_label_part(s: &str) -> String {
+    let cleaned: String = s
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let t = cleaned.trim_matches('-').to_string();
+    if t.is_empty() {
+        "x".to_string()
+    } else {
+        t.chars().take(40).collect()
+    }
+}
+
+/// 独立窗口唯一 label：`win-{board}-{project-or-all}-{毫秒时间戳}`。
+fn board_window_label(board: &str, project: Option<&str>, now_ms: u128) -> String {
+    let b = window_label_part(board);
+    let p = project
+        .map(str::trim)
+        .filter(|x| !x.is_empty())
+        .map(window_label_part)
+        .unwrap_or_else(|| "all".to_string());
+    format!("win-{b}-{p}-{now_ms}")
+}
+
+/// 查询串百分号编码：只保留 RFC 3986 unreserved 字符（board/project 本身都是安全字符，
+/// 这里仍然编码，防止看板名里带中文/空格时 URL 拼坏）。
+fn encode_query(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.as_bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*b as char)
+            }
+            _ => out.push_str(&format!("%{:02X}", b)),
+        }
+    }
+    out
+}
+
+/// 独立窗口的初始页面地址（相对 app 根）：`index.html?board=<看板>&project=<项目id或空>&detached=1`。
+fn board_window_path(board: &str, project: Option<&str>) -> String {
+    let p = project.map(str::trim).unwrap_or("");
+    format!(
+        "index.html?board={}&project={}&detached=1",
+        encode_query(board.trim()),
+        encode_query(p)
+    )
+}
+
+/// 独立窗口标题：`FlowLens · {看板}`。
+fn board_window_title(board: &str) -> String {
+    format!("FlowLens · {}", board.trim())
+}
+
+/// 把某个看板（project 为空 = 整个看板的第一个项目）弹成独立窗口：
+/// 新窗口同源加载主页面，靠 URL 查询串定位看板/项目；只读，不写 fl.v1、不写 Hermes。
+///
+/// 放在独立模块里是为了能写成 `pub fn`：tauri 命令宏给 pub 命令生成 `#[macro_export]`
+/// 的宏，再在所在模块 `pub use` 回来，写在 crate 根会自己和自己重名。
+pub mod board_window {
+    #[tauri::command]
+    pub fn open_board_window(
+        app: tauri::AppHandle,
+        board: String,
+        project: Option<String>,
+    ) -> Result<(), String> {
+        let b = board.trim().to_string();
+        if b.is_empty() {
+            return Err("看板名为空，无法打开独立窗口".to_string());
+        }
+        let proj = project
+            .map(|x| x.trim().to_string())
+            .filter(|x| !x.is_empty());
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let label = super::board_window_label(&b, proj.as_deref(), now_ms);
+        let path = super::board_window_path(&b, proj.as_deref());
+        let mut builder =
+            tauri::WebviewWindowBuilder::new(&app, label, tauri::WebviewUrl::App(path.into()))
+                .title(super::board_window_title(&b))
+                .inner_size(1400.0, 900.0)
+                .min_inner_size(1200.0, 720.0);
+        // 与主窗口一致的 macOS 外观（红绿灯叠在顶栏左侧，顶栏自带左侧留白）
+        #[cfg(target_os = "macos")]
+        {
+            builder = builder
+                .title_bar_style(tauri::TitleBarStyle::Overlay)
+                .hidden_title(true);
+        }
+        let win = builder
+            .build()
+            .map_err(|e| format!("创建独立窗口失败：{e}"))?;
+        let _ = win.show();
+        let _ = win.set_focus();
+        Ok(())
+    }
+}
+
 /// 前端传的项目引用（只取需要的三个字段）。
 #[derive(serde::Deserialize)]
 struct ProjRef {
@@ -749,6 +859,7 @@ pub fn run() {
             create_board,
             list_models,
             git_info,
+            board_window::open_board_window,
             ensure_project,
             agent_create_task,
             list_live,
@@ -947,5 +1058,69 @@ mod export_tests {
         assert_eq!(escaped_notify_text("line1\nline2", 40), "line1 line2");
         assert_eq!(escaped_notify_text("abcdef", 3), "abc");
         assert_eq!(escaped_notify_text("a\\b", 10), "a\\\\b");
+    }
+
+    #[test]
+    fn window_label_is_unique_and_safe() {
+        use super::board_window_label;
+        // 看板 + 项目：`win-{board}-{project}-{时间戳}`
+        assert_eq!(
+            board_window_label("dev", Some("p_5410f457"), 1730000000000),
+            "win-dev-p_5410f457-1730000000000"
+        );
+        // 不带项目 → project 占位 all
+        assert_eq!(board_window_label("dev", None, 7), "win-dev-all-7");
+        assert_eq!(board_window_label("dev", Some("   "), 7), "win-dev-all-7");
+        // 同一毫秒两个窗口只靠 label 区分：项目不同则 label 不同
+        assert_ne!(
+            board_window_label("dev", Some("a"), 7),
+            board_window_label("dev", Some("b"), 7)
+        );
+        // 非法字符（空格 / 中文 / 斜杠）被替换成 `-`，只留安全字符
+        assert_eq!(
+            board_window_label("my board", Some("项目/1"), 1),
+            "win-my-board-1-1"
+        );
+        assert_eq!(board_window_label("看板", None, 1), "win-x-all-1");
+        // 超长截断，避免 label 过长
+        let long = "a".repeat(100);
+        let lab = board_window_label(&long, None, 5);
+        assert!(lab.len() <= "win-".len() + 40 + "-all-5".len());
+        assert!(lab.starts_with("win-"));
+    }
+
+    #[test]
+    fn window_path_encodes_board_and_project() {
+        use super::board_window_path;
+        assert_eq!(
+            board_window_path("dev", Some("p_1")),
+            "index.html?board=dev&project=p_1&detached=1"
+        );
+        // 看板级（无项目）：project 留空，由前端落到该看板第一个项目
+        assert_eq!(
+            board_window_path("dev", None),
+            "index.html?board=dev&project=&detached=1"
+        );
+        assert_eq!(
+            board_window_path(" dev ", Some("  ")),
+            "index.html?board=dev&project=&detached=1"
+        );
+        // 中文 / 空格 / & = 被百分号编码，不会把查询串拼坏
+        assert_eq!(
+            board_window_path("看板", Some("p 1&x=2")),
+            "index.html?board=%E7%9C%8B%E6%9D%BF&project=p%201%26x%3D2&detached=1"
+        );
+        // 安全字符原样保留
+        assert_eq!(
+            board_window_path("dev-2_x", Some("p.9~a")),
+            "index.html?board=dev-2_x&project=p.9~a&detached=1"
+        );
+    }
+
+    #[test]
+    fn window_title_shows_board() {
+        use super::board_window_title;
+        assert_eq!(board_window_title("dev"), "FlowLens · dev");
+        assert_eq!(board_window_title(" 看板 "), "FlowLens · 看板");
     }
 }

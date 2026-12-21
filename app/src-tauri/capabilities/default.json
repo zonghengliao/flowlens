@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "FlowLens: main window + island window. Read-only app commands are app-defined; window position/size/mode is handled by Rust commands.",
-  "windows": ["main", "island"],
+  "description": "FlowLens: main window + island window + detached board/project windows (label 前缀 win-). Read-only app commands are app-defined; window position/size/mode is handled by Rust commands. 独立窗口在 Rust 侧（open_board_window）用 WebviewWindowBuilder 创建，不经前端 JS API，因此不需要 core:window:allow-create / core:webview:allow-create-webview-window；这里只需把 win-* 纳入 windows，让新窗口拿到 core:default 与拖拽权限。",
+  "windows": ["main", "island", "win-*"],
   "permissions": ["core:default", "core:window:allow-start-dragging"]
 }

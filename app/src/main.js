@@ -16,6 +16,7 @@ import { allBoardsRows, allBoardsHtml, boardDisplayName } from './allboards.js';
 import { filterPalette, paletteHtml } from './palette.js';
 import { computeLayout, edgePath, LAYOUT_MODES, LAYOUT_LABELS, normalizeLayoutMode } from './layout.js';
 import { applyFilters, matchFilter, normalizeFilter, isFilterActive, filterCount, filterSummary, filterEq, PRIORITY_OPTIONS, DAY_OPTIONS, FAILURE_OPTIONS } from './filters.js';
+import { parseDetached, boardWindowPayload, detachedTitle, detachHint } from './windows.js';
 
 /* ---------- tiny dom helpers ---------- */
 const $ = (s, r) => (r || document).querySelector(s);
@@ -24,6 +25,9 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
 const CHEV = '<svg class="chev" width="9" height="9" viewBox="0 0 10 10"><path d="M2 3.5 5 6.5 8 3.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 const isTauri = !!window.__TAURI_INTERNALS__;
 const IS_MAC = /Mac/.test(navigator.platform || navigator.userAgent || '');
+/* 多窗口：URL 带 `?board=…&project=…&detached=1` 进来的是独立窗口（由 Rust open_board_window 建窗）。
+   独立窗口只看查询串定位看板/项目，绝不写 fl.v1，避免和主窗口互相覆盖。 */
+const DET = parseDetached(location.search);
 
 const STATUS = {
   triage: ['待分诊', '◇'], todo: ['待办', '○'], scheduled: ['已排期', '◔'], ready: ['就绪', '▶'],
@@ -269,6 +273,8 @@ function statusLabel(n) {
 
 /* ---------- persistence ---------- */
 function saveState() {
+  // 独立窗口不写 fl.v1：看板/项目由查询串决定，写回会覆盖主窗口的当前选择
+  if (DET.detached) return;
   try {
     localStorage.setItem('fl.v1', JSON.stringify({ board: st.board, project: st.project, theme: st.theme, hidden: Array.from(st.hidden), collapseDone: st.collapseDone, filter: normalizeFilter(st.filter) }));
   } catch (e) { /* ignore */ }
@@ -287,10 +293,12 @@ function setTheme(t) {
 /* ---------- top bar ---------- */
 function buildTop() {
   const p = D.project;
+  if (DET.detached) document.title = detachedTitle(D.board, p && p.name);
   $('#crumb').innerHTML =
     '<button class="sel" id="boardBtn" title="切换看板"><span class="k">看板</span><b>' + esc(D.board) + '</b>' + CHEV + '</button>' +
     '<span class="slash">/</span>' +
-    '<button class="sel" id="projectBtn" title="切换项目"><span class="proj-dot"></span><b>' + esc(p.name) + '</b>' + CHEV + '</button>';
+    '<button class="sel" id="projectBtn" title="切换项目"><span class="proj-dot"></span><b>' + esc(p.name) + '</b>' + CHEV + '</button>' +
+    (DET.detached ? '<span class="dettag" title="独立窗口：按本窗口的看板/项目只读展示，不写主窗口的当前选择">独立窗口</span>' : '');
   $('#boardBtn').addEventListener('click', e => { e.stopPropagation(); openBoardMenu($('#boardBtn')); });
   $('#projectBtn').addEventListener('click', e => { e.stopPropagation(); openProjectMenu($('#projectBtn')); });
 
@@ -323,14 +331,28 @@ function openMenu(anchor, title, items, onPick) {
   closeMenu();
   const m = document.createElement('div');
   m.className = 'menu';
-  m.innerHTML = '<div class="mhead">' + esc(title) + '</div>' + items.map((it, i) =>
-    '<button data-i="' + i + '" class="' + (it.on ? 'on' : '') + (it.cls ? ' ' + it.cls : '') + '">' + it.html + '</button>').join('');
+  m.innerHTML = '<div class="mhead">' + esc(title) + '</div>' + items.map((it, i) => {
+    const cls = (it.on ? 'on' : '') + (it.cls ? ' ' + it.cls : '');
+    const main = '<button data-i="' + i + '" class="' + cls + '">' + it.html + '</button>';
+    // 带附加动作（如「在新窗口打开」）的项：主按钮 + 右侧小按钮并排（button 不能套 button）
+    return it.act
+      ? '<div class="mrow">' + main + '<button class="mact" data-act="' + i + '" title="' + esc(it.act.title || '') + '" aria-label="' + esc(it.act.title || '') + '">⧉</button></div>'
+      : main;
+  }).join('');
   document.body.appendChild(m);
   const r = anchor.getBoundingClientRect();
   m.style.left = Math.max(8, Math.min(r.left, window.innerWidth - 360)) + 'px';
   m.style.top = (r.bottom + 6) + 'px';
   m.addEventListener('click', e => {
     const b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.act != null) {
+      // 附加动作不切当前看板 / 项目：只弹新窗口，不动主窗口状态
+      e.stopPropagation();
+      const it = items[+b.dataset.act];
+      closeMenu();
+      if (it && it.act && it.act.run) it.act.run(it);
+      return;
+    }
     const it = items[+b.dataset.i];
     closeMenu();
     onPick(it);
@@ -348,7 +370,9 @@ function boardTotal(b) { return b.statuses.reduce((a, s) => a + s.count, 0); }
 function openBoardMenu(anchor) {
   const items = boards.map(b => ({
     html: '<b>' + esc(b.slug) + '</b><span class="cnt">' + boardTotal(b) + ' 任务</span>',
-    on: b.slug === st.board, slug: b.slug
+    on: b.slug === st.board, slug: b.slug,
+    // ⧉：把该看板弹成独立窗口，不切当前看板
+    act: isTauri ? { title: detachHint(b.slug), run: () => openBoardWindow(b.slug, null) } : undefined
   }));
   items.push({ html: '<b>看板总览…</b><span class="cnt">' + boards.length + ' 个看板</span>', cls: 'allboards', overview: true });
   items.push({ html: '<b>＋ 新建看板…</b><span class="cnt">创建后切换</span>', cls: 'newboard', newBoard: true });
@@ -361,11 +385,37 @@ function openBoardMenu(anchor) {
 function openProjectMenu(anchor) {
   const list = projects.length ? projects : [];
   if (!list.length) { toast('这个看板下没有注册项目'); return; }
-  const items = [{ html: '<b>项目总览</b><span class="sub">O</span>', all: true }].concat(list.map(p => ({
+  const items = [{ html: '<b>项目总览</b><span class="sub">O</span>', all: true }];
+  /* 当前项目弹独立窗口（看板 + 项目一起带过去），多屏常驻用 */
+  if (isTauri && st.project) {
+    const cur = list.find(p => p.id === st.project);
+    items.push({
+      html: '<b>⧉ 在新窗口打开当前项目</b><span class="sub">' + esc((cur ? cur.name : st.project) + ' · 独立窗口') + '</span>',
+      detachCur: true, cls: 'detachcur'
+    });
+  }
+  list.forEach(p => items.push({
     html: '<b>' + esc(p.name) + '</b><span class="sub">' + esc(p.slug) + '</span>',
-    on: p.id === st.project, id: p.id
-  })));
-  openMenu(anchor, '切换项目', items, it => { if (it.all) openPortfolio(); else if (it.id !== st.project) switchProject(it.id); });
+    on: p.id === st.project, id: p.id,
+    act: isTauri ? { title: detachHint(p.name), run: () => openBoardWindow(st.board, p.id) } : undefined
+  }));
+  openMenu(anchor, '切换项目', items, it => {
+    if (it.detachCur) { openBoardWindow(st.board, st.project); return; }
+    if (it.all) openPortfolio(); else if (it.id !== st.project) switchProject(it.id);
+  });
+}
+
+/* ---------- 多窗口：把某个看板 / 项目弹成独立窗口（Rust 建窗，全程只读，不写 Hermes） ---------- */
+async function openBoardWindow(board, project) {
+  if (!isTauri) { toast('独立窗口只在桌面应用里可用'); return; }
+  const payload = boardWindowPayload(board, project);
+  if (!payload.board) { toast('没有可打开的看板'); return; }
+  try {
+    await invoke('open_board_window', payload);
+    toast('已在新窗口打开 ' + payload.board + (payload.project ? '（当前项目）' : ''));
+  } catch (e) {
+    toast('打开独立窗口失败：' + msgOf(e));
+  }
 }
 
 /* ---------- chips ---------- */
@@ -1547,7 +1597,8 @@ function bind() {
     const c = e.target.closest('.lv-card[data-task]');
     if (c) openLiveTask(c.dataset.task);
   });
-  if (!isTauri) $('#islandBtn').style.display = 'none';
+  // 独立窗口没有灵动岛入口（形态由主窗口控制）
+  if (!isTauri || DET.detached) $('#islandBtn').style.display = 'none';
   $('#focusRun').addEventListener('click', focusRunning);
   const eb = $('#exportBtn');
   if (eb) eb.addEventListener('click', openExportMenu);
@@ -2399,7 +2450,7 @@ async function initData(first) {
     return false;
   }
   const board = (st.board && boards.some(b => b.slug === st.board)) ? st.board
-    : (saved.board && boards.some(b => b.slug === saved.board)) ? saved.board
+    : (!DET.detached && saved.board && boards.some(b => b.slug === saved.board)) ? saved.board
     : (boards.some(b => b.slug === 'dev') ? 'dev' : boards[0].slug);
   st.board = board;
   try { projects = await invoke('list_projects', { board }); } catch (e) { projects = []; }
@@ -2416,7 +2467,8 @@ async function initData(first) {
     startTimers();
     return true;
   }
-  const wantProject = st.project || saved.project;
+  // 独立窗口：项目只认查询串里的 id，空了就落到该看板第一个项目（不沿用主窗口的 fl.v1）
+  const wantProject = st.project || (DET.detached ? '' : saved.project);
   st.project = projects.some(p => p.id === wantProject) ? wantProject : projects[0].id;
   await loadFlow(true);
   startTimers();
@@ -2441,7 +2493,13 @@ async function boot() {
   if (Array.isArray(saved.hidden)) st.hidden = new Set(saved.hidden);
   if (typeof saved.collapseDone === 'boolean') st.collapseDone = saved.collapseDone;
   st.filter = normalizeFilter(saved.filter); // 旧 fl.v1 没有 filter 字段 → 全部
-  st.mode = (localStorage.getItem('fl.mode') === 'island') ? 'island' : 'window';
+  if (DET.detached) {
+    // 独立窗口：看板/项目来自 URL 查询串（Rust 建窗时拼好），不读 fl.v1 里的当前选择
+    st.board = DET.board || null;
+    st.project = DET.project || null;
+    document.body.classList.add('detached');
+  }
+  st.mode = (!DET.detached && localStorage.getItem('fl.mode') === 'island') ? 'island' : 'window';
   st.layout = normalizeLayoutMode(localStorage.getItem('fl.layout'));
   st.crit = localStorage.getItem('fl.crit') !== '0';
   const liveWant = localStorage.getItem('fl.liveOn') !== '0';
@@ -2465,6 +2523,7 @@ async function boot() {
   });
   window.addEventListener('storage', e => {
     if (e.key === 'fl.mode') {
+      if (DET.detached) return; // 独立窗口不跟随灵动岛形态（只读常驻窗口）
       st.mode = e.newValue === 'island' ? 'island' : 'window';
       if (st.mode === 'window') pollLive();
     } else if (e.key === 'fl.v1') {

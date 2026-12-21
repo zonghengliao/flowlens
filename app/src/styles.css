@@ -292,6 +292,16 @@ body.tauri input,body.tauri .dbody,body.tauri .cmd pre,body.tauri .ntext{-webkit
 .menu button.newboard:hover{color:var(--text)}
 .menu button .cnt{margin-left:auto;font:11px var(--mono);color:var(--text-3);padding-left:12px}
 .menu button .sub{font-size:11px;color:var(--text-3);font-weight:400}
+/* 菜单项附带动作（如「在新窗口打开」）：主按钮 + 右侧 ⧉ 小按钮并排，整行一起高亮 */
+.menu .mrow{display:flex;align-items:stretch;gap:2px;border-radius:7px}
+.menu .mrow:hover{background:var(--subtle)}
+.menu .mrow>button{flex:1;min-width:0}
+.menu .mrow>button:hover{background:transparent}
+.menu .mrow>button.on{color:var(--text);font-weight:650}
+.menu .mrow .mact{flex:none;width:26px;padding:7px 0;justify-content:center;color:var(--text-2);font-size:13px;border-radius:7px}
+.menu .mrow .mact:hover{background:var(--subtle-2);color:var(--text)}
+/* 独立窗口（多窗口）标记 */
+.dettag{display:inline-flex;align-items:center;height:22px;padding:0 8px;margin-left:8px;border-radius:11px;border:1px dashed var(--border);font-size:10.5px;color:var(--text-3);white-space:nowrap}
 .node.orphan{--sc:var(--st-archived);--si:var(--st-archived-ink);animation:none;border-style:dashed;border-color:var(--border)}
 .node.orphan .pill .pdot{animation:none}
 .fatal{position:absolute;inset:0;display:grid;place-items:center;padding:40px;text-align:center;color:var(--text-2);font-size:13px;line-height:1.8;z-index:30;background:var(--canvas)}
