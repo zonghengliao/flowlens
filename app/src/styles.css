@@ -701,6 +701,10 @@ input:focus-visible{outline:none}
 .viewsw .btn.on{position:relative;z-index:1;color:var(--brand);border-color:var(--brand);background:color-mix(in srgb,var(--brand) 12%,var(--panel));font-weight:650}
 body.view-timeline .zoomctl,body.view-timeline .minimap,body.view-timeline .legend{display:none}
 
+/* ---------- 布局切换：布局：链式 / 分层 / 泳道 / 径向 ---------- */
+.filterbar .layoutbtn{flex:0 0 auto;margin-left:4px}
+.filterbar .layoutbtn:hover{color:var(--text)}
+
 /* ---------- 时间线（甘特）覆盖层 ---------- */
 .timeline{position:absolute;inset:0;z-index:5;background:var(--canvas);overflow:auto;padding:16px 20px 26px;display:flex;flex-direction:column;gap:8px}
 .timeline[hidden]{display:none}

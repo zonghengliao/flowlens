@@ -14,6 +14,7 @@ import { VIEWS_KEY, WATCH_KEY, parseViews, cleanView, viewSummary, watchKey, par
 import { buildTimeline, barPct } from './timeline.js';
 import { allBoardsRows, allBoardsHtml, boardDisplayName } from './allboards.js';
 import { filterPalette, paletteHtml } from './palette.js';
+import { computeLayout, edgePath, LAYOUT_MODES, LAYOUT_LABELS, normalizeLayoutMode } from './layout.js';
 
 /* ---------- tiny dom helpers ---------- */
 const $ = (s, r) => (r || document).querySelector(s);
@@ -34,7 +35,7 @@ let boards = [], projects = [];
 let rev = null, lastSyncAt = 0;
 const st = {
   board: null, project: null, hidden: new Set(['archived']), q: '', selected: null, collapseDone: true, expandedRuns: new Set(),
-  tab: 'overview', k: 1, tx: 0, ty: 0, theme: 'light', mode: 'window', view: 'flow'
+  tab: 'overview', k: 1, tx: 0, ty: 0, theme: 'light', mode: 'window', view: 'flow', layout: 'chain'
 };
 let LIVE = null, liveSig = '', livePolling = false;
 let gitTok = 0; /* 工作区 git 现场请求序号：丢弃过期返回 */
@@ -454,90 +455,45 @@ function buildNodes() {
   }
 }
 
-/* ---------- layout ---------- */
-function topoLayers(ids, es) {
-  const deg = {}, layer = {}, adj = {};
-  ids.forEach(i => { deg[i] = 0; });
-  es.forEach(e => { if (deg[e.target] != null && deg[e.source] != null) { deg[e.target]++; (adj[e.source] = adj[e.source] || []).push(e.target); } });
-  const q = ids.filter(i => deg[i] === 0);
-  q.forEach(i => layer[i] = 0);
-  const queue = q.slice();
-  while (queue.length) {
-    const u = queue.shift();
-    for (const v of (adj[u] || [])) {
-      layer[v] = Math.max(layer[v] == null ? 0 : layer[v], (layer[u] || 0) + 1);
-      if (--deg[v] === 0) queue.push(v);
-    }
-  }
-  ids.forEach(i => { if (layer[i] == null) layer[i] = 0; });
-  return layer;
+/* ---------- layout（坐标计算在 layout.js，这里只负责连线与重排） ---------- */
+/* 布局切换：链式 / 分层 / 泳道 / 径向，选择存本机 fl.layout */
+function layoutAvail() {
+  const c = $('#canvas');
+  const cw = (c && c.clientWidth) || 0, ch = (c && c.clientHeight) || 0;
+  return { width: Math.max(900, cw || 0), height: Math.max(600, ch || 0) };
 }
-function computeLayout(vis, es) {
-  const PER = 6, GX = 26, GY = 56, PX = 46, PY = 40;
-  const layer = topoLayers(vis.map(n => n.id), es);
-  const groups = new Map();
-  vis.forEach(n => { const k = layer[n.id]; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(n); });
-  const keys = Array.from(groups.keys()).sort((a, b) => a - b);
-  const chain = keys.every(k => groups.get(k).length === 1);
-  const pos = {};
-  let W = 0, H = 0;
-
-  if (chain) {
-    const seq = keys.map(k => groups.get(k)[0]);
-    const rows = [];
-    for (let i = 0; i < seq.length; i += PER) rows.push(seq.slice(i, i + PER));
-    const colW = Array(PER).fill(0);
-    rows.forEach((row, ri) => {
-      const odd = ri % 2 === 1, start = odd ? PER - row.length : 0;
-      row.forEach((n, ci) => {
-        const col = odd ? start + (row.length - 1 - ci) : ci;
-        colW[col] = Math.max(colW[col], n._w);
-      });
-    });
-    const colX = []; let x = PX;
-    for (let c = 0; c < PER; c++) { colX[c] = x; x += colW[c] + GX; }
-    W = x - GX + PX;
-    let y = PY;
-    rows.forEach((row, ri) => {
-      const odd = ri % 2 === 1, start = odd ? PER - row.length : 0;
-      const rowH = Math.max.apply(null, row.map(n => n._h));
-      row.forEach((n, ci) => {
-        const col = odd ? start + (row.length - 1 - ci) : ci;
-        pos[n.id] = { x: colX[col], y: y, w: n._w, h: n._h, row: ri, dir: odd ? -1 : 1 };
-      });
-      y += rowH + GY;
-    });
-    H = y - GY + PY;
-    return { w: W, h: H, pos: pos, mode: 'chain' };
-  }
-
-  // generic layered (top -> down)
-  const GX2 = 30, GY2 = 64;
-  let y = PY;
-  keys.forEach(k => {
-    const row = groups.get(k);
-    const rowH = Math.max.apply(null, row.map(n => n._h));
-    let x = PX;
-    row.forEach(n => { pos[n.id] = { x: x, y: y, w: n._w, h: n._h, row: k, dir: 1 }; x += n._w + GX2; });
-    W = Math.max(W, x - GX2 + PX);
-    y += rowH + GY2;
+function applyLayoutLabel() {
+  const b = $('#layoutBtn');
+  if (!b) return;
+  b.textContent = '布局：' + (LAYOUT_LABELS[st.layout] || LAYOUT_LABELS.chain);
+  b.title = '流程布局：链式 / 分层 / 泳道 / 径向（点击选择，存本机 fl.layout）';
+}
+function setLayout(mode) {
+  const next = normalizeLayoutMode(mode);
+  st.layout = next;
+  try { localStorage.setItem('fl.layout', next); } catch (_) { /* ignore */ }
+  applyLayoutLabel();
+  if (D) relayout(true);
+  else renderMinimap();
+  toast('已切换布局：' + (LAYOUT_LABELS[next] || next));
+}
+function openLayoutMenu() {
+  const anchor = $('#layoutBtn');
+  if (!anchor) return;
+  const desc = { chain: '按依赖顺序单链折行（默认）', tree: '按依赖深度分层，层内均布', lanes: '按状态分列，一列一个状态', radial: '按依赖深度同心环，起点居中' };
+  const items = LAYOUT_MODES.map(m => ({
+    html: '<div class="mwrap"><b>' + esc(LAYOUT_LABELS[m]) + '</b><span class="msub">' + esc(desc[m]) + '</span></div>' +
+      '<span class="kbd">' + (st.layout === m ? '当前' : '') + '</span>',
+    on: st.layout === m, mode: m
+  }));
+  openMenu(anchor, '流程布局', items, it => {
+    if (!it || !it.mode) return;
+    if (it.mode === st.layout) { toast('已经是「' + LAYOUT_LABELS[it.mode] + '」布局'); return; }
+    setLayout(it.mode);
   });
-  H = y - GY2 + PY;
-  return { w: W, h: H, pos: pos, mode: 'layered' };
 }
-function edgeD(s, d, mode) {
-  if (mode === 'chain' && s.row === d.row && s.dir === d.dir) {
-    if (s.dir === 1) {
-      const x1 = s.x + s.w, y1 = s.y + s.h / 2, x2 = d.x, y2 = d.y + d.h / 2, dx = Math.max(14, (x2 - x1) * 0.5);
-      return { d: 'M' + x1 + ',' + y1 + ' C' + (x1 + dx) + ',' + y1 + ' ' + (x2 - dx) + ',' + y2 + ' ' + x2 + ',' + y2, wrap: false };
-    }
-    const x1 = s.x, y1 = s.y + s.h / 2, x2 = d.x + d.w, y2 = d.y + d.h / 2, dx = Math.max(14, (x1 - x2) * 0.5);
-    return { d: 'M' + x1 + ',' + y1 + ' C' + (x1 - dx) + ',' + y1 + ' ' + (x2 + dx) + ',' + y2 + ' ' + x2 + ',' + y2, wrap: false };
-  }
-  const x1 = s.x + s.w / 2, y1 = s.y + s.h, x2 = d.x + d.w / 2, y2 = d.y;
-  const dy = Math.max(18, (y2 - y1) * 0.5);
-  return { d: 'M' + x1 + ',' + y1 + ' C' + x1 + ',' + (y1 + dy) + ' ' + x2 + ',' + (y2 - dy) + ' ' + x2 + ',' + y2, wrap: true };
-}
+/* 连线路径统一在 layout.js 的 edgePath（画布与导出共用同一份走线规则） */
+function edgeD(s, d, mode) { return { d: edgePath(s, d, mode) }; }
 function drawEdges(es) {
   const svg = $('#edges');
   svg.setAttribute('width', L.w); svg.setAttribute('height', L.h);
@@ -605,7 +561,8 @@ function relayout(refit) {
     el.style.display = '';
     n._w = el.offsetWidth; n._h = el.offsetHeight;
   }
-  L = computeLayout(rvis, es);
+  L = computeLayout(rvis, es, Object.assign({ mode: st.layout }, layoutAvail()));
+  // L.mode 取 computeLayout 的返回值（chain / layered / tree / lanes / radial），画布与导出都按它选走线；当前布局模式看 st.layout
   L.vis = rvis; L.visEdges = es; L.collapsed = col ? col.collapsed : 0;
   for (const n of rvis) { const p = L.pos[n.id], el = els.get(n.id); if (!p || !el) continue; el.style.left = p.x + 'px'; el.style.top = p.y + 'px'; }
   // drawEdges 依赖 NM 查状态；聚合节点的状态也是 done
@@ -1445,6 +1402,9 @@ function bind() {
   $('#helpMask').addEventListener('pointerdown', e => { if (e.target === $('#helpMask')) closeHelp(); });
   $('#viewBtn').addEventListener('click', e => { e.stopPropagation(); viewMenu($('#viewBtn')); });
   $$('#viewSw [data-view]').forEach(b => b.addEventListener('click', () => setView(b.dataset.view)));
+  const lb = $('#layoutBtn');
+  if (lb) lb.addEventListener('click', e => { e.stopPropagation(); openLayoutMenu(); });
+  applyLayoutLabel();
   $('#viewX').addEventListener('click', closeSaveView);
   $('#viewCancel').addEventListener('click', closeSaveView);
   $('#viewSave').addEventListener('click', confirmSaveView);
@@ -2299,6 +2259,7 @@ async function boot() {
   if (Array.isArray(saved.hidden)) st.hidden = new Set(saved.hidden);
   if (typeof saved.collapseDone === 'boolean') st.collapseDone = saved.collapseDone;
   st.mode = (localStorage.getItem('fl.mode') === 'island') ? 'island' : 'window';
+  st.layout = normalizeLayoutMode(localStorage.getItem('fl.layout'));
   const liveWant = localStorage.getItem('fl.liveOn') !== '0';
   bind();
   st.view = localStorage.getItem('fl.view') === 'timeline' ? 'timeline' : 'flow';
@@ -2325,6 +2286,9 @@ async function boot() {
         const s = JSON.parse(e.newValue || '{}');
         if (s.theme && s.theme !== st.theme) setTheme(s.theme);
       } catch (x) { /* ignore */ }
+    } else if (e.key === 'fl.layout') {
+      const m = normalizeLayoutMode(e.newValue);
+      if (m !== st.layout) { st.layout = m; applyLayoutLabel(); if (D) relayout(true); }
     }
   });
   if (window.__HF_DEBUG) window.__liveDebug = { pad: livePad, selected: () => st.selected, live: () => LIVE, mode: () => st.mode };
@@ -2822,5 +2786,5 @@ function copyText(text) {
   });
 }
 
-window.__flow = { st: st, L: () => L, fit: fit, selectNode: selectNode, relayout: relayout, focusRunning: focusRunning, poll: poll, exportPng: exportPng, exportSvgDiagram: exportSvgDiagram, exportMarkdownReport: exportMarkdownReport, exportMermaidDiagram: exportMermaidDiagram, exportCsvTable: exportCsvTable, openInsights: openInsights, closeInsights: closeInsights, openAlerts: openAlerts, openPortfolio: openPortfolio, jumpToNode: jumpToNode, setMinimap: setMinimap, setView: setView, renderTimeline: renderTimeline, get data() { return D; } };
+window.__flow = { st: st, L: () => L, fit: fit, selectNode: selectNode, relayout: relayout, focusRunning: focusRunning, poll: poll, exportPng: exportPng, exportSvgDiagram: exportSvgDiagram, exportMarkdownReport: exportMarkdownReport, exportMermaidDiagram: exportMermaidDiagram, exportCsvTable: exportCsvTable, openInsights: openInsights, closeInsights: closeInsights, openAlerts: openAlerts, openPortfolio: openPortfolio, jumpToNode: jumpToNode, setMinimap: setMinimap, setView: setView, renderTimeline: renderTimeline, setLayout: setLayout, get data() { return D; } };
 boot();

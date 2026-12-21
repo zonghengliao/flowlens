@@ -1,4 +1,5 @@
 import { fmtDur, toMs } from './insights.js';
+import { edgePath } from './layout.js';
 
 // 整张流程图的 SVG 构建 + PNG 光栅化。
 // buildDiagramSvg 是纯函数（不碰 DOM，measure 由调用方注入），可以在 Node 里直接测；
@@ -8,20 +9,6 @@ const XML = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&am
 
 const FONT = "-apple-system,BlinkMacSystemFont,'PingFang SC','Hiragino Sans GB','Segoe UI',system-ui,sans-serif";
 const MONO = "ui-monospace,'SF Mono',SFMono-Regular,Menlo,Consolas,monospace";
-
-function edgeD(s, d, mode) {
-  if (mode === 'chain' && s.row === d.row && s.dir === d.dir) {
-    if (s.dir === 1) {
-      const x1 = s.x + s.w, y1 = s.y + s.h / 2, x2 = d.x, y2 = d.y + d.h / 2, dx = Math.max(14, (x2 - x1) * 0.5);
-      return 'M' + x1 + ',' + y1 + ' C' + (x1 + dx) + ',' + y1 + ' ' + (x2 - dx) + ',' + y2 + ' ' + x2 + ',' + y2;
-    }
-    const x1 = s.x, y1 = s.y + s.h / 2, x2 = d.x + d.w, y2 = d.y + d.h / 2, dx = Math.max(14, (x1 - x2) * 0.5);
-    return 'M' + x1 + ',' + y1 + ' C' + (x1 - dx) + ',' + y1 + ' ' + (x2 + dx) + ',' + y2 + ' ' + x2 + ',' + y2;
-  }
-  const x1 = s.x + s.w / 2, y1 = s.y + s.h, x2 = d.x + d.w / 2, y2 = d.y;
-  const dy = Math.max(18, (y2 - y1) * 0.5);
-  return 'M' + x1 + ',' + y1 + ' C' + x1 + ',' + (y1 + dy) + ' ' + x2 + ',' + (y2 - dy) + ' ' + x2 + ',' + y2;
-}
 
 /** 截断到 maxW（超出加 …），依赖注入的 measure(text, font) */
 function fit(text, font, maxW, measure) {
@@ -97,7 +84,7 @@ export function buildDiagramSvg(opts) {
     else if (['todo', 'scheduled', 'triage', 'archived'].indexOf(tn.status) >= 0) { mk = 'mm'; op = 0.55; }
     else if (tn.status === 'done') { color = C.edge; }
     if (e.boundary) { op = Math.min(op, 0.6); if (tn.status === 'done') mk = 'mm'; }
-    out += '<path d="' + edgeD(s, d, mode) + '" fill="none" stroke="' + color + '" stroke-width="' + (run ? 2 : w) + '" opacity="' + op + '"' + (e.boundary ? ' stroke-dasharray="5 4"' : '') + ' marker-end="url(#' + mk + ')"' + '/>';
+    out += '<path d="' + edgePath(s, d, mode) + '" fill="none" stroke="' + color + '" stroke-width="' + (run ? 2 : w) + '" opacity="' + op + '"' + (e.boundary ? ' stroke-dasharray="5 4"' : '') + ' marker-end="url(#' + mk + ')"' + '/>';
   }
 
   // 节点
