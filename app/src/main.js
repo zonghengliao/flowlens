@@ -6,7 +6,7 @@ import { listen } from '@tauri-apps/api/event';
 import { liveCounts, liveGroupsHtml } from './live-ui.js';
 import { exportDiagram, exportSvg, exportMarkdown, exportMermaid, exportCsv, exportHtml, htmlFileName } from './export.js';
 import { computeInsights, computeBottlenecks, fmtDur as fmtDurMs, aggregateUsage, fmtTokens, fmtCost, fmtChipCost, sumCostUsd, criticalPathSet } from './insights.js';
-import { diffAlerts, mergeAlerts, fmtAgo, filterAlerts } from './alerts.js';
+import { diffAlerts, mergeAlerts, fmtAgo, filterAlerts, parseAcks, pruneAcks, ackKey, isAcked, ACKS_KEY } from './alerts.js';
 import { fmtUsd, fmtTok, costDimRows, costCheck, costHeadline, costCsv as buildCostCsv, wasteEmptyText } from './cost.js';
 import { gitSectionHtml, hasWorkspace, commitsHtml } from './gitinfo.js';
 import { computeTrends, cycleStats, backlogSeries, makeSnapshot, parseSnapshots, pushSnapshot, snapshotsFor, diffSnapshot, sameMetrics, SNAPSHOTS_KEY, TREND_DAY_OPTIONS } from './trends.js';
@@ -115,6 +115,9 @@ let LK = null, LKC = null;
 
 /* ---------- 动态提醒（纯本地存储，不写 Hermes） ---------- */
 let ALERTS = [], alertUnread = 0, alertsEnabled = true, alertStaleMin = 60;
+/* FlowLens-59：告警确认表（key → 到期 ms，确认后 2 小时内同一条不再提醒；存本机） */
+let ALERT_ACKS = (() => { try { return parseAcks(localStorage.getItem(ACKS_KEY) || '', Date.now()); } catch (_) { return {}; } })();
+function saveAcks() { try { localStorage.setItem(ACKS_KEY, JSON.stringify(pruneAcks(ALERT_ACKS, Date.now()))); } catch (_) {} }
 try {
   const a = JSON.parse(localStorage.getItem('fl.alerts.v1') || '{}');
   if (Array.isArray(a.items)) ALERTS = a.items.filter(x => x && x.key).slice(0, 80);
@@ -180,7 +183,8 @@ function processAlerts(prevNodes, nextNodes, prevAtMs, nowMs) {
   const fresh = diffAlerts(prevNodes, nextNodes, { now: nowMs, prevNow: prevAtMs || nowMs, staleMinutes: alertStaleMin });
   if (!fresh.length) return;
   const known = new Set(ALERTS.map(a => a.key));
-  const newOnes = fresh.filter(a => !known.has(a.key));
+  // 已确认且在 2 小时抑制期内的告警：仍进历史，但不再提醒/外发
+  const newOnes = fresh.filter(a => !known.has(a.key) && !isAcked(ALERT_ACKS, a.key, nowMs));
   ALERTS = mergeAlerts(ALERTS, fresh, 80);
   if (!newOnes.length) { saveAlerts(); return; }
   alertUnread += newOnes.length;
@@ -210,15 +214,26 @@ function renderAlerts() {
   if (!ALERTS.length) { body.innerHTML = '<div class="iempty">还没有动态。任务开始、阻塞、完成或运行超时时会记录在这里。</div>'; return; }
   const shown = filterAlerts(ALERTS, { q: ALERT_Q, kind: ALERT_KIND });
   if (!shown.length) { body.innerHTML = '<div class="iempty">没有匹配「' + esc(String(ALERT_Q || '').trim() || ALERT_KINDS[ALERT_KIND] || '') + '」的动态。</div>'; return; }
+  const nowA = Date.now();
   body.innerHTML = shown.map(a => {
     const i = ALERTS.indexOf(a);
-    return '<button class="arow tone-' + esc(a.tone || '') + '" data-i="' + i + '" title="定位到任务 ' + esc(a.id || '') + '">' +
-      '<i></i><div><div class="atxt">' + esc(a.text || '') + '</div><div class="ameta">' + esc(ALERT_KINDS[a.kind] || a.kind || '动态') + (a.id ? ' · ' + esc(a.id) : '') + ' · ' + fmtAgo(a.ts, Date.now()) + '</div></div></button>';
+    const acked = isAcked(ALERT_ACKS, a.key, nowA);
+    return '<div class="aroww' + (acked ? ' acked' : '') + '">' +
+      '<button class="arow tone-' + esc(a.tone || '') + '" data-i="' + i + '" title="定位到任务 ' + esc(a.id || '') + '">' +
+      '<i></i><div><div class="atxt">' + esc(a.text || '') + '</div><div class="ameta">' + esc(ALERT_KINDS[a.kind] || a.kind || '动态') + (a.id ? ' · ' + esc(a.id) : '') + ' · ' + fmtAgo(a.ts, nowA) + (acked ? ' · 已确认（2 小时内不再提醒）' : '') + '</div></div></button>' +
+      '<button class="aack" data-ai="' + i + '" title="' + (acked ? '延长确认 2 小时' : '已知晓：2 小时内同一条告警不再重复提醒') + '">' + (acked ? '已确认' : '知晓') + '</button></div>';
   }).join('');
   $$('#alertBody .arow').forEach(b => b.addEventListener('click', () => {
     const a = ALERTS[+b.dataset.i]; if (!a) return;
     closeAlerts();
     if (a.id && NM.has(a.id)) jumpToNode(a.id); else toast('该任务不在当前项目中');
+  }));
+  $$('#alertBody .aack').forEach(b => b.addEventListener('click', ev => {
+    ev.stopPropagation();
+    const a = ALERTS[+b.dataset.ai]; if (!a) return;
+    ALERT_ACKS = ackKey(ALERT_ACKS, a.key, Date.now());
+    saveAcks(); renderAlerts();
+    toast('已确认，2 小时内不再重复提醒这一条');
   }));
 }
 function saveHits() { try { localStorage.setItem(HITS_KEY, JSON.stringify(HITS)); } catch (_) {} }
@@ -2326,7 +2341,7 @@ function bind() {
   $('#alertMask').addEventListener('pointerdown', e => { if (e.target === $('#alertMask')) closeAlerts(); });
   $('#alertSys').addEventListener('change', e => { alertsEnabled = !!e.target.checked; saveAlerts(); });
   $('#alertStale').addEventListener('change', e => { alertStaleMin = +e.target.value || 60; saveAlerts(); });
-  $('#alertClear').addEventListener('click', () => { ALERTS = []; alertUnread = 0; saveAlerts(); updateBell(); renderAlerts(); toast('动态记录已清空'); });
+  $('#alertClear').addEventListener('click', () => { ALERTS = []; alertUnread = 0; ALERT_ACKS = {}; saveAcks(); saveAlerts(); updateBell(); renderAlerts(); toast('动态记录与确认状态已清空'); });
   $('#ruleAdd').addEventListener('click', addRuleFromForm);
   $('#ruleWho').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); addRuleFromForm(); } });
   $('#hitList').addEventListener('click', e => {

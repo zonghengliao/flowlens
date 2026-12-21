@@ -85,3 +85,46 @@ export function filterAlerts(list, { q = '', kind = '' } = {}) {
     return String(a.text || '').toLowerCase().includes(s) || String(a.id || '').toLowerCase().includes(s);
   });
 }
+
+/* ---------- 告警确认 / 抑制（FlowLens-59）：同一条告警确认后 2 小时内不再重复提醒 ----------
+ * 口径：按告警 key 记到期时刻（ms），存本机 localStorage fl.acks.v1；
+ * 告警 key 本身带状态指纹（如 <id>:stale:<startedAt>、<id>:blocked:<ts>），状态再变会生成新 key → 重新提醒。
+ * 过期的确认项在读写时自动清掉；不记任何其他内容。 */
+export const ACKS_KEY = 'fl.acks.v1';
+export const ACK_TTL_MS = 2 * 60 * 60 * 1000;
+
+function safeKey(k) { return typeof k === 'string' && k.length > 0 && k.length <= 200 && k !== '__proto__'; }
+
+/** 读确认表：吃 JSON 字符串或对象；丢弃已到期 / 非法项；坏 JSON 回空表。 */
+export function parseAcks(raw, nowMs = Date.now()) {
+  let o = raw;
+  if (typeof raw === 'string') {
+    try { o = JSON.parse(raw || '{}'); } catch (_) { return {}; }
+  }
+  const out = {};
+  if (!o || typeof o !== 'object' || Array.isArray(o)) return out;
+  for (const k of Object.keys(o)) {
+    const v = o[k];
+    if (safeKey(k) && typeof v === 'number' && isFinite(v) && v > nowMs) out[k] = v;
+  }
+  return out;
+}
+
+/** 清掉已到期的确认项，返回新对象。 */
+export function pruneAcks(acks, nowMs = Date.now()) {
+  return parseAcks(acks, nowMs);
+}
+
+/** 该告警是否仍在确认抑制期内。 */
+export function isAcked(acks, key, nowMs = Date.now()) {
+  if (!acks || !safeKey(key)) return false;
+  const u = acks[key];
+  return typeof u === 'number' && u > nowMs;
+}
+
+/** 确认一条告警（返回新的确认表，不改原对象）：到期时间 = now + ttlMs（默认 2 小时）。 */
+export function ackKey(acks, key, nowMs = Date.now(), ttlMs = ACK_TTL_MS) {
+  const out = pruneAcks(acks, nowMs);
+  if (safeKey(key)) out[key] = nowMs + Math.max(1000, Number(ttlMs) || ACK_TTL_MS);
+  return out;
+}

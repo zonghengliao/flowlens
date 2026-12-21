@@ -1255,3 +1255,9 @@ body:has(.drawer.open) .rpside{right:402px}
 .bfhist .bhitem summary{cursor:pointer;font-size:11px;color:var(--text-2);padding:2px 7px;border-radius:999px;background:var(--subtle)}
 .bfhist .bhitem[open]{flex-basis:100%}
 .bfhist .bhitem pre{margin:6px 0 0;padding:8px 10px;max-height:260px;overflow:auto;font-size:11px;line-height:1.5;white-space:pre-wrap;background:var(--subtle);border-radius:8px}
+/* FlowLens-59：告警行「知晓」按钮与已确认态 */
+.aroww{display:flex;align-items:stretch;gap:4px}
+.aroww .arow{flex:1;min-width:0}
+.aroww.acked .arow{opacity:.55}
+.aack{flex:none;align-self:center;padding:3px 7px;border:1px solid var(--border);border-radius:6px;background:transparent;color:var(--text-3);font-size:11px;cursor:pointer;white-space:nowrap}
+.aack:hover{color:var(--text);border-color:var(--text-3)}
