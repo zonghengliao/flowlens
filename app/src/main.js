@@ -425,7 +425,6 @@ function openBoardMenu(anchor) {
 }
 function openProjectMenu(anchor) {
   const list = projects.length ? projects : [];
-  if (!list.length) { toast('这个看板下没有注册项目'); return; }
   const items = [{ html: '<b>项目总览</b><span class="sub">O</span>', all: true }];
   /* 当前项目弹独立窗口（看板 + 项目一起带过去），多屏常驻用 */
   if (isTauri && st.project) {
@@ -435,13 +434,20 @@ function openProjectMenu(anchor) {
       detachCur: true, cls: 'detachcur'
     });
   }
-  list.forEach(p => items.push({
-    html: '<b>' + esc(p.name) + '</b><span class="sub">' + esc(p.slug) + '</span>',
-    on: p.id === st.project, id: p.id,
-    act: isTauri ? { title: detachHint(p.name), run: () => openBoardWindow(st.board, p.id) } : undefined
-  }));
+  if (list.length) {
+    list.forEach(p => items.push({
+      html: '<b>' + esc(p.name) + '</b><span class="sub">' + esc(p.slug) + '</span>',
+      on: p.id === st.project, id: p.id,
+      act: isTauri ? { title: detachHint(p.name), run: () => openBoardWindow(st.board, p.id) } : undefined
+    }));
+  } else {
+    items.push({ html: '<span class="sub">这个看板下还没有注册项目</span>', empty: true });
+  }
+  items.push({ html: '<b>＋ 新建项目…</b><span class="cnt">创建后切换</span>', cls: 'newproject', newProject: true });
   openMenu(anchor, '切换项目', items, it => {
+    if (it.empty) return;
     if (it.detachCur) { openBoardWindow(st.board, st.project); return; }
+    if (it.newProject) { openNewProject(); return; }
     if (it.all) openPortfolio(); else if (it.id !== st.project) switchProject(it.id);
   });
 }
@@ -2051,6 +2057,12 @@ function bind() {
   $('#nbGo').addEventListener('click', submitNewBoard);
   $('#newBoardMask').addEventListener('pointerdown', e => { if (e.target === $('#newBoardMask')) closeNewBoard(); });
   $('#newBoardMask .modal').addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); closeNewBoard(); } });
+  $('#npX').addEventListener('click', closeNewProject);
+  $('#npCancel').addEventListener('click', closeNewProject);
+  $('#npGo').addEventListener('click', submitNewProject);
+  $('#newProjectMask').addEventListener('pointerdown', e => { if (e.target === $('#newProjectMask')) closeNewProject(); });
+  $('#newProjectMask .modal').addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); closeNewProject(); } });
+  ['#npName', '#npSlug', '#npPath'].forEach(sel => $(sel).addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); submitNewProject(); } }));
   $('#abX').addEventListener('click', closeAllBoards);
   $('#abReload').addEventListener('click', () => { loadAllBoards(); });
   $('#allBoardsMask').addEventListener('pointerdown', e => { if (e.target === $('#allBoardsMask')) closeAllBoards(); });
@@ -2243,7 +2255,7 @@ function bind() {
       else if (e.key === 'Enter') { e.preventDefault(); palRun(); }
       return;
     }
-    if (e.key === 'Escape') { if (LKC) closeLkPop(); else if (!$('#palMask').hidden) closePalette(); else if (!$('#allBoardsMask').hidden) closeAllBoards(); else if (!$('#newBoardMask').hidden) closeNewBoard(); else if (!$('#newMask').hidden) closeNewTask(); else if (!$('#insightMask').hidden) closeInsights(); else if (!$('#alertMask').hidden) closeAlerts(); else if (!$('#portMask').hidden) closePortfolio(); else if (!$('#gsMask').hidden) closeGlobalSearch(); else if (!$('#watchMask').hidden) closeWatch(); else if (!$('#viewMask').hidden) closeSaveView(); else if (!$('#helpMask').hidden) closeHelp(); else if (!$('#connMask').hidden) closeConn(); else if ($('#filterPop') && !$('#filterPop').hidden) closeFilterPop(); else if (menuEl) closeMenu(); else closeDrawer(); }
+    if (e.key === 'Escape') { if (LKC) closeLkPop(); else if (!$('#palMask').hidden) closePalette(); else if (!$('#allBoardsMask').hidden) closeAllBoards(); else if (!$('#newBoardMask').hidden) closeNewBoard(); else if (!$('#newProjectMask').hidden) closeNewProject(); else if (!$('#newMask').hidden) closeNewTask(); else if (!$('#insightMask').hidden) closeInsights(); else if (!$('#alertMask').hidden) closeAlerts(); else if (!$('#portMask').hidden) closePortfolio(); else if (!$('#gsMask').hidden) closeGlobalSearch(); else if (!$('#watchMask').hidden) closeWatch(); else if (!$('#viewMask').hidden) closeSaveView(); else if (!$('#helpMask').hidden) closeHelp(); else if (!$('#connMask').hidden) closeConn(); else if ($('#filterPop') && !$('#filterPop').hidden) closeFilterPop(); else if (menuEl) closeMenu(); else closeDrawer(); }
     else if (e.key === '?') { openHelp(); }
     else if (e.key === 'g' || e.key === 'G') { openGlobalSearch(); }
     else if (e.key === 'w' || e.key === 'W') { openWatch(); }
@@ -2821,6 +2833,58 @@ async function submitNewBoard() {
     await switchBoard(r.slug);
   } catch (e) {
     newBoardBusy = false; go.disabled = false; go.textContent = '创建看板';
+    show('bad', '创建失败：' + msgOf(e));
+  }
+}
+/* ---------- 新建项目（项目下拉菜单最下面一项） ---------- */
+let newProjectBusy = false;
+function openNewProject() {
+  if (!isTauri) return;
+  const cb = $('#connBtn');
+  if (cb && cb.classList.contains('remote')) { toast('远程模式下只读：新建项目只在本地模式可用'); return; }
+  newProjectBusy = false;
+  $('#npName').value = ''; $('#npSlug').value = ''; $('#npPath').value = '';
+  const r = $('#npRes'); r.hidden = true; r.className = 'testres'; r.textContent = '';
+  const go = $('#npGo'); go.disabled = false; go.textContent = '创建项目';
+  $('#newProjectMask').hidden = false;
+  setTimeout(() => { const el = $('#npName'); if (el) el.focus(); }, 40);
+}
+function closeNewProject() {
+  $('#newProjectMask').hidden = true;
+  newProjectBusy = false;
+  const go = $('#npGo'); if (go) { go.disabled = false; go.textContent = '创建项目'; }
+}
+async function submitNewProject() {
+  if (!isTauri || newProjectBusy) return;
+  const res = $('#npRes');
+  const show = (cls, text) => { res.hidden = false; res.className = 'testres ' + cls; res.textContent = text; };
+  const name = ($('#npName').value || '').trim();
+  const slug = ($('#npSlug').value || '').trim();
+  const path = ($('#npPath').value || '').trim();
+  if (!name) { show('bad', '项目名称不能为空'); $('#npName').focus(); return; }
+  if (name.length > 80) { show('bad', '项目名称太长（最多 80 字）'); $('#npName').focus(); return; }
+  if (name.startsWith('-')) { show('bad', '项目名称不能以 - 开头'); $('#npName').focus(); return; }
+  if (slug.length > 40) { show('bad', '项目标识太长（最多 40 个字符）'); $('#npSlug').focus(); return; }
+  if (slug && !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)) { show('bad', '项目标识只允许小写字母、数字和单个连字符（kebab-case，如 ops-hub）'); $('#npSlug').focus(); return; }
+  const low = s => s.trim().toLowerCase();
+  if ((projects || []).some(p => low(p.name || '') === low(name) || low(p.slug || '') === low(name))) { show('bad', '项目「' + name + '」已存在'); return; }
+  if (slug && (projects || []).some(p => low(p.slug || '') === low(slug) || low(p.id || '') === low(slug))) { show('bad', '项目标识「' + slug + '」已被占用'); return; }
+  newProjectBusy = true;
+  const go = $('#npGo'); go.disabled = true; go.textContent = '创建中…';
+  res.hidden = true;
+  try {
+    const r = await invoke('create_project', { board: st.board, name, slug: slug || null, path: path || null });
+    try { projects = await invoke('list_projects', { board: st.board }); } catch (e) {
+      if (r && r.id && !(projects || []).some(p => p.id === r.id)) {
+        projects.push({ id: r.id, slug: r.slug || '', name: r.name || name, primaryPath: path || '', boardSlug: st.board, profile: '' });
+      }
+    }
+    newProjectBusy = false;
+    closeNewProject();
+    toast('已创建项目 ' + (r.name || name) + (r.slug ? '（' + r.slug + '）' : ''));
+    await switchProject(r.id);
+  } catch (e) {
+    newProjectBusy = false; go.disabled = false; go.textContent = '创建项目';
     show('bad', '创建失败：' + msgOf(e));
   }
 }

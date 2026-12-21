@@ -338,6 +338,20 @@ fn ensure_project(board: String, name: String) -> Result<project_add::EnsuredPro
     project_add::ensure(&board, &name)
 }
 
+/// 项目菜单「新建项目」：名字必填，标识 / 工作目录可选；仅本地模式。
+#[tauri::command]
+fn create_project(
+    board: String,
+    name: String,
+    slug: Option<String>,
+    path: Option<String>,
+) -> Result<project_add::EnsuredProject, String> {
+    if remote_or_none()?.is_some() {
+        return Err("远程模式下不支持新建项目（仅本地模式可用）".to_string());
+    }
+    project_add::create(&board, &name, slug.as_deref(), path.as_deref())
+}
+
 /// 自然语言建卡：把指令交给本机 Hermes Agent（hermes -z -t kanban -m <模型>），
 /// Agent 理解后用 kanban 工具建卡；返回前用 show --json 核实。仅本地模式可用。
 #[tauri::command]
@@ -1109,6 +1123,7 @@ pub fn run() {
             git_info,
             board_window::open_board_window,
             ensure_project,
+            create_project,
             agent_create_task,
             list_live,
             get_settings,

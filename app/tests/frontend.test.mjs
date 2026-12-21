@@ -653,7 +653,7 @@ test('新建任务：负责人/项目选择保留为默认；指令优先；项�
   assert.ok(js.includes('/不关联项目|不挂项目|不关联|无项目/'));
   // 后端：ensure_project 走官方 hermes project create --board；提示词写明默认值/指令优先
   assert.ok(lib.includes('fn ensure_project') && lib.includes('ensure_project,'));
-  assert.ok(add.includes('"project", "create", name, "--board", board'));
+  assert.ok(add.includes('"project", "create"') && add.includes('cmd.args(["--board", board, name])'));
   assert.ok(add.includes('pub fn extract_project_id') && add.includes('pub fn match_existing'));
   assert.ok(ag.includes('默认负责人（用户指令里没点名负责人时用它）'));
   assert.ok(ag.includes('默认项目 id（用户指令里没点名项目时传它）'));
@@ -689,7 +689,7 @@ test('表单模式可选模型；无项目看板可切回；看板菜单底部�
   assert.ok(js.includes("if (it.newBoard) { openNewBoard(); return; }"));
   assert.ok(html.includes('id="newBoardMask"') && html.includes('id="nbSlug"') && html.includes('id="nbGo"'));
   assert.ok(js.includes("invoke('create_board', { slug, name: name || null })"));
-  assert.ok(css.includes('.menu button.newboard{'));
+  assert.ok(css.includes('.menu button.newboard,.menu button.newproject{'));
   assert.ok(lib.includes('pub mod board_add;') && lib.includes('fn create_board(') && lib.includes('create_board,'));
   assert.ok(ba.includes('"kanban".to_string()') && ba.includes('"boards".to_string()') && ba.includes('"create".to_string()'));
   assert.ok(ba.includes('pub fn valid_slug') && ba.includes('仅本地模式可用'));
@@ -1012,4 +1012,33 @@ test('回归：每日 / 每周简报接线（fl.brief / fl.brief.last / 落盘 +
   assert.ok(js.includes("if (stab) stab.style.display = show ? '' : 'none'"), '远程模式隐藏「简报」tab');
   assert.ok(js.includes('远程模式不支持生成简报'), '远程模式生成简报直接拒绝');
   assert.ok(js.includes('syncBriefVisibility()'), 'syncConnMode 时同步简报区可见性');
+});
+
+
+/* ---------- 项目下拉菜单底部「新建项目」（类比看板新建） ---------- */
+test('项目菜单底部可新建项目：弹窗 + 后端 create_project + 校验', () => {
+  const fs = require('node:fs');
+  const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const js = fs.readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
+  const css = fs.readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  const lib = fs.readFileSync(new URL('../src-tauri/src/lib.rs', import.meta.url), 'utf8');
+  const pa = fs.readFileSync(new URL('../src-tauri/src/project_add.rs', import.meta.url), 'utf8');
+  // 菜单：无项目时也显示「＋ 新建项目…」；点了开弹窗
+  assert.ok(js.includes('＋ 新建项目…') && js.includes("cls: 'newproject', newProject: true"));
+  assert.ok(js.includes("if (it.newProject) { openNewProject(); return; }"));
+  assert.ok(!js.includes("toast('这个看板下没有注册项目')"));
+  assert.ok(js.includes('这个看板下还没有注册项目'));
+  // 弹窗：名称必填、标识/目录可选；远端只读拦截；创建后刷新项目并切过去
+  assert.ok(html.includes('id="newProjectMask"') && html.includes('id="npName"') && html.includes('id="npSlug"') && html.includes('id="npPath"') && html.includes('id="npGo"'));
+  assert.ok(js.includes('function openNewProject()') && js.includes('function submitNewProject()'));
+  assert.ok(js.includes("invoke('create_project', { board: st.board, name, slug: slug || null, path: path || null })"));
+  assert.ok(js.includes('远程模式下只读：新建项目只在本地模式可用'));
+  assert.ok(js.includes('await switchProject(r.id);'));
+  assert.ok(css.includes('.modal.newboard,.modal.newproject{'));
+  // 后端：命令注册 + 仅本地模式 + 校验函数
+  assert.ok(lib.includes('fn create_project(') && lib.includes('create_project,'));
+  assert.ok(lib.includes('project_add::create(&board, &name, slug.as_deref(), path.as_deref())'));
+  assert.ok(pa.includes('pub fn create(') && pa.includes('pub fn valid_slug') && pa.includes('pub fn valid_path'));
+  assert.ok(pa.includes('已存在') && pa.includes('已被占用'));
+  assert.ok(pa.includes('fn path_validation') && pa.includes('pub fn valid_slug'));
 });

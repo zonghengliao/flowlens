@@ -526,6 +526,37 @@
     </div>
   </div>
 </div>
+<div class="modal-mask" id="newProjectMask" hidden>
+  <div class="modal newproject" role="dialog" aria-modal="true" aria-labelledby="npTitle">
+    <div class="mh">
+      <div>
+        <div class="mt" id="npTitle">新建项目</div>
+        <div class="ms">新项目会注册并绑定到当前看板</div>
+      </div>
+      <button class="mx" id="npX" title="关闭 (Esc)">×</button>
+    </div>
+    <div class="mb">
+      <div class="fields">
+        <label>项目名称 <span class="hint">必填 · 最多 80 字</span>
+          <input id="npName" maxlength="80" placeholder="例如 运营中台" autocomplete="off" spellcheck="false">
+        </label>
+        <label>项目标识 <span class="hint">可选 · 小写字母、数字和连字符（kebab-case）；留空自动生成</span>
+          <input id="npSlug" maxlength="40" placeholder="例如 ops-hub" autocomplete="off" spellcheck="false">
+        </label>
+        <label>工作目录 <span class="hint">可选 · 绝对路径，留空则只建项目不绑目录</span>
+          <input id="npPath" placeholder="例如 /Users/you/projects/demo 或 ~/projects/demo" autocomplete="off" spellcheck="false">
+        </label>
+        <div class="tip">创建成功后会自动切到新项目，并出现在左上角的项目菜单里。仅本机模式可用。</div>
+      </div>
+      <div class="testres" id="npRes" hidden></div>
+    </div>
+    <div class="mf">
+      <span class="spacer"></span>
+      <button class="btn" id="npCancel">取消</button>
+      <button class="btn primary" id="npGo">创建项目</button>
+    </div>
+  </div>
+</div>
 <div class="modal-mask" id="allBoardsMask" hidden>
   <div class="modal allboards" role="dialog" aria-modal="true" aria-labelledby="abTitle">
     <div class="mh">

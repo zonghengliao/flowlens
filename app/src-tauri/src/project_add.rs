@@ -91,28 +91,71 @@ pub fn extract_slug(out: &str) -> Option<String> {
     None
 }
 
-/// 解析 / 新建项目。输入命中已有（id/slug/名称）直接返回；否则调 CLI 新建并绑定看板。
-pub fn ensure(board: &str, input: &str) -> Result<EnsuredProject, String> {
-    if !valid_board(board) {
-        return Err("看板名称不合法".to_string());
+/// 校验可选项目标识：空串视为「不指定」；非空必须 kebab-case、≤40 字符。
+pub fn valid_slug(slug: &str) -> Result<Option<String>, String> {
+    let s = slug.trim();
+    if s.is_empty() {
+        return Ok(None);
     }
-    let existing = hermes::list_projects(board).unwrap_or_default();
-    if let Some(p) = match_existing(&existing, input) {
-        return Ok(EnsuredProject {
-            id: p.id.clone(),
-            slug: p.slug.clone(),
-            name: if p.name.is_empty() {
-                p.slug.clone()
-            } else {
-                p.name.clone()
-            },
-            created: false,
-        });
+    if s.chars().count() > 40 {
+        return Err("项目标识太长（最多 40 个字符）".to_string());
     }
-    let name = valid_project_name(input)?;
+    let ok = s
+        .chars()
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        && !s.starts_with('-')
+        && !s.ends_with('-')
+        && !s.contains("--");
+    if !ok {
+        return Err(
+            "项目标识只允许小写字母、数字和单个连字符（kebab-case，如 ops-hub）".to_string(),
+        );
+    }
+    Ok(Some(s.to_string()))
+}
+
+/// 校验可选工作目录：空 → None；非空必须是已存在的绝对路径（支持 ~ 展开）。
+pub fn valid_path(path: &str) -> Result<Option<String>, String> {
+    let raw = path.trim();
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    let home = std::env::var("HOME").unwrap_or_default();
+    let expanded = if raw == "~" || raw == "~/" {
+        home
+    } else if let Some(rest) = raw.strip_prefix("~/") {
+        format!("{home}/{rest}")
+    } else {
+        raw.to_string()
+    };
+    if !expanded.starts_with('/') {
+        return Err("工作目录要填绝对路径（如 /Users/you/projects/demo）".to_string());
+    }
+    let p = std::path::Path::new(&expanded);
+    if !p.is_dir() {
+        return Err(format!("工作目录不存在或不是目录：{expanded}"));
+    }
+    Ok(Some(expanded))
+}
+
+/// 运行 `hermes project create`（argv 数组、不经 shell），返回新建项目信息。
+fn run_create(
+    board: &str,
+    name: &str,
+    slug: Option<&str>,
+    path: Option<&str>,
+) -> Result<EnsuredProject, String> {
     let bin = hermes_bin();
-    let mut child = Command::new(&bin)
-        .args(["project", "create", name, "--board", board])
+    let mut cmd = Command::new(&bin);
+    cmd.args(["project", "create"]);
+    if let Some(s) = slug {
+        cmd.args(["--slug", s]);
+    }
+    cmd.args(["--board", board, name]);
+    if let Some(p) = path {
+        cmd.arg(p);
+    }
+    let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -173,6 +216,53 @@ pub fn ensure(board: &str, input: &str) -> Result<EnsuredProject, String> {
     })
 }
 
+/// 解析 / 新建项目。输入命中已有（id/slug/名称）直接返回；否则调 CLI 新建并绑定看板。
+pub fn ensure(board: &str, input: &str) -> Result<EnsuredProject, String> {
+    if !valid_board(board) {
+        return Err("看板名称不合法".to_string());
+    }
+    let existing = hermes::list_projects(board).unwrap_or_default();
+    if let Some(p) = match_existing(&existing, input) {
+        return Ok(EnsuredProject {
+            id: p.id.clone(),
+            slug: p.slug.clone(),
+            name: if p.name.is_empty() {
+                p.slug.clone()
+            } else {
+                p.name.clone()
+            },
+            created: false,
+        });
+    }
+    let name = valid_project_name(input)?;
+    run_create(board, name, None, None)
+}
+
+/// 项目菜单「新建项目」用：名字必填，标识 / 工作目录可选；重名直接报错不静默复用。
+pub fn create(
+    board: &str,
+    input: &str,
+    slug: Option<&str>,
+    path: Option<&str>,
+) -> Result<EnsuredProject, String> {
+    if !valid_board(board) {
+        return Err("看板名称不合法".to_string());
+    }
+    let name = valid_project_name(input)?;
+    let existing = hermes::list_projects(board).unwrap_or_default();
+    if let Some(p) = match_existing(&existing, name) {
+        return Err(format!("项目「{name}」已存在（{}）", p.id));
+    }
+    let slug = valid_slug(slug.unwrap_or(""))?;
+    let path = valid_path(path.unwrap_or(""))?;
+    if let Some(s) = slug.as_deref() {
+        if let Some(p) = match_existing(&existing, s) {
+            return Err(format!("项目标识「{s}」已被占用（{}）", p.id));
+        }
+    }
+    run_create(board, name, slug.as_deref(), path.as_deref())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -229,5 +319,35 @@ mod tests {
         assert!(valid_project_name("-项目").is_err());
         assert!(valid_project_name("a\nb").is_err());
         assert!(valid_project_name(&"长".repeat(81)).is_err());
+    }
+
+    #[test]
+    fn slug_validation() {
+        assert_eq!(valid_slug("  ").unwrap(), None);
+        assert_eq!(valid_slug("ops-hub").unwrap().as_deref(), Some("ops-hub"));
+        assert_eq!(valid_slug("flow2").unwrap().as_deref(), Some("flow2"));
+        assert!(valid_slug("-ops").is_err());
+        assert!(valid_slug("ops-").is_err());
+        assert!(valid_slug("ops--hub").is_err());
+        assert!(valid_slug("Ops").is_err());
+        assert!(valid_slug("运营").is_err());
+        assert!(valid_slug(&"a".repeat(41)).is_err());
+    }
+
+    #[test]
+    fn path_validation() {
+        assert_eq!(valid_path("  ").unwrap(), None);
+        let tmp = std::env::temp_dir();
+        let got = valid_path(&tmp.to_string_lossy()).unwrap();
+        assert!(got.is_some());
+        assert!(valid_path("relative/dir").is_err());
+        assert!(valid_path("/definitely/not/here/xyz").is_err());
+        let home = std::env::var("HOME").unwrap_or_default();
+        if !home.is_empty() {
+            assert_eq!(
+                valid_path("~/").unwrap().as_deref(),
+                valid_path(&home).unwrap().as_deref()
+            );
+        }
     }
 }
