@@ -10,6 +10,7 @@ import { diffAlerts, mergeAlerts, fmtAgo, filterAlerts } from './alerts.js';
 import { fmtUsd, fmtTok, costDimRows, costCheck, costHeadline, costCsv as buildCostCsv, wasteEmptyText } from './cost.js';
 import { gitSectionHtml, hasWorkspace, commitsHtml } from './gitinfo.js';
 import { computeTrends, cycleStats, backlogSeries, makeSnapshot, parseSnapshots, pushSnapshot, snapshotsFor, diffSnapshot, sameMetrics, SNAPSHOTS_KEY, TREND_DAY_OPTIONS } from './trends.js';
+import { buildDaily, remainingCount, forecastEta, regressScan, REG_BASE_DAYS } from './forecast.js';
 import { RULES_KEY, parseRules, upsertRule, removeRule, matchRules, ruleText } from './rules.js';
 import { collapseChain as foldChain, aggExpandIds } from './fold.js';
 import { bigBoardAgg, chunkList, EVENT_BATCH } from './perf.js';
@@ -4884,6 +4885,28 @@ function chainSectionHtml(data) {
   return h;
 }
 
+/* FlowLens-57：交付预测（ETA）与回归检测——纯函数在 forecast.js，这里只做渲染。 */
+function forecastSectionHtml(flow, T, BL, nowMs) {
+  const daily = buildDaily(flow, T, BL);
+  const eta = forecastEta(remainingCount(flow), daily, nowMs);
+  const regs = regressScan(daily, nowMs);
+  const dur = h => (h >= 48 ? (h / 24).toFixed(1) + ' 天' : h >= 1 ? h.toFixed(1) + ' 小时' : '不到 1 小时');
+  let h = '<div class="isec fcsec"><h4>交付预测 &amp; 回归检测 <em>' + (T.days || 7) + ' 天窗口</em></h4>';
+  if (!eta) {
+    h += '<div class="iempty">近 7 个完整日没有完成任务样本，暂时算不了交付预测（不编速率）。</div>';
+  } else if (!eta.remaining) {
+    h += '<div class="iempty">当前没有未完成任务，无需预测。</div>';
+  } else {
+    h += '<div class="cstat"><div class="cbox"><label>预计清空剩余 ' + eta.remaining + ' 个任务</label><b>约 ' + dur(eta.hours) + '</b>' +
+      '<small>按近 ' + eta.days + ' 个完整日吞吐 ' + eta.rate + ' 个/天估算 · 乐观 ' + dur(eta.lowHours) + ' / 悲观 ' + dur(eta.highHours) + '</small></div></div>';
+  }
+  h += regs.length
+    ? '<div class="sdeltas">' + regs.map(r => '<span class="sdelta bad">' + esc(r.text) + '</span>').join('') + '</div>'
+    : '<div class="iempty">回归检测：近 3 个完整日对比之前 ' + REG_BASE_DAYS + ' 天，吞吐 / 完成周期 P90 / 积压均未见明显变差。</div>';
+  h += '</div>';
+  return h;
+}
+
 /* FlowLens-53：体检弹窗「本周 vs 上周」——吞吐 / 积压 / 成本（纯函数 weekCompare，口径见 weekcmp.js） */
 function weekSectionHtml(flow, nowMs) {
   const R = weekCompare(flow && flow.nodes, nowMs);
@@ -4947,6 +4970,7 @@ function openInsights() {
   h += '<div class="itile' + (I.retryCount ? ' bad' : '') + '"><label>返工热点</label><b>' + I.retryCount + ' 个</b><small>累计失败 run ' + I.retryRuns + ' 次</small></div>';
   h += '</div>';
   h += trendSectionHtml(T, C, BL);
+  h += forecastSectionHtml(D, T, BL, nowMs);
   h += costTrendSectionHtml();
   h += stallSectionHtml();
   h += failsigSectionHtml();
