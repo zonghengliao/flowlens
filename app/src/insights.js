@@ -43,6 +43,67 @@ function elapsedSince(ts, now) {
   return d >= 0 && d < 400 * 24 * 3600 * 1000 ? d : null;
 }
 
+/* ---------- 关键路径（体检弹窗与画布高亮共用同一口径） ---------- */
+
+// 边的标识：后端 Edge 只有 source / target，没有 id 字段，统一用「源>目标」作键
+// （与画布 edgeEls 的 key 一致，也是 D.edges 去重后的唯一键）。
+export function edgeKey(e) {
+  return String(e && e.source) + '>' + String(e && e.target);
+}
+
+/**
+ * 关键路径：非归档 / 非边界节点里，剩余未完成任务的最长依赖链。
+ * 口径与体检弹窗「关键路径 · 剩余最长链」完全一致（computeInsights 也调用本函数）。
+ * @param {any[]} nodes 全部节点
+ * @param {any[]} edges 全部依赖边（source → target，依赖方向）
+ * @returns {{nodes:Set<string>, edges:Set<string>}}
+ *   nodes 按路径顺序插入（Array.from(nodes) 即路径节点顺序）；edges 为路径边的 edgeKey 集合。
+ *   空图 / 没有未完成任务时两个集合都为空。
+ */
+export function criticalPathSet(nodes, edges) {
+  const list = Array.isArray(nodes) ? nodes : [];
+  const es = Array.isArray(edges) ? edges : [];
+  const outgoing = new Map();
+  for (const e of es) {
+    if (!e || !e.source || !e.target) continue;
+    if (!outgoing.has(e.source)) outgoing.set(e.source, []);
+    outgoing.get(e.source).push(e.target);
+  }
+  // 统计口径同 computeInsights：不含归档与「项目外」边界节点，只算剩余未完成任务
+  const live = new Map(list
+    .filter(n => n && n.id != null && n.status !== 'archived' && !n.boundary && n.status !== 'done')
+    .map(n => [n.id, n]));
+  const memo = new Map(), visiting = new Set();
+  const longest = id => {
+    if (memo.has(id)) return memo.get(id);
+    if (visiting.has(id)) return { len: 0, ids: [] }; // 有环就截断，不无限递归
+    visiting.add(id);
+    let best = { len: 0, ids: [] };
+    for (const nid of outgoing.get(id) || []) {
+      if (!live.has(nid)) continue;
+      const r = longest(nid);
+      if (r.len > best.len) best = r;
+    }
+    visiting.delete(id);
+    const res = { len: 1 + best.len, ids: [id].concat(best.ids) };
+    memo.set(id, res);
+    return res;
+  };
+  let best = null;
+  for (const n of live.values()) {
+    const r = longest(n.id);
+    if (!best || r.len > best.len) best = r;
+  }
+  const ids = best && best.len > 0 ? best.ids : [];
+  const nodeSet = new Set(ids);
+  const edgeSet = new Set();
+  for (let i = 0; i + 1 < ids.length; i++) {
+    const a = ids[i], b = ids[i + 1];
+    for (const e of es) if (e && e.source === a && e.target === b) edgeSet.add(edgeKey(e));
+  }
+  return { nodes: nodeSet, edges: edgeSet };
+}
+
 /**
  * @param {{nodes:any[], edges:any[]}} flow get_flow 返回的数据
  * @param {number} now 当前毫秒时间戳
@@ -140,30 +201,10 @@ export function computeInsights(flow, now = Date.now()) {
   }
   blocked.sort((a, b) => (b.impact || 0) - (a.impact || 0) || (b.since || 0) - (a.since || 0));
 
-  // 关键路径：剩余未完成任务里最长的一条依赖链
-  const live = new Map(scope.filter(n => !isClosed(n)).map(n => [n.id, n]));
-  const memo = new Map(), visiting = new Set();
-  const longest = id => {
-    if (memo.has(id)) return memo.get(id);
-    if (visiting.has(id)) return { len: 0, ids: [] };
-    visiting.add(id);
-    let best = { len: 0, ids: [] };
-    for (const nid of outgoing.get(id) || []) {
-      if (!live.has(nid)) continue;
-      const r = longest(nid);
-      if (r.len > best.len) best = r;
-    }
-    visiting.delete(id);
-    const res = { len: 1 + best.len, ids: [id].concat(best.ids) };
-    memo.set(id, res);
-    return res;
-  };
-  let crit = null;
-  for (const n of live.values()) {
-    const r = longest(n.id);
-    if (!crit || r.len > crit.len) crit = r;
-  }
-  const critical = crit && crit.len > 0 ? { length: crit.len, ids: crit.ids } : { length: 0, ids: [] };
+  // 关键路径：剩余未完成任务里最长的一条依赖链；口径统一在 criticalPathSet（画布高亮复用同一函数）
+  const cp = criticalPathSet(nodes, edges);
+  const critIds = Array.from(cp.nodes);
+  const critical = { length: critIds.length, ids: critIds };
 
   // 数据自检：循环依赖 / 就绪却等上游 / 时间倒挂 / 悬空边
   const anomalies = [];

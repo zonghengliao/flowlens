@@ -4,7 +4,7 @@ import { startConstellation } from './stars.js';
 import { invoke } from '@tauri-apps/api/core';
 import { liveCounts, liveGroupsHtml } from './live-ui.js';
 import { exportDiagram, exportSvg, exportMarkdown, exportMermaid, exportCsv } from './export.js';
-import { computeInsights, computeBottlenecks, fmtDur as fmtDurMs, aggregateUsage, fmtTokens, fmtCost, fmtChipCost, sumCostUsd } from './insights.js';
+import { computeInsights, computeBottlenecks, fmtDur as fmtDurMs, aggregateUsage, fmtTokens, fmtCost, fmtChipCost, sumCostUsd, criticalPathSet } from './insights.js';
 import { diffAlerts, mergeAlerts, fmtAgo } from './alerts.js';
 import { gitSectionHtml, hasWorkspace } from './gitinfo.js';
 import { computeTrends, cycleStats, backlogSeries, makeSnapshot, parseSnapshots, pushSnapshot, snapshotsFor, diffSnapshot, sameMetrics, SNAPSHOTS_KEY, TREND_DAY_OPTIONS } from './trends.js';
@@ -35,7 +35,8 @@ let boards = [], projects = [];
 let rev = null, lastSyncAt = 0;
 const st = {
   board: null, project: null, hidden: new Set(['archived']), q: '', selected: null, collapseDone: true, expandedRuns: new Set(),
-  tab: 'overview', k: 1, tx: 0, ty: 0, theme: 'light', mode: 'window', view: 'flow', layout: 'chain'
+  tab: 'overview', k: 1, tx: 0, ty: 0, theme: 'light', mode: 'window', view: 'flow', layout: 'chain',
+  crit: true /* 画布常显关键路径高亮，默认开，存本机 fl.crit */
 };
 let LIVE = null, liveSig = '', livePolling = false;
 let gitTok = 0; /* 工作区 git 现场请求序号：丢弃过期返回 */
@@ -492,6 +493,32 @@ function openLayoutMenu() {
     setLayout(it.mode);
   });
 }
+/* 关键路径高亮：复用体检同一口径 criticalPathSet，筛选条 chip 开关存本机 fl.crit */
+function critSets() {
+  if (!st.crit || !D) return { nodes: new Set(), edges: new Set() };
+  return criticalPathSet(D.nodes || [], D.edges || []);
+}
+function applyCritChip() {
+  const el = $('#critChip');
+  if (!el) return;
+  el.classList.toggle('on', !!st.crit);
+  el.setAttribute('aria-pressed', st.crit ? 'true' : 'false');
+  el.title = (st.crit ? '关键路径高亮：开' : '关键路径高亮：关') + '（点击切换，存本机 fl.crit）· 剩余未完成任务的最长依赖链';
+}
+function applyCrit() {
+  const cp = critSets();
+  for (const [id, el] of els) {
+    if (id.startsWith('agg:')) { el.classList.remove('crit'); continue; }
+    el.classList.toggle('crit', cp.nodes.has(id));
+  }
+  for (const [key, p] of edgeEls) p.classList.toggle('critEdge', cp.edges.has(key));
+}
+function setCrit(on) {
+  st.crit = !!on;
+  try { localStorage.setItem('fl.crit', st.crit ? '1' : '0'); } catch (_) { /* ignore */ }
+  applyCritChip();
+  applyCrit();
+}
 /* 连线路径统一在 layout.js 的 edgePath（画布与导出共用同一份走线规则） */
 function edgeD(s, d, mode) { return { d: edgePath(s, d, mode) }; }
 function drawEdges(es) {
@@ -567,6 +594,7 @@ function relayout(refit) {
   for (const n of rvis) { const p = L.pos[n.id], el = els.get(n.id); if (!p || !el) continue; el.style.left = p.x + 'px'; el.style.top = p.y + 'px'; }
   // drawEdges 依赖 NM 查状态；聚合节点的状态也是 done
   drawEdges(es);
+  applyCrit();
   updateCollapseChip();
   if (refit !== false) fit();
   if (st.selected) hotEdges(st.selected);
@@ -1314,6 +1342,8 @@ function bind() {
   $('#zIn').addEventListener('click', () => { const c = canvas.getBoundingClientRect(); zoomAt(c.width / 2, c.height / 2, 1.18); });
   $('#zOut').addEventListener('click', () => { const c = canvas.getBoundingClientRect(); zoomAt(c.width / 2, c.height / 2, 1 / 1.18); });
   $('#zFit').addEventListener('click', fit);
+  const critChip = $('#critChip');
+  if (critChip) critChip.addEventListener('click', () => setCrit(!st.crit));
   $('#themeBtn').addEventListener('click', () => { setTheme(st.theme === 'light' ? 'dark' : 'light'); saveState(); });
   $('#alertBtn').addEventListener('click', openAlerts);
   $('#alertX').addEventListener('click', closeAlerts);
@@ -2260,8 +2290,10 @@ async function boot() {
   if (typeof saved.collapseDone === 'boolean') st.collapseDone = saved.collapseDone;
   st.mode = (localStorage.getItem('fl.mode') === 'island') ? 'island' : 'window';
   st.layout = normalizeLayoutMode(localStorage.getItem('fl.layout'));
+  st.crit = localStorage.getItem('fl.crit') !== '0';
   const liveWant = localStorage.getItem('fl.liveOn') !== '0';
   bind();
+  applyCritChip();
   st.view = localStorage.getItem('fl.view') === 'timeline' ? 'timeline' : 'flow';
   applyViewMode();
   if (st.view === 'timeline') renderTimeline();
@@ -2289,6 +2321,9 @@ async function boot() {
     } else if (e.key === 'fl.layout') {
       const m = normalizeLayoutMode(e.newValue);
       if (m !== st.layout) { st.layout = m; applyLayoutLabel(); if (D) relayout(true); }
+    } else if (e.key === 'fl.crit') {
+      const on = e.newValue !== '0';
+      if (on !== st.crit) { st.crit = on; applyCritChip(); applyCrit(); }
     }
   });
   if (window.__HF_DEBUG) window.__liveDebug = { pad: livePad, selected: () => st.selected, live: () => LIVE, mode: () => st.mode };

@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
-import { computeInsights, computeBottlenecks, normalizeReason, fmtDur } from '../src/insights.js';
+import { computeInsights, computeBottlenecks, normalizeReason, fmtDur, criticalPathSet, edgeKey } from '../src/insights.js';
 import { buildMarkdown, buildDiagramSvg, buildMermaid, buildCsv } from '../src/export.js';
 import { diffAlerts, mergeAlerts, fmtAgo } from '../src/alerts.js';
 import { liveGroupsHtml } from '../src/live-ui.js';
@@ -773,4 +773,85 @@ test('回归：体检趋势区块接线（7/30 天切换 + 周期中位数 + 积
   assert.ok(js.includes('完成周期中位数') && js.includes('积压（未完成数）'), '中文标签');
   assert.ok(js.includes('<polyline class="bline"'), '积压用 SVG polyline');
   assert.ok(css.includes('.tseg.on') && css.includes('.tchart.dense'), '切换按钮与 30 天密集柱样式');
+});
+
+/* ---------- 关键路径：画布高亮与体检共用 criticalPathSet ---------- */
+
+test('criticalPathSet：3 节点链的节点与边全部入集', () => {
+  const nodes = [
+    { id: 'n1', status: 'todo' },
+    { id: 'n2', status: 'ready' },
+    { id: 'n3', status: 'blocked' }
+  ];
+  const edges = [{ source: 'n1', target: 'n2' }, { source: 'n2', target: 'n3' }];
+  const cp = criticalPathSet(nodes, edges);
+  assert.deepEqual(Array.from(cp.nodes), ['n1', 'n2', 'n3']);
+  assert.equal(cp.nodes.size, 3);
+  assert.equal(cp.edges.size, 2);
+  assert.equal(cp.edges.has(edgeKey(edges[0])), true);
+  assert.equal(cp.edges.has(edgeKey(edges[1])), true);
+  assert.equal(cp.edges.has('n1>n2') && cp.edges.has('n2>n3'), true);
+});
+
+test('criticalPathSet：空图 / 缺参返回空集', () => {
+  for (const cp of [criticalPathSet([], []), criticalPathSet(null, null), criticalPathSet(undefined, undefined)]) {
+    assert.equal(cp.nodes.size, 0);
+    assert.equal(cp.edges.size, 0);
+  }
+});
+
+test('criticalPathSet：分支取最长链，排除已完成 / 归档 / 边界节点，有环不递归死循环', () => {
+  const nodes = [
+    { id: 'a', status: 'todo' },
+    { id: 'b', status: 'ready' },
+    { id: 'c', status: 'blocked' },
+    { id: 'd', status: 'ready' },
+    { id: 'done', status: 'done' },
+    { id: 'x', status: 'archived' },
+    { id: 'out', status: 'running', boundary: true }
+  ];
+  const edges = [
+    { source: 'a', target: 'b' },
+    { source: 'b', target: 'c' },
+    { source: 'a', target: 'd' },
+    { source: 'c', target: 'done' }, // 已完成节点不算进链
+    { source: 'done', target: 'd' },
+    { source: 'out', target: 'a' } // 边界节点不算进链
+  ];
+  const cp = criticalPathSet(nodes, edges);
+  assert.deepEqual(Array.from(cp.nodes), ['a', 'b', 'c']);
+  assert.deepEqual(Array.from(cp.edges), ['a>b', 'b>c']);
+
+  // 全部已完成或无未完成任务：空集
+  const none = criticalPathSet([{ id: 'a', status: 'done' }], [{ source: 'a', target: 'a' }]);
+  assert.equal(none.nodes.size, 0);
+  assert.equal(none.edges.size, 0);
+
+  // 环：不死循环，至少返回一个节点
+  const cyc = criticalPathSet([{ id: 'p', status: 'todo' }, { id: 'q', status: 'todo' }], [{ source: 'p', target: 'q' }, { source: 'q', target: 'p' }]);
+  assert.equal(cyc.nodes.size >= 1, true);
+});
+
+test('criticalPathSet 与体检 critical 口径一致（节点顺序 / 边集合）', () => {
+  const f = fixture();
+  const I = computeInsights(f, NOW);
+  const cp = criticalPathSet(f.nodes, f.edges);
+  assert.deepEqual(Array.from(cp.nodes), I.critical.ids);
+  assert.equal(cp.nodes.size, I.critical.length);
+  assert.equal(cp.edges.has('t_e>t_h'), true);
+  assert.equal(cp.edges.size, I.critical.length - 1);
+});
+
+test('回归：画布关键路径高亮接线（crit / critEdge / fl.crit chip）', () => {
+  const fs = require('node:fs');
+  const js = fs.readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
+  const css = fs.readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  assert.ok(js.includes('criticalPathSet(D.nodes || [], D.edges || [])'), '画布高亮复用 criticalPathSet，与体检同口径');
+  assert.ok(js.includes("'fl.crit'"), '开关偏好存本机 fl.crit');
+  assert.ok(js.includes("el.classList.toggle('crit'") && js.includes("p.classList.toggle('critEdge'"), '渲染时加 crit / critEdge class');
+  assert.ok(html.includes('id="critChip"') && html.includes('关键路径'), '筛选条有「关键路径」chip');
+  assert.ok(css.includes('.node.crit') && css.includes('.edge.critEdge'), '有高亮样式');
+  // 体检弹窗仍走 computeInsights 的 critical（内部调用 criticalPathSet）
+  assert.ok(js.includes('I.critical.ids'), '体检弹窗使用同一口径的 critical.ids');
 });

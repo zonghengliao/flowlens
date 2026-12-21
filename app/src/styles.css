@@ -794,3 +794,9 @@ body.view-timeline .zoomctl,body.view-timeline .minimap,body.view-timeline .lege
 @media (max-width:620px){
   .palhint{display:none}
 }
+
+/* ---------- 关键路径高亮（画布常显，筛选条 chip 开关 fl.crit） ---------- */
+.chip.critchip{--c:var(--brand)}
+.node.crit:not(.sel){border-color:color-mix(in srgb,var(--brand) 52%,var(--border));box-shadow:0 0 0 2px color-mix(in srgb,var(--brand) 15%,transparent),var(--shadow-1)}
+.node.crit:not(.sel):hover{border-color:color-mix(in srgb,var(--brand) 70%,var(--border));box-shadow:0 0 0 2px color-mix(in srgb,var(--brand) 22%,transparent),var(--shadow-2)}
+.edge.critEdge:not(.hot){stroke:color-mix(in srgb,var(--brand) 72%,var(--edge-2));stroke-width:2.2;opacity:1}
