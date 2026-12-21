@@ -13,7 +13,7 @@
 
 **同日新增（2026-12-20）**：① 主窗口「活动会话」面板——只显示**正在运行 / 报错**的会话（已完成不显示），点看板任务可定位节点；② 双形态：窗口形态 ↔ **灵动岛**（置顶悬浮、可拖到任意位置、靠近顶部自动居中吸附并避开 macOS 刘海；`flowlens --island` 可直接以灵动岛启动）。口径与验收见 `docs/06-活动会话与灵动岛.md`。
 
-**2026-12-21 收尾（FlowLens-01～27 全量交付）**：新增功能已全部写进文档（本 README「功能一览」/ [SECURITY.md](SECURITY.md) / `docs/04-路线图与验收.md` 收尾记录）。当前实测基线：前端 `node --test tests/` **272 通过 / 0 失败**，Rust `cargo test --lib` **113 通过 / 0 失败 / 3 ignored**，`cargo fmt --check` 干净，`pnpm build`（vite 37 modules）通过；`pnpm tauri build` 未在本轮重跑。
+**2026-12-21 收尾（FlowLens-01～27 全量交付）**：新增功能已全部写进文档（本 README「功能一览」/ [SECURITY.md](SECURITY.md) / `docs/04-路线图与验收.md` 收尾记录）。当前实测基线：前端 `node --test tests/` **289 通过 / 0 失败**，Rust `cargo test --lib` **136 通过 / 0 失败 / 3 ignored**，`cargo fmt` 干净，`pnpm build` 通过，`pnpm tauri build --bundles app` 成功并部署（build34）。
 
 ```bash
 cd app
@@ -35,7 +35,7 @@ open index.html
 
 > 原型生成的 `flow-data.json` / `index.html` 含本机真实任务数据，已在 `.gitignore` 中排除，不随仓库发布。
 
-## 功能一览（FlowLens-01～27）
+## 功能一览（FlowLens-01～27 + 第二批增强 FlowLens-29～43）
 
 > 除注明外全部**只读**：不写 Hermes 数据、不改任务状态。凡涉及写入 / 外发的入口一律**仅本机模式（local）**可用——远程模式（连远端 Hermes HTTP API）会报错拒绝并保持只读；逐条权限、落盘位置与凭据口径见 [SECURITY.md](SECURITY.md)。
 
@@ -48,13 +48,27 @@ open index.html
 | 关键路径常显 | 工具栏「关键路径」chip 常驻，点它高亮剩余最长依赖链（本机记 `fl.crit`） |
 | 条件筛选 | 过滤栏「筛选」：**负责人 / 优先级（>0、≥2）/ 创建时间（近 7 天、近 30 天）/ 失败次数（>0、≥2）**，可任意组合；生效时按钮带条数角标，弹层内可重置 / 清空 |
 | 保存视图 | 过滤栏 `▤ 保存视图`：按看板保存「搜索词 + 状态筛选 + 条件筛选」组合，可应用 / 覆盖 / 删除（本机存储） |
-| ⌘K 命令面板 | `⌘K`（Windows/Linux `Ctrl+K`）：12 条固定命令（流程图 / 时间线 / 体检 / 跨看板总览 / 告警 / 关注 / 搜索 / 设置 / 帮助 / 导出 / 聚焦执行中 / 适应画布）＋ 当前看板与项目的动态条目 |
+| ⌘K 命令面板 | `⌘K`（Windows/Linux `Ctrl+K`）：14 条固定命令（流程图 / 时间线 / 表格视图 / 体检 / 跨看板总览 / 告警 / 关注 / 搜索 / 界面设置 / 设置 / 帮助 / 导出 / 聚焦执行中 / 适应画布）＋ 当前看板与项目的动态条目 |
 | 刷新频率控制 | 顶栏「刷新 1.5s」循环选择 1.5 / 5 / 15 / 30 秒或**暂停**（本机记 `fl.poll`）；旁边「立即刷新」手动补刷；窗口重新获焦自动补刷（暂停时不抢跑） |
 | 跨看板总览 | `O` 或菜单「项目总览」：逐项目给进度条、完成数、执行中 / 阻塞 / 待审 / 待办计数与读取失败原因，点击切到对应项目 |
 | 多窗口 | 看板 / 项目弹独立窗口（`open_board_window`：1400×900，标题 `FlowLens · <看板>`，URL 带 `?board=…&project=…&detached=1`）；各窗口自己轮询、不抢主窗状态、不自动生成简报 |
 | 灵动岛（升级） | 顶栏「灵动岛」或 `flowlens --island` 启动置顶悬浮胶囊：完成进度环（done/total）、当前执行任务标题、执行中数量、阻塞 / 报错小圆点；展开面板列执行中 / 阻塞 / 僵尸 / 报错会话 |
 | 系统托盘 | 常驻菜单「显示主窗口 / 显示·隐藏灵动岛 / 退出」，托盘标题显示 `▶ N`（执行中数量） |
 | 活动会话 / 动态与提醒 / 关注 / 全局搜索 | `L` 活动会话（只列运行中与报错、带 Harness 来源徽标）、`N` 动态与提醒中心（未读角标 + 规则命中系统通知）、`W` 跨项目关注列表、`G` 跨项目全局搜索（标题 / 编号 / 负责人） |
+
+### 巡检与治理（第二批增强 · FlowLens-29～43，全部只读或仅本机）
+
+| 能力 | 入口 / 用法 |
+|---|---|
+| 任务日志页签 | 抽屉「日志」页签：读该任务 worker 日志尾部（最多 256 KB，按需截断），支持关键字过滤（区分大小写不敏感、错误行高亮）、仅看错误、复制、刷新 |
+| 单卡 AI 诊断 | 抽屉概览「AI 诊断」按钮（仅本机模式）：把该任务的事件摘要 + 日志尾部交给本机 Hermes（仅 kanban 只读口径、`--ignore-rules`），结果只在应用内显示，不落盘、不写仓库 |
+| 环境巡检 Doctor | 体检面板「环境巡检」：看板 DB 可读性、僵尸 claim、孤儿 run、队列堆积、gateway 活跃度与日志错误、磁盘余量；给出 0–100 健康分与逐条提示，可手动重新巡检 |
+| 依赖链体检 | 体检面板「依赖链体检」：断链（端点缺失）、环、最长未完成链、阻塞影响下游数量、连通分块 |
+| 近 30 天成本趋势 + 每日预算 | 体检面板柱状图（按东八区自然日聚合 sessions 用量）；可设每日预算（本机 `fl.budget`），超预算应用内 toast + 系统通知（每天一次，`fl.budget.alert` 去重） |
+| 表格视图 | 工具栏「表格」：状态权重排序的 8 列表格（状态 / 编号 / 标题 / 责任人 / 优先级 / 次数 / 耗时 / 创建时间） |
+| 界面偏好 | 设置「界面」页（或 ⌘K → 界面偏好设置）：紧凑度（标准 / 紧凑 / 宽松）、字号（小 / 中 / 大）、默认视图（流程图 / 时间线 / 表格）；本机存 `fl.ui` |
+| 告警筛选 | 动态与提醒中心：关键字搜索 + 类型筛选 |
+| 按任务号查关联提交 | 抽屉 Git 现场：按任务号（如 `t_xxxx`）搜索本机提交记录，显示 hash / 主题 / 相对时间 / 文件数 / 增删行 |
 
 **接口字段约定**
 
@@ -132,7 +146,7 @@ PNG（`E`）、SVG（`⇧E`）、Markdown 快照（`⇧M`）、Mermaid（`.mmd`�
 ## 质量与测试
 
 - `app/src-tauri/tests/probe_fixture.rs` 在临时目录里搭一棵脱敏的 Hermes 数据树（看板库 + projects.db + state.db），经 `FLOWLENS_HOME` 驱动 `flowlens-probe` 做端到端断言（流程拓扑、边界/孤儿节点、执行流、活动会话、指纹、只读不落盘）。不依赖本机任何真实数据。
-- 单元测试基线（2026-12-21 实测）：前端 `cd app && node --check src/main.js && node --test tests/` → **272 passed / 0 failed**；Rust `cd app/src-tauri && cargo fmt && cargo test --lib` → **113 passed / 0 failed / 3 ignored**。前端纯函数模块（`app/src/*.js`）与 `app/tests/*.test.mjs` 一一对应。
+- 单元测试基线（2026-12-21 实测）：前端 `cd app && node --check src/main.js && node --test tests/` → **289 passed / 0 failed**；Rust `cd app/src-tauri && cargo fmt && cargo test --lib` → **136 passed / 0 failed / 3 ignored**。前端纯函数模块（`app/src/*.js`）与 `app/tests/*.test.mjs` 一一对应。
 - GitHub Actions：前端构建 + macOS / Ubuntu / Windows 三平台 `cargo test --release --locked` + `cargo fmt --check`。
 - 安全口径见 [SECURITY.md](SECURITY.md)：默认只读、无遥测、写入仅本机模式、令牌只落本机 600 权限文件（macOS 走 Keychain）。
 

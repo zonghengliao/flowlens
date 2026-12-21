@@ -74,3 +74,21 @@ export function gitSectionHtml(info, opts) {
 export function hasWorkspace(ws) {
   return String(ws == null ? '' : ws).trim().length > 0;
 }
+
+/**
+ * 关联提交列表 HTML（FlowLens-41）：按任务编号查到的提交（后端 git_commits 只读）。
+ * @param {Array} list  [{hash,subject,at,files,insertions,deletions}]
+ * @param {string} taskId
+ */
+export function commitsHtml(list, taskId) {
+  const cs = Array.isArray(list) ? list.filter(c => c && c.hash) : [];
+  const tid = String(taskId == null ? '' : taskId).trim();
+  if (!cs.length) return '<div class="gitchap">没有匹配 ' + esc(tid || '该任务') + ' 的提交</div>';
+  const rows = cs.map(c => {
+    const st = (Number(c.files) || 0) ? (' · ' + c.files + ' 文件 <b class="add">+' + (Number(c.insertions) || 0) + '</b> <b class="del">−' + (Number(c.deletions) || 0) + '</b>') : '';
+    const ago = c.at ? fmtAgo(Number(c.at) * 1000, Date.now()) : '';
+    return '<div class="gcmt"><div class="gc1"><code title="完整哈希">' + esc(c.hash) + '</code><span class="gcsub" title="' + esc(c.subject || '') + '">' + esc(c.subject || '') + '</span></div>' +
+      '<div class="gc2">' + esc(ago) + st + '</div></div>';
+  }).join('');
+  return '<div class="gitchap">关联提交 ' + cs.length + ' 笔（提交说明或正文含 ' + esc(tid) + '）<button class="sbtn" id="gitCmtsToggle">收起</button></div><div class="gccs" id="gitCmts">' + rows + '</div>';
+}

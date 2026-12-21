@@ -73,3 +73,15 @@ export function fmtAgo(ts, now, t) {
   if (h < 24) return h + ' 小时前';
   return Math.floor(h / 24) + ' 天前';
 }
+
+/** 提醒列表筛选（FlowLens-40）：query 匹配文本/任务编号（不区分大小写），kind 精确匹配类型，unreadOnly 后可选。 */
+export function filterAlerts(list, { q = '', kind = '' } = {}) {
+  const s = String(q || '').trim().toLowerCase();
+  const k = String(kind || '').trim();
+  return (list || []).filter(a => {
+    if (!a) return false;
+    if (k && String(a.kind || '') !== k) return false;
+    if (!s) return true;
+    return String(a.text || '').toLowerCase().includes(s) || String(a.id || '').toLowerCase().includes(s);
+  });
+}

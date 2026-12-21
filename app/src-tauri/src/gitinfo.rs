@@ -279,3 +279,183 @@ mod tests {
         assert_eq!(parse_shortstat(""), (0, 0));
     }
 }
+
+// ---------- 按任务 ID 查提交列表（FlowLens-41） ----------
+
+/// 一笔与任务相关的提交（只读）。
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct GitCommit {
+    pub hash: String,
+    pub subject: String,
+    pub at: i64,
+    pub files: i64,
+    pub insertions: i64,
+    pub deletions: i64,
+}
+
+/// grep 关键字白名单：空串（取最近提交）或只含 `[A-Za-z0-9_-]`、≤64 字符。
+pub fn valid_grep(grep: &str) -> bool {
+    let g = grep.trim();
+    if g.len() > 64 {
+        return false;
+    }
+    let mut chars = g.chars();
+    match chars.next() {
+        // 允许空串（取最近提交）
+        None => true,
+        // 首字符不许是 `-`，避免被 git 当成选项；其余只允许字母数字、下划线、连字符
+        Some(c) if c.is_ascii_alphanumeric() || c == '_' => {
+            chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        }
+        Some(_) => false,
+    }
+}
+
+/// 解析 git log 输出（格式见 [`commits`]）：每行 `hash␟subject␟ct` 开新条目，
+/// 紧随的 shortstat 行填 files/insertions/deletions。纯函数，便于单测。
+pub fn parse_log(out: &str) -> Vec<GitCommit> {
+    let mut list: Vec<GitCommit> = Vec::new();
+    for line in out.lines() {
+        if line.contains('\u{1f}') {
+            let parts: Vec<&str> = line.split('\u{1f}').collect();
+            if parts.len() < 3 {
+                continue;
+            }
+            list.push(GitCommit {
+                hash: parts[0].trim().to_string(),
+                subject: parts[1].trim().to_string(),
+                at: parts[2].trim().parse().unwrap_or(0),
+                files: 0,
+                insertions: 0,
+                deletions: 0,
+            });
+        } else if let Some(cur) = list.last_mut() {
+            if line.contains("changed") {
+                for part in line.split(',') {
+                    if part.contains("file") && part.contains("changed") {
+                        cur.files = leading_number(part);
+                    } else if part.contains("insertion") {
+                        cur.insertions = leading_number(part);
+                    } else if part.contains("deletion") {
+                        cur.deletions = leading_number(part);
+                    }
+                }
+            }
+        }
+    }
+    list
+}
+
+/// 在 path 工作区里查提交：grep 非空时按 `--fixed-strings --grep=<grep>` 过滤（通常传任务 id），
+/// 空串取最近提交；limit 夹在 1..=20。任何失败都返回空 vec（只读、不 panic）。
+pub fn commits(path: &str, grep: &str, limit: usize) -> Vec<GitCommit> {
+    let p = path.trim();
+    if p.is_empty() || !std::path::Path::new(p).is_dir() {
+        return Vec::new();
+    }
+    let g = grep.trim();
+    if !valid_grep(g) {
+        return Vec::new();
+    }
+    let n = limit.clamp(1, 20).to_string();
+    let mut args: Vec<String> = vec![
+        "log".into(),
+        "--format=%h%x1f%s%x1f%ct".into(),
+        "--shortstat".into(),
+        "-n".into(),
+        n,
+    ];
+    if !g.is_empty() {
+        args.push("--fixed-strings".into());
+        args.push(format!("--grep={g}"));
+    }
+    let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+    match git_out(p, &arg_refs) {
+        Ok(out) => parse_log(&out),
+        Err(_) => Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests_commits {
+    use super::*;
+
+    fn tmp_repo(name: &str) -> String {
+        let dir =
+            std::env::temp_dir().join(format!("flowlens-gitcommits-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let d = dir.to_string_lossy().to_string();
+        let run = |args: &[&str]| {
+            let st = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&d)
+                .output()
+                .unwrap();
+            assert!(
+                st.status.success(),
+                "git {:?} 失败: {}",
+                args,
+                String::from_utf8_lossy(&st.stderr)
+            );
+        };
+        run(&["init", "-q"]);
+        run(&["config", "user.email", "t@example.com"]);
+        run(&["config", "user.name", "T"]);
+        run(&["config", "commit.gpgsign", "false"]);
+        std::fs::write(dir.join("a.txt"), "hello\nworld\n").unwrap();
+        run(&["add", "-A"]);
+        run(&["commit", "-q", "-m", "feat: 修任务 t_abcdef12 的日志"]);
+        std::fs::write(dir.join("b.txt"), "x\n").unwrap();
+        run(&["add", "-A"]);
+        run(&["commit", "-q", "-m", "chore: 无关提交"]);
+        d
+    }
+
+    #[test]
+    fn finds_commit_by_task_id_with_stats() {
+        let d = tmp_repo("hit");
+        let got = commits(&d, "t_abcdef12", 10);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(got[0].subject.contains("t_abcdef12"));
+        assert_eq!(got[0].files, 1);
+        assert_eq!(got[0].insertions, 2);
+        assert_eq!(got[0].deletions, 0);
+        assert!(got[0].at > 0);
+        assert_eq!(got[0].hash.len(), 7, "短哈希 7 位（sha1 仓库）");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn unknown_id_empty_and_recent_without_grep() {
+        let d = tmp_repo("miss");
+        assert!(commits(&d, "t_00000000", 10).is_empty());
+        let recent = commits(&d, "", 5);
+        assert_eq!(recent.len(), 2);
+        assert_eq!(recent[0].subject, "chore: 无关提交");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn rejects_bad_grep_and_bad_path() {
+        let d = tmp_repo("bad");
+        assert!(commits(&d, "--all; rm -rf /", 5).is_empty());
+        assert!(!valid_grep("--all"));
+        assert!(valid_grep("t_abcdef12"));
+        assert!(valid_grep(""));
+        assert!(commits("/definitely/not/here", "t_abcdef12", 5).is_empty());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn parse_log_handles_blank_lines_and_missing_stat() {
+        let txt = "abc1234\u{1f}标题一\u{1f}1700000000\n\n 2 files changed, 5 insertions(+), 1 deletion(-)\n\ndef5678\u{1f}标题二\u{1f}1700000100\n";
+        let v = parse_log(txt);
+        assert_eq!(v.len(), 2);
+        assert_eq!(v[0].files, 2);
+        assert_eq!(v[0].insertions, 5);
+        assert_eq!(v[0].deletions, 1);
+        assert_eq!(v[1].deletions, 0);
+    }
+}

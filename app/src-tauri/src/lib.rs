@@ -3,6 +3,8 @@ pub mod agent_create;
 pub mod ai_brief;
 pub mod board_add;
 pub mod codex;
+pub mod diagnose;
+pub mod doctor;
 pub mod gitinfo;
 pub mod harness;
 pub mod harness_status;
@@ -17,6 +19,7 @@ pub mod settings;
 pub mod task_action;
 pub mod task_create;
 pub mod task_link;
+pub mod tasklog;
 pub mod text;
 pub mod usage;
 pub mod window_state;
@@ -206,6 +209,70 @@ fn list_models() -> Vec<models::ModelChoice> {
 #[tauri::command]
 fn git_info(path: String) -> gitinfo::GitInfo {
     gitinfo::info(&path)
+}
+
+/// 任务运行日志尾部（只读）：抽屉「日志」页签用。远程模式返回 ok=false + 中文 err。
+#[tauri::command]
+fn task_log(board: String, task_id: String, max_bytes: Option<u32>) -> tasklog::TaskLog {
+    if let Err(e) = require_local_mode("读取任务日志") {
+        return tasklog::TaskLog {
+            ok: false,
+            err: e,
+            ..Default::default()
+        };
+    }
+    tasklog::task_log(&board, &task_id, max_bytes)
+}
+
+/// 环境巡检（只读）：看板 DB / 僵尸 claim / 孤儿 run / 队列 / gateway / 磁盘。
+#[tauri::command]
+fn run_doctor(board: String) -> doctor::DoctorReport {
+    if let Err(e) = require_local_mode("环境巡检") {
+        return doctor::DoctorReport {
+            score: 0,
+            at: doctor::now_sec(),
+            items: vec![doctor::item(
+                "remote",
+                "远程模式",
+                "bad",
+                &e,
+                "切回本机模式后重试",
+            )],
+        };
+    }
+    doctor::report(&board)
+}
+
+/// 单卡 AI 诊断（本机模式、手动触发）：只读采集任务现场后调本机 Hermes 做一次问答，不落盘。
+#[tauri::command]
+async fn diagnose_task(
+    board: String,
+    task_id: String,
+    model: Option<String>,
+    provider: Option<String>,
+) -> Result<String, String> {
+    require_local_mode("AI 诊断")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        diagnose::diagnose(&board, &task_id, model.as_deref(), provider.as_deref())
+    })
+    .await
+    .map_err(|e| format!("AI 诊断执行异常中止：{e}"))?
+}
+
+/// 近 N 天按天成本与 token 汇总（只读）：体检「成本趋势」用。
+#[tauri::command]
+fn usage_daily(board: String, days: u32) -> Result<Vec<usage::DayUsage>, String> {
+    require_local_mode("读取成本趋势")?;
+    usage::usage_daily(&board, days)
+}
+
+/// 按任务 ID 查工作区提交列表（只读）：抽屉「工作区」用。
+#[tauri::command]
+fn git_commits(path: String, task_id: String) -> Vec<gitinfo::GitCommit> {
+    if require_local_mode("查询提交列表").is_err() {
+        return Vec::new();
+    }
+    gitinfo::commits(&path, &task_id, 20)
 }
 
 /* ---------- 多窗口：把某个看板 / 项目弹成独立窗口（只读展示，不写 Hermes） ---------- */
@@ -1121,6 +1188,11 @@ pub fn run() {
             ai_summary,
             list_models,
             git_info,
+            task_log,
+            run_doctor,
+            diagnose_task,
+            usage_daily,
+            git_commits,
             board_window::open_board_window,
             ensure_project,
             create_project,

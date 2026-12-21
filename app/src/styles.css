@@ -955,3 +955,110 @@ body.poll-paused .upd i{background:var(--st-blocked)}
 .lkpop .btn:disabled{opacity:.55;cursor:default}
 /* 图例里的连边提示点 */
 .lg-lk{width:11px;height:11px;border-radius:50%;border:1.5px solid var(--brand-2);background:color-mix(in srgb,var(--brand-2) 25%,transparent);display:inline-block;vertical-align:-1px}
+
+/* ---------- FlowLens 第二批：日志页签 / 诊断 / 巡检 / 依赖链体检 / 成本趋势 / 表格视图 / 界面偏好 ---------- */
+/* 表格视图（FlowLens-37）：与时间线同层叠在画布上，滚动看全量任务 */
+body.view-table .zoomctl,body.view-table .minimap,body.view-table .legend{display:none}
+.tableview{position:absolute;inset:0;z-index:5;background:var(--canvas);overflow:auto;padding:14px 18px 26px}
+.tableview[hidden]{display:none}
+.twrap{min-width:760px;border:1px solid var(--border);border-radius:10px;overflow:hidden;background:var(--panel)}
+.trow{display:grid;grid-template-columns:92px 92px minmax(180px,1fr) 110px 56px 84px 76px 92px;align-items:center;gap:8px;width:100%;padding:8px 12px;border:0;border-bottom:1px solid var(--border);background:transparent;text-align:left;font:inherit;font-size:12px;color:var(--text-2)}
+.trow:last-child{border-bottom:0}
+button.trow{cursor:pointer}
+button.trow:hover{background:color-mix(in srgb,var(--text) 5%,transparent)}
+.trow.thead{background:color-mix(in srgb,var(--text) 4%,transparent);color:var(--text-3);font-size:11px;font-weight:600;letter-spacing:.02em;cursor:default}
+.trow [role="cell"]{display:flex;align-items:center;gap:6px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.trow .ttitle{color:var(--text);font-weight:500}
+.trow .tid{font-family:var(--mono,ui-monospace,monospace);font-size:11px;color:var(--text-3)}
+.trow .ttime{font-variant-numeric:tabular-nums;color:var(--text-3)}
+.trow .tfail{color:var(--err);font-style:normal;font-size:11px}
+.tdot{width:7px;height:7px;border-radius:50%;background:var(--c,var(--text-3));flex:none}
+.tblempty{padding:40px 16px;text-align:center;color:var(--text-3);font-size:12.5px}
+
+/* 抽屉 · 日志页签（FlowLens-31） */
+.logsbar{display:flex;gap:6px;align-items:center;margin-bottom:6px}
+.logsbar input[type="text"],.logsbar input:not([type]){flex:1;min-width:0;height:28px;padding:0 8px;border-radius:7px;border:1px solid var(--border);background:var(--panel);color:var(--text);font-size:12px}
+.logsbar .btn{height:28px;padding:0 9px;font-size:11.5px}
+.logchk{display:inline-flex;align-items:center;gap:4px;font-size:11.5px;color:var(--text-2);white-space:nowrap;cursor:pointer}
+.logmeta{font-size:11px;color:var(--text-3);margin-bottom:6px}
+.logbox{max-height:46vh;overflow:auto;border:1px solid var(--border);border-radius:8px;background:color-mix(in srgb,var(--text) 3%,var(--panel));padding:6px 8px;font-family:var(--mono,ui-monospace,monospace);font-size:11px;line-height:1.55}
+.lline{white-space:pre-wrap;word-break:break-word;color:var(--text-2)}
+.lline.lerr{color:var(--err);background:color-mix(in srgb,var(--err) 9%,transparent);border-radius:4px;padding:0 3px;margin:0 -3px}
+.logbox mark{background:color-mix(in srgb,var(--st-running) 35%,transparent);color:inherit;border-radius:3px;padding:0 1px}
+/* 单卡 AI 诊断（FlowLens-34） */
+.diagbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.diagtip{font-size:11px;color:var(--text-3);line-height:1.5}
+.diagerr{margin-top:8px;font-size:12px;color:var(--err)}
+.diagout{margin-top:8px;padding:9px 11px;border-radius:8px;border:1px solid var(--border);background:var(--panel);font-size:12px;line-height:1.65;color:var(--text);white-space:pre-wrap;word-break:break-word;max-height:40vh;overflow:auto}
+/* 环境巡检（FlowLens-32） */
+.isec h4 .sbtn{float:right;margin-left:8px}
+.dochead{display:flex;align-items:baseline;gap:10px;margin-bottom:8px;flex-wrap:wrap}
+.docscore{font-size:12px;color:var(--text-2);padding:2px 9px;border-radius:999px;border:1px solid var(--border)}
+.docscore.ok{color:#2f7a4b;border-color:color-mix(in srgb,#2f7a4b 40%,transparent)}
+.docscore.warn{color:#9a6a12;border-color:color-mix(in srgb,#9a6a12 40%,transparent)}
+.docscore.bad{color:var(--err);border-color:color-mix(in srgb,var(--err) 40%,transparent)}
+.doclist{display:flex;flex-direction:column;gap:6px}
+.docrow{display:flex;gap:8px;align-items:flex-start;padding:7px 9px;border-radius:8px;border:1px solid var(--border);background:var(--panel)}
+.docrow .docdot{width:7px;height:7px;border-radius:50%;margin-top:5px;flex:none;background:#3d9a62}
+.docrow.warn .docdot{background:#d39b2c}
+.docrow.bad .docdot{background:var(--err)}
+.docrow.bad{border-color:color-mix(in srgb,var(--err) 35%,var(--border))}
+.docmain{min-width:0;flex:1}
+.doclabel{font-size:12px;font-weight:600;color:var(--text)}
+.docdetail{font-size:11.5px;color:var(--text-2);line-height:1.5;word-break:break-word}
+.dochint{font-size:11px;color:var(--text-3);margin-top:2px;line-height:1.5}
+.docrow.bad .dochint{color:var(--err)}
+/* 依赖链体检（FlowLens-33） */
+.chainsec .igrid{margin-bottom:8px}
+.itile.ok b{color:#2f7a4b}.itile.warn b{color:#9a6a12}.itile.bad b{color:var(--err)}
+.chainlist{margin-top:8px;border-top:1px dashed var(--border);padding-top:7px}
+.chaincap{font-size:11px;color:var(--text-3);margin-bottom:5px}
+.chainrow{font-size:11.5px;color:var(--text-2);line-height:1.7}
+.chainrow.bad{color:var(--err)}
+.cpath{display:flex;flex-wrap:wrap;align-items:center;gap:5px}
+.cstep{display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:999px;border:1px solid var(--border);background:var(--panel);font-size:11px;color:var(--text-2);cursor:pointer}
+.cstep i{width:6px;height:6px;border-radius:50%;background:var(--cc,var(--text-3))}
+.cstep b{font-family:var(--mono,ui-monospace,monospace);font-size:10.5px;color:var(--text)}
+.carrow{color:var(--text-3);font-size:11px}
+/* 成本趋势（FlowLens-36） */
+.costsum{font-size:12px;color:var(--text-2);margin-bottom:6px}
+.costsum b{color:var(--text)}
+.costsum b.over{color:var(--err)}
+.dbudget{display:inline-block;margin-left:4px;padding:1px 7px;border-radius:999px;font-size:10.5px;border:1px solid var(--border);color:var(--text-3)}
+.dbudget.over{color:var(--err);border-color:color-mix(in srgb,var(--err) 40%,transparent)}
+.costbars{display:flex;align-items:flex-end;gap:2px;height:64px;padding:4px 6px;border:1px solid var(--border);border-radius:8px;background:var(--panel)}
+.costbars i{flex:1;min-width:3px;border-radius:2px 2px 0 0;background:var(--st-done,#3d9a62);display:block}
+.costbars i.zero{background:color-mix(in srgb,var(--text) 10%,transparent)}
+.costaxis{display:flex;justify-content:space-between;font-size:10.5px;color:var(--text-3);margin:2px 2px 6px}
+.costfoot{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:11.5px;color:var(--text-2)}
+.costfoot input{width:86px;height:26px;margin-left:5px;padding:0 6px;border-radius:6px;border:1px solid var(--border);background:var(--panel);color:var(--text);font-size:11.5px}
+.costfoot .btn{height:26px;padding:0 9px;font-size:11.5px}
+/* 工作区关联提交（FlowLens-41） */
+.gitcommits{margin-top:8px}
+.gitchap{font-size:11px;color:var(--text-3);margin-bottom:4px;display:flex;align-items:center;gap:6px}
+.gitchap .sbtn{font-size:10.5px;padding:1px 6px}
+.gccs{display:flex;flex-direction:column;gap:5px}
+.gccs[hidden]{display:none}
+.gcmt{padding:6px 8px;border:1px solid var(--border);border-radius:7px;background:var(--panel)}
+.gc1{display:flex;align-items:baseline;gap:7px;min-width:0}
+.gc1 code{font-family:var(--mono,ui-monospace,monospace);font-size:10.5px;color:var(--st-running-ink);flex:none}
+.gcsub{font-size:11.5px;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.gc2{font-size:10.5px;color:var(--text-3);margin-top:2px}
+.gc2 .add{color:#2f7a4b}.gc2 .del{color:var(--err)}
+/* 告警筛选（FlowLens-40） */
+.afilter{display:flex;gap:6px;margin:8px 0 4px}
+.afilter input{flex:1;min-width:0;height:29px;padding:0 9px;border-radius:7px;border:1px solid var(--border);background:var(--panel);color:var(--text);font-size:12px}
+.afilter select{height:29px;border-radius:7px;border:1px solid var(--border);background:var(--panel);color:var(--text-2);font-size:11.5px;padding:0 6px}
+/* 界面偏好（FlowLens-39）：字号作用于正文，紧凑度作用于列表/抽屉/面板密度 */
+html[data-font="s"] body{font-size:12px}
+html[data-font="m"] body{font-size:13px}
+html[data-font="l"] body{font-size:14.5px}
+html[data-font="s"] .ncard .ntitle{font-size:11.5px}
+html[data-font="l"] .ncard .ntitle{font-size:13px}
+html[data-density="compact"] .sec{padding-top:6px;padding-bottom:6px}
+html[data-density="compact"] .sec h4{margin-bottom:4px}
+html[data-density="compact"] .drow,html[data-density="compact"] .rrow,html[data-density="compact"] .erow{padding-top:4px;padding-bottom:4px}
+html[data-density="compact"] .trow{padding-top:4px;padding-bottom:4px}
+html[data-density="loose"] .sec{padding-top:12px;padding-bottom:12px}
+html[data-density="loose"] .drow,html[data-density="loose"] .rrow,html[data-density="loose"] .erow{padding-top:9px;padding-bottom:9px}
+html[data-density="loose"] .trow{padding-top:11px;padding-bottom:11px}

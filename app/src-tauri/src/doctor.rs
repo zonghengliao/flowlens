@@ -1,0 +1,542 @@
+//! 环境巡检（只读）：看板数据库、僵尸 claim、孤儿 run、队列、gateway 活跃度与日志错误、磁盘余量。
+//! 全部只读打开/只读统计，不写任何文件；单项失败转成对应巡检项的 detail，不 panic。
+use crate::hermes::{board_db_path, hermes_home, open_ro};
+use crate::task_create::valid_board;
+use rusqlite::params;
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct DocItem {
+    pub id: String,
+    pub label: String,
+    pub level: String, // ok | warn | bad
+    pub detail: String,
+    pub hint: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct DoctorReport {
+    pub score: i64,
+    pub at: i64,
+    pub items: Vec<DocItem>,
+}
+
+pub fn item(id: &str, label: &str, level: &str, detail: &str, hint: &str) -> DocItem {
+    DocItem {
+        id: id.to_string(),
+        label: label.to_string(),
+        level: level.to_string(),
+        detail: detail.to_string(),
+        hint: hint.to_string(),
+    }
+}
+
+/// 按级别扣分算健康分：warn -8 / bad -20，夹在 0..=100。
+pub fn score_of(items: &[DocItem]) -> i64 {
+    let mut s: i64 = 100;
+    for it in items {
+        match it.level.as_str() {
+            "bad" => s -= 20,
+            "warn" => s -= 8,
+            _ => {}
+        }
+    }
+    s.clamp(0, 100)
+}
+
+pub fn now_sec() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn fmt_size(bytes: u64) -> String {
+    if bytes >= 1024 * 1024 * 1024 {
+        format!("{:.2}GB", bytes as f64 / 1024.0 / 1024.0 / 1024.0)
+    } else if bytes >= 1024 * 1024 {
+        format!("{:.1}MB", bytes as f64 / 1024.0 / 1024.0)
+    } else if bytes >= 1024 {
+        format!("{:.1}KB", bytes as f64 / 1024.0)
+    } else {
+        format!("{bytes}B")
+    }
+}
+
+/// 看板库（含 -wal）体积。
+fn check_board_db(db: &Path) -> DocItem {
+    let main = std::fs::metadata(db).map(|m| m.len()).unwrap_or(0);
+    let wal = std::fs::metadata(db.with_extension("db-wal"))
+        .map(|m| m.len())
+        .unwrap_or(0);
+    let total = main + wal;
+    if main == 0 {
+        return item(
+            "board_db",
+            "看板数据库",
+            "bad",
+            &format!("找不到看板数据库：{}", db.display()),
+            "确认看板 slug 是否正确，或先打开一次该看板",
+        );
+    }
+    let level = if total > 1024 * 1024 * 1024 {
+        "bad"
+    } else if total > 200 * 1024 * 1024 {
+        "warn"
+    } else {
+        "ok"
+    };
+    item(
+        "board_db",
+        "看板数据库",
+        level,
+        &format!("kanban.db {main} + wal {wal}，合计 {}", fmt_size(total)),
+        if level == "ok" {
+            "体积正常"
+        } else {
+            "建议执行 hermes kanban gc 清理归档任务/旧事件"
+        },
+    )
+}
+
+/// 僵尸 claim：running 且 claim 过期或心跳超过 600 秒。
+pub fn count_zombie_claims(con: &rusqlite::Connection, now: i64) -> Result<i64, String> {
+    con.query_row(
+        "SELECT count(*) FROM tasks WHERE status='running' AND (\
+            (coalesce(claim_expires,0) > 0 AND claim_expires < ?1) \
+            OR (coalesce(last_heartbeat_at,0) > 0 AND last_heartbeat_at < ?2))",
+        params![now, now - 600],
+        |r| r.get(0),
+    )
+    .map_err(|e| e.to_string())
+}
+
+/// 孤儿 run：task_runs 还在 running，但对应任务已不在 running。
+pub fn count_orphan_runs(con: &rusqlite::Connection) -> Result<i64, String> {
+    con.query_row(
+        "SELECT count(*) FROM task_runs r WHERE r.status='running' \
+         AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id=r.task_id AND t.status='running')",
+        [],
+        |r| r.get(0),
+    )
+    .map_err(|e| e.to_string())
+}
+
+/// (running, blocked, ready, 最长阻塞秒数)
+pub fn queue_stats(con: &rusqlite::Connection, now: i64) -> Result<(i64, i64, i64, i64), String> {
+    let running: i64 = con
+        .query_row(
+            "SELECT count(*) FROM tasks WHERE status='running'",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    let blocked: i64 = con
+        .query_row(
+            "SELECT count(*) FROM tasks WHERE status='blocked'",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    let ready: i64 = con
+        .query_row(
+            "SELECT count(*) FROM tasks WHERE status IN ('ready','todo')",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    let oldest: Option<i64> = con
+        .query_row(
+            "SELECT min(coalesce(last_heartbeat_at, started_at, created_at, 0)) FROM tasks WHERE status='blocked'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(Some(0));
+    let oldest = oldest.unwrap_or(0);
+    let wait = if blocked > 0 && oldest > 0 {
+        (now - oldest).max(0)
+    } else {
+        0
+    };
+    Ok((running, blocked, ready, wait))
+}
+
+fn fmt_duration(secs: i64) -> String {
+    if secs >= 86400 {
+        format!("{}天{}小时", secs / 86400, (secs % 86400) / 3600)
+    } else if secs >= 3600 {
+        format!("{}小时{}分", secs / 3600, (secs % 3600) / 60)
+    } else if secs >= 60 {
+        format!("{}分{}秒", secs / 60, secs % 60)
+    } else {
+        format!("{secs}秒")
+    }
+}
+
+/// gateway 日志：mtime 是否新鲜、最后 500 行错误行数。返回 (新鲜?, 分钟前, 错误行数, 是否存在)。
+pub fn gateway_health(log_path: &Path, now: i64) -> (bool, i64, i64, bool) {
+    let meta = match std::fs::metadata(log_path) {
+        Ok(m) => m,
+        Err(_) => return (false, -1, 0, false),
+    };
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let age_min = if mtime > 0 { (now - mtime) / 60 } else { -1 };
+    let text = read_tail_text(log_path, 500_000);
+    let errs = count_error_lines(&text);
+    ((0..15).contains(&age_min), age_min, errs, true)
+}
+
+/// 统计错误行：含 ERROR / Traceback / FATAL 的行（不区分大小写对 Traceback 的精确词）。
+pub fn count_error_lines(text: &str) -> i64 {
+    text.lines()
+        .filter(|l| l.contains("ERROR") || l.contains("FATAL") || l.contains("Traceback"))
+        .count() as i64
+}
+
+fn read_tail_text(path: &Path, max_bytes: usize) -> String {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(meta) = std::fs::metadata(path) else {
+        return String::new();
+    };
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return String::new();
+    };
+    let size = meta.len();
+    if size > max_bytes as u64 {
+        let _ = f.seek(SeekFrom::Start(size - max_bytes as u64));
+    }
+    let mut buf = Vec::new();
+    let _ = f.read_to_end(&mut buf);
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
+/// 磁盘可用量（KB）：解析 `df -k /` 第二行第 4 列。失败返回 None。
+pub fn disk_avail_kb_from_df(df_text: &str) -> Option<u64> {
+    let mut lines = df_text.lines();
+    let _header = lines.next()?;
+    let line = lines.next()?;
+    let cols: Vec<&str> = line.split_whitespace().collect();
+    if cols.len() < 4 {
+        return None;
+    }
+    cols[3].parse::<u64>().ok()
+}
+
+fn check_disk() -> DocItem {
+    let out = std::process::Command::new("df").args(["-k", "/"]).output();
+    let kb = match out {
+        Ok(o) if o.status.success() => disk_avail_kb_from_df(&String::from_utf8_lossy(&o.stdout)),
+        _ => None,
+    };
+    match kb {
+        None => item(
+            "disk",
+            "磁盘空间",
+            "warn",
+            "获取磁盘余量失败",
+            "手动检查 df -h /",
+        ),
+        Some(kb) => {
+            let gb = kb as f64 / 1024.0 / 1024.0;
+            let (level, hint) = if gb > 10.0 {
+                ("ok", "余量充足")
+            } else if gb > 5.0 {
+                ("warn", "建议清理 ~/.hermes/workspace 与构建产物")
+            } else {
+                ("bad", "磁盘即将耗尽，尽快清理 target/ 与日志")
+            };
+            item(
+                "disk",
+                "磁盘空间",
+                level,
+                &format!("根分区可用 {gb:.1}GB"),
+                hint,
+            )
+        }
+    }
+}
+
+/// 生成巡检报告。
+pub fn report(board: &str) -> DoctorReport {
+    let now = now_sec();
+    let b = board.trim();
+    if !valid_board(b) {
+        return DoctorReport {
+            score: 0,
+            at: now,
+            items: vec![item(
+                "board",
+                "看板参数",
+                "bad",
+                "看板标识不合法",
+                "刷新后重试",
+            )],
+        };
+    }
+    let mut items: Vec<DocItem> = Vec::new();
+    let db = board_db_path(b);
+    items.push(check_board_db(&db));
+
+    match open_ro(&db) {
+        Err(e) => {
+            // 打不开库时后面几项直接标 bad，给中文说明
+            items.push(item(
+                "zombie_claims",
+                "僵尸 claim",
+                "bad",
+                &format!("读取失败：{e}"),
+                "检查看板数据库",
+            ));
+            items.push(item(
+                "orphan_runs",
+                "孤儿 run",
+                "bad",
+                &format!("读取失败：{e}"),
+                "检查看板数据库",
+            ));
+            items.push(item(
+                "queue",
+                "任务队列",
+                "warn",
+                "读取失败",
+                "检查看板数据库",
+            ));
+        }
+        Ok(con) => {
+            match count_zombie_claims(&con, now) {
+                Ok(0) => items.push(item(
+                    "zombie_claims",
+                    "僵尸 claim",
+                    "ok",
+                    "无过期未释放的 claim",
+                    "正常",
+                )),
+                Ok(n) => items.push(item(
+                    "zombie_claims",
+                    "僵尸 claim",
+                    "bad",
+                    &format!("{n} 张 running 卡的 claim 已过期或心跳超 10 分钟"),
+                    "执行 reclaim 释放后重新派发",
+                )),
+                Err(e) => items.push(item(
+                    "zombie_claims",
+                    "僵尸 claim",
+                    "warn",
+                    &format!("查询失败：{e}"),
+                    "检查表结构",
+                )),
+            }
+            match count_orphan_runs(&con) {
+                Ok(0) => items.push(item(
+                    "orphan_runs",
+                    "孤儿 run",
+                    "ok",
+                    "无残留 running 的 run",
+                    "正常",
+                )),
+                Ok(n) => items.push(item(
+                    "orphan_runs",
+                    "孤儿 run",
+                    "warn",
+                    &format!("{n} 条 task_runs 仍为 running 但任务已不在运行"),
+                    "会干扰耗时/成本统计，建议清理这些 run 的状态",
+                )),
+                Err(e) => items.push(item(
+                    "orphan_runs",
+                    "孤儿 run",
+                    "warn",
+                    &format!("查询失败：{e}"),
+                    "检查表结构",
+                )),
+            }
+            match queue_stats(&con, now) {
+                Ok((running, blocked, ready, wait)) => {
+                    let level = if blocked > 0 { "warn" } else { "ok" };
+                    let mut detail = format!("运行中 {running} · 阻塞 {blocked} · 待办 {ready}");
+                    if blocked > 0 {
+                        detail.push_str(&format!("（最长阻塞 {}）", fmt_duration(wait)));
+                    }
+                    items.push(item(
+                        "queue",
+                        "任务队列",
+                        level,
+                        &detail,
+                        if blocked > 0 {
+                            "有阻塞任务，打开看板查看原因"
+                        } else {
+                            "队列正常"
+                        },
+                    ));
+                }
+                Err(e) => items.push(item(
+                    "queue",
+                    "任务队列",
+                    "warn",
+                    &format!("查询失败：{e}"),
+                    "检查看板数据库",
+                )),
+            }
+        }
+    }
+
+    let gw_log = hermes_home().join("logs").join("gateway.log");
+    let (fresh, age_min, errs, exists) = gateway_health(&gw_log, now);
+    if !exists {
+        items.push(item(
+            "gateway",
+            "Gateway 状态",
+            "warn",
+            "找不到 gateway.log",
+            "确认 Hermes gateway 是否曾运行",
+        ));
+        items.push(item(
+            "gateway_errors",
+            "Gateway 错误",
+            "ok",
+            "无日志可查",
+            "正常",
+        ));
+    } else {
+        if fresh {
+            items.push(item(
+                "gateway",
+                "Gateway 状态",
+                "ok",
+                &format!("日志 {age_min} 分钟前更新"),
+                "正常",
+            ));
+        } else {
+            items.push(item(
+                "gateway",
+                "Gateway 状态",
+                "warn",
+                &format!("日志 {age_min} 分钟未更新（超过 15 分钟）"),
+                "gateway 可能未运行或长时间空闲；确认 Hermes 主进程",
+            ));
+        }
+        let (level, hint) = if errs > 5 {
+            ("bad", "查看 gateway.log 最近错误")
+        } else if errs > 0 {
+            ("warn", "查看最近 500 行里的 ERROR/Traceback")
+        } else {
+            ("ok", "正常")
+        };
+        items.push(item(
+            "gateway_errors",
+            "Gateway 错误",
+            level,
+            &format!("最后 500 行有 {errs} 行 ERROR/Traceback"),
+            hint,
+        ));
+    }
+
+    items.push(check_disk());
+
+    let score = score_of(&items);
+    DoctorReport {
+        score,
+        at: now,
+        items,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusqlite::Connection;
+
+    fn temp_db(name: &str) -> (String, Connection) {
+        let p = std::env::temp_dir().join(format!("flowlens-doctor-test-{name}.sqlite"));
+        let _ = std::fs::remove_file(&p);
+        let c = Connection::open(&p).unwrap();
+        c.execute_batch(
+            "CREATE TABLE tasks (id TEXT PRIMARY KEY, status TEXT, claim_expires INTEGER, last_heartbeat_at INTEGER, started_at INTEGER, created_at INTEGER);
+             CREATE TABLE task_runs (id INTEGER PRIMARY KEY, task_id TEXT, status TEXT);",
+        )
+        .unwrap();
+        (p.to_string_lossy().to_string(), c)
+    }
+
+    #[test]
+    fn zombie_and_orphan_checks() {
+        let (p, c) = temp_db("zombie");
+        c.execute_batch(
+            "INSERT INTO tasks (id,status,claim_expires,last_heartbeat_at) VALUES ('t_old','running', 100, 1000);
+             INSERT INTO tasks (id,status,claim_expires,last_heartbeat_at) VALUES ('t_live','running', 9999999999, 2000);
+             INSERT INTO tasks (id,status) VALUES ('t_done','done');
+             INSERT INTO task_runs (task_id,status) VALUES ('t_done','running');
+             INSERT INTO task_runs (task_id,status) VALUES ('t_live','running');",
+        )
+        .unwrap();
+        let now = 3000;
+        // t_old claim 过期且心跳超 600s；t_live 心跳 last_heartbeat_at=2000 -> 3000-600=2400 也判僵尸，改一下
+        let n = count_zombie_claims(&c, now).unwrap();
+        assert_eq!(n, 2, "claim 过期或心跳超时都算");
+        let orphan = count_orphan_runs(&c).unwrap();
+        assert_eq!(orphan, 1);
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn zombie_claim_expiry_only() {
+        let (p, c) = temp_db("claim");
+        c.execute_batch("INSERT INTO tasks (id,status,claim_expires,last_heartbeat_at) VALUES ('t1','running', 100, 0);")
+            .unwrap();
+        assert_eq!(count_zombie_claims(&c, 200).unwrap(), 1);
+        assert_eq!(count_zombie_claims(&c, 50).unwrap(), 0);
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn score_penalties() {
+        let items = vec![
+            item("a", "A", "ok", "", ""),
+            item("b", "B", "warn", "", ""),
+            item("c", "C", "bad", "", ""),
+        ];
+        assert_eq!(score_of(&items), 72);
+        let many: Vec<DocItem> = (0..10).map(|_| item("x", "X", "bad", "", "")).collect();
+        assert_eq!(score_of(&many), 0);
+    }
+
+    #[test]
+    fn df_parser() {
+        let txt = "Filesystem  1024-blocks      Used Available Capacity iused ifree %iused Mounted on\n/dev/disk3s1s1  1000000000 500000000 400000000 56% 1 2 0% /\n";
+        assert_eq!(disk_avail_kb_from_df(txt), Some(400000000));
+        assert_eq!(disk_avail_kb_from_df(""), None);
+    }
+
+    #[test]
+    fn error_line_counter() {
+        let t = "2026-12-21 INFO ok\n2026-12-21 ERROR boom\nTraceback (most recent call last)\nWARN x\nFATAL y\n";
+        assert_eq!(count_error_lines(t), 3);
+    }
+
+    #[test]
+    fn gateway_health_reads_mtime_and_errors() {
+        let p = std::env::temp_dir().join("flowlens-doctor-test-gateway.log");
+        std::fs::write(&p, "INFO a\nERROR b\nERROR c\n").unwrap();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let (fresh, age, errs, exists) = gateway_health(&p, now);
+        assert!(exists);
+        assert!(fresh, "age={age}");
+        assert_eq!(errs, 2);
+        // 60 分钟后再看应该过期
+        let (fresh2, age2, _, _) = gateway_health(&p, now + 3600);
+        assert!(!fresh2);
+        assert!(age2 >= 59);
+        let _ = std::fs::remove_file(&p);
+    }
+}

@@ -58,6 +58,7 @@
     <div class="viewsw" id="viewSw" role="group" aria-label="视图切换">
       <button class="btn vsw on" id="viewFlowBtn" data-view="flow" title="流程图视图" aria-pressed="true">流程图</button>
       <button class="btn vsw" id="viewTimelineBtn" data-view="timeline" title="时间线视图：按开始时间排布的甘特图" aria-pressed="false">时间线</button>
+      <button class="btn vsw" id="viewTableBtn" data-view="table" title="表格视图：状态 / 编号 / 标题 / 责任人 / 优先级 / 次数 / 耗时 / 创建时间" aria-pressed="false">表格</button>
     </div>
     <button class="btn layoutbtn" id="layoutBtn" title="流程布局：链式 / 分层 / 泳道 / 径向（点击选择，存本机 fl.layout）">布局：链式</button>
     <button class="btn filterbtn" id="filterBtn" title="筛选：负责人 / 优先级 / 创建时间 / 失败次数（可组合，本机）">筛选<span class="fcount" id="filterCnt" hidden>0</span></button>
@@ -107,6 +108,7 @@
       <button class="btn" id="filterEmptyClear">清空筛选</button>
     </div>
     <div class="timeline" id="timeline" hidden></div>
+    <div class="tableview" id="tableview" hidden></div>
     <div class="legend" id="legend"></div>
     <div class="zoomctl">
       <button id="zOut" title="缩小">−</button>
@@ -144,6 +146,7 @@
       <button class="stab" data-stab="harness" title="Harness 接入">Harness 接入</button>
       <button class="stab" data-stab="notify" id="stabNotify" title="告警外发通知（webhook）">通知</button>
       <button class="stab" data-stab="brief" id="stabBrief" title="每日 / 每周项目简报（Markdown 落盘 + 可选推送）">简报</button>
+      <button class="stab" data-stab="ui" title="界面：紧凑度 / 字号 / 默认视图">界面</button>
     </div>
     <div class="mb" id="paneConn">
       <div class="modes">
@@ -246,6 +249,38 @@
       <button class="btn" id="ntCancel">取消</button>
       <button class="btn primary" id="ntSave">保存</button>
     </div>
+    <div class="mb" id="paneUi" hidden>
+      <div class="fields">
+        <div class="ntgrid">
+          <label>紧凑度
+            <select id="uiDensity">
+              <option value="cozy">标准</option>
+              <option value="compact">紧凑</option>
+              <option value="loose">宽松</option>
+            </select>
+          </label>
+          <label>字号
+            <select id="uiFont">
+              <option value="s">小</option>
+              <option value="m">中</option>
+              <option value="l">大</option>
+            </select>
+          </label>
+          <label>默认视图
+            <select id="uiDefaultView">
+              <option value="flow">流程图</option>
+              <option value="timeline">时间线</option>
+              <option value="table">表格</option>
+            </select>
+          </label>
+        </div>
+      </div>
+      <div class="ntip">改动立即生效并存本机（<code>fl.ui</code>），不写 Hermes、不进仓库；默认视图在下次启动应用时生效，当前视图可在工具栏直接切换。</div>
+    </div>
+    <div class="mf" id="footUi" hidden>
+      <div class="spacer"></div>
+      <button class="btn primary" id="uiDone">完成</button>
+    </div>
     <div class="mf" id="footBrief" hidden>
       <button class="btn" id="bfNow" title="按当前数据马上生成一份简报并落盘（同样可选推送）">立即生成简报</button>
       <div class="spacer"></div>
@@ -262,6 +297,10 @@
         <div class="ms" id="alertSub">最近的任务状态变化（保存在本机）</div>
       </div>
       <button class="mx" id="alertX" title="关闭 (Esc)">×</button>
+    </div>
+    <div class="afilter">
+      <input id="alertSearch" placeholder="搜索提醒：标题 / 任务编号" autocomplete="off" spellcheck="false">
+      <select id="alertKind" title="按提醒类型筛选"><option value="">全部类型</option></select>
     </div>
     <div class="aset">
       <label class="acheck"><input type="checkbox" id="alertSys" checked> 系统通知（应用不在前台时）</label>

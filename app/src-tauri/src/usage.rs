@@ -2,6 +2,7 @@
 //! 口径与全局一致：只读打开（SQLITE_OPEN_READ_ONLY），打不开/表缺失一律返回默认值，绝不 panic。
 use crate::model::NodeUsage;
 use rusqlite::{Connection, OpenFlags};
+use serde::{Deserialize, Serialize};
 
 /// 对单个 state.db，按 session id 列表汇总 token 用量与费用。
 ///
@@ -69,6 +70,156 @@ pub fn add_usage(a: &NodeUsage, b: &NodeUsage) -> NodeUsage {
             .unwrap_or("")
             .to_string(),
     }
+}
+
+// ---------- 按天用量趋势（FlowLens-36） ----------
+
+/// 某一天（本地东八区 YYYY-MM-DD）的成本与 token 汇总。
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct DayUsage {
+    pub day: String,
+    pub cost_usd: f64,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub sessions: i64,
+}
+
+/// 东八区固定偏移（秒）：与看板/数据库里显示的本地日期口径一致，不引入本地时区依赖。
+const TZ_OFFSET_SECS: i64 = 8 * 3600;
+
+fn day_index_of(ts_secs: i64) -> i64 {
+    (ts_secs + TZ_OFFSET_SECS).div_euclid(86_400)
+}
+
+/// 从 Unix 纪元起的天数还原成 (年, 月, 日)（Howard Hinnant 的 civil_from_days 算法）。
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (if m <= 2 { y + 1 } else { y }, m as u32, d as u32)
+}
+
+fn day_label(day_index: i64) -> String {
+    let (y, m, d) = civil_from_days(day_index);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// 对多份 (state.db 路径, session id 列表) 按本地日期聚合最近 `days` 天（含今天），
+/// 结果按日期升序、缺数据的日期补 0。`days` 夹在 1..=90。任何读取失败都跳过该库。
+pub fn daily(db_groups: &[(String, Vec<String>)], days: u32, now_sec: i64) -> Vec<DayUsage> {
+    let days = days.clamp(1, 90) as i64;
+    let today = day_index_of(now_sec);
+    let first = today - (days - 1);
+    let mut out: Vec<DayUsage> = (first..=today)
+        .map(|i| DayUsage {
+            day: day_label(i),
+            ..Default::default()
+        })
+        .collect();
+
+    for (db_path, ids) in db_groups {
+        if ids.is_empty() {
+            continue;
+        }
+        let path = std::path::Path::new(db_path);
+        if !path.exists() {
+            continue;
+        }
+        let Ok(conn) = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        ) else {
+            continue;
+        };
+        let _ = conn.execute_batch("PRAGMA query_only=ON; PRAGMA busy_timeout=3000;");
+        let q = vec!["?"; ids.len()].join(",");
+        let sql = format!(
+            "SELECT started_at, coalesce(input_tokens,0), coalesce(output_tokens,0), \
+             coalesce(coalesce(actual_cost_usd, estimated_cost_usd, 0.0), 0.0) \
+             FROM sessions WHERE id IN ({q})"
+        );
+        let Ok(mut stmt) = conn.prepare(&sql) else {
+            continue;
+        };
+        let Ok(rows) = stmt.query_map(rusqlite::params_from_iter(ids.iter()), |r| {
+            Ok((
+                r.get::<_, Option<f64>>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, f64>(3)?,
+            ))
+        }) else {
+            continue;
+        };
+        for row in rows.flatten() {
+            let (ts, input, output, cost) = row;
+            let Some(ts) = ts else { continue };
+            // started_at 是 REAL 纪元秒；个别旧库可能存毫秒，> 1e12 时按毫秒折算
+            let secs = if ts > 1e12 {
+                (ts / 1000.0) as i64
+            } else {
+                ts as i64
+            };
+            let di = day_index_of(secs);
+            if di < first || di > today {
+                continue;
+            }
+            let slot = &mut out[(di - first) as usize];
+            slot.cost_usd += cost;
+            slot.input_tokens += input;
+            slot.output_tokens += output;
+            slot.sessions += 1;
+        }
+    }
+    out
+}
+
+/// 扫描本看板所有 owner_admitted 事件收集 (state.db, session_id)，再按天聚合。
+pub fn usage_daily(board: &str, days: u32) -> Result<Vec<DayUsage>, String> {
+    let board = board.trim();
+    if !crate::task_create::valid_board(board) {
+        return Err("看板标识不合法".to_string());
+    }
+    let db = crate::hermes::board_db_path(board);
+    let con = crate::hermes::open_ro(&db)?;
+    let mut stmt = con
+        .prepare(
+            "SELECT payload FROM task_events WHERE kind='owner_admitted' AND payload IS NOT NULL",
+        )
+        .map_err(|e| format!("查询事件失败：{e}"))?;
+    let mut grouped: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
+        std::collections::BTreeMap::new();
+    if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+        for raw in rows.flatten() {
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else {
+                continue;
+            };
+            let dbp = v.get("db").and_then(|x| x.as_str()).unwrap_or("");
+            let sid = v.get("session_id").and_then(|x| x.as_str()).unwrap_or("");
+            if !dbp.is_empty() && !sid.is_empty() {
+                grouped
+                    .entry(dbp.to_string())
+                    .or_default()
+                    .insert(sid.to_string());
+            }
+        }
+    }
+    let groups: Vec<(String, Vec<String>)> = grouped
+        .into_iter()
+        .map(|(db, set)| (db, set.into_iter().collect()))
+        .collect();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    Ok(daily(&groups, days, now))
 }
 
 #[cfg(test)]
@@ -214,5 +365,47 @@ mod tests {
         assert_eq!(ab.model, "deepseek-flash"); // 字典序最大者
         assert_eq!(ab.model, ba.model);
         assert_eq!(ab.input_tokens, ba.input_tokens);
+    }
+
+    #[test]
+    fn daily_groups_by_local_day_and_pads_zeros() {
+        let db = make_temp_db("daily");
+        // 2026-12-21 10:00:00 +08:00 = 1797818400；2026-12-20 23:30 +08 = 1797780600
+        let t1: f64 = 1797818400.0;
+        let t2: f64 = 1797780600.0;
+        let t3: f64 = t1 - 86400.0 * 5.0;
+        {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute_batch(
+                "ALTER TABLE sessions ADD COLUMN started_at REAL;
+                 INSERT INTO sessions (id, model, input_tokens, output_tokens, estimated_cost_usd, actual_cost_usd, started_at) VALUES ('a','m',100,10,0.5,NULL,1797818400.0);
+                 INSERT INTO sessions (id, model, input_tokens, output_tokens, estimated_cost_usd, actual_cost_usd, started_at) VALUES ('b','m',20,2,0.3,0.2,1797818500.0);
+                 INSERT INTO sessions (id, model, input_tokens, output_tokens, estimated_cost_usd, actual_cost_usd, started_at) VALUES ('c','m',5,1,0.1,NULL,1797780600.0);
+                 INSERT INTO sessions (id, model, input_tokens, output_tokens, estimated_cost_usd, actual_cost_usd, started_at) VALUES ('old','m',9,9,9.0,NULL,1700000000.0);",
+            )
+            .unwrap();
+        }
+        let _ = (t2, t3);
+        let groups = vec![(db.clone(), ids(&["a", "b", "c", "old"]))];
+        let now = 1797818400 + 3600;
+        let days = daily(&groups, 3, now);
+        assert_eq!(days.len(), 3);
+        assert_eq!(days[2].day, "2026-12-21");
+        assert_eq!(days[2].sessions, 2);
+        assert!((days[2].cost_usd - 0.7).abs() < 1e-9);
+        assert_eq!(days[2].input_tokens, 120);
+        assert_eq!(days[1].day, "2026-12-20");
+        assert_eq!(days[1].sessions, 1);
+        assert_eq!(days[0].sessions, 0);
+        let _ = std::fs::remove_file(&db);
+    }
+
+    #[test]
+    fn daily_clamps_window_and_handles_empty() {
+        let out = daily(&[], 0, 1797818400);
+        assert_eq!(out.len(), 1);
+        let out = daily(&[], 200, 1797818400);
+        assert_eq!(out.len(), 90);
+        assert!(out.iter().all(|d| d.cost_usd == 0.0 && d.sessions == 0));
     }
 }
