@@ -330,3 +330,133 @@ export function sumCostUsd(nodes) {
   }
   return { total, has };
 }
+
+/* ---------- 瓶颈聚合与返工聚类（体检「瓶颈」区块） ---------- */
+
+// 阻塞/失败类事件：取 hermes.rs event_tone=bad 的 6 种（blocked / block_loop_detected /
+// crashed / timed_out / gave_up / worker_lost），外加 rate_limited（限流，tone 是 warn 但确属
+// 外部卡点）。刻意不含：dependency_wait（正常等上游）、reclaimed（主动回收）、
+// respawn_guarded（限流冷却里每 60s 一条的守卫，纯噪音）、terminal_worker_reaped（清理动作）。
+const BLOCK_KINDS = new Set(['blocked', 'block_loop_detected', 'crashed', 'timed_out', 'gave_up', 'worker_lost', 'rate_limited']);
+// 解除时刻：blocked → unblocked 是显式解除；崩溃/超时/限流被自动重派时会紧跟 promoted /
+// claimed（实测同一秒发生）。三者都找不到就视为还卡着，时长算到 nowMs。
+const RESOLVE_KINDS = new Set(['unblocked', 'promoted', 'claimed']);
+const KIND_TEXT = {
+  blocked: '阻塞', block_loop_detected: '阻塞循环', crashed: '崩溃', timed_out: '超时',
+  gave_up: '放弃', worker_lost: 'worker 失联', rate_limited: '限流',
+};
+const BLOCK_TEXT_RE = /block|fail|crash|timeout|timed_out|lost|gave_up|rate_limit|error|阻塞|崩溃|超时|放弃|限流|失联|失败/;
+// 等待时长上限（与 elapsedSince 的 400 天口径一致，防时间戳单位错误算出几年的怪值）
+const MAX_WAIT_MS = 400 * 24 * 3600 * 1000;
+// run 的失败结局：与后端 BAD_OUTCOMES（crashed/timed_out/gave_up/spawn_failed/rate_limited/
+// blocked/reclaimed）对齐，外加字面量 failed / error / worker_lost
+const FAIL_RUNS = new Set(['failed', 'error', 'crashed', 'timed_out', 'gave_up', 'spawn_failed', 'rate_limited', 'blocked', 'reclaimed', 'worker_lost']);
+
+function isBlockEvent(ev) {
+  if (!ev) return false;
+  const kind = String(ev.kind || '').toLowerCase();
+  if (BLOCK_KINDS.has(kind)) return true;
+  if (RESOLVE_KINDS.has(kind)) return false; // 「解除阻塞 / 重派」本身不是卡点，别被 label 里的「阻塞」误伤
+  return BLOCK_TEXT_RE.test(kind + ' ' + String(ev.label || ''));
+}
+
+function isFailRun(r) {
+  if (!r) return false;
+  return FAIL_RUNS.has(String(r.status || '').toLowerCase()) || FAIL_RUNS.has(String(r.outcome || '').toLowerCase());
+}
+
+function oneLine(s) {
+  return String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
+}
+
+function clip(s, max) {
+  return s.length > max ? s.slice(0, max - 1) + '…' : s;
+}
+
+// 字典序比较（不用 localeCompare，避免排序结果跟运行环境的 ICU/语言设置漂移）
+function cmpStr(a, b) {
+  const x = String(a), y = String(b);
+  return x < y ? -1 : x > y ? 1 : 0;
+}
+
+/**
+ * 把阻塞/失败事件的 detail 归一成「原因」：抹掉 URL、日期时刻、任务 id，以及任何含数字的
+ * 片段（pid、exit code、run #3、耗时、比例…），让同一原因不因编号/时长不同被拆成多条。
+ * 归一后为空返回 ''（调用方用事件 label 兜底）。
+ */
+export function normalizeReason(raw) {
+  let s = String(raw == null ? '' : raw);
+  s = s.replace(/https?:\/\/[^\s，。；、)）]+/gi, ' '); // URL
+  s = s.replace(/\bwww\.[^\s，。；、)）]+/gi, ' ');
+  s = s.replace(/\d{4}[-/]\d{1,2}[-/]\d{1,2}(?:[T ]\d{1,2}:\d{2}(?::\d{2})?)?/g, ' '); // 日期（可带时刻）
+  s = s.replace(/\b\d{1,2}:\d{2}(?::\d{2})?\b/g, ' '); // 时刻
+  s = s.replace(/第\s*\d+\s*次/g, ' '); // 「第 N 次」
+  s = s.replace(/\bt_[0-9a-z]{3,}\b/gi, ' '); // 任务 id
+  s = s.replace(/[A-Za-z0-9_./:#@=+%\-§]*\d[A-Za-z0-9_./:#@=+%\-]*(?:\s*(?:毫秒|秒钟|秒|分钟|小时|天|[smhd]|次|份|条|个))?/g, ' '); // 含数字的片段（pid、exit code、耗时、比例…）
+  s = s.replace(/[（(\[【][\s，。；：、·]*[）)\]】]/g, ' '); // 内容被删空的括号
+  s = s.replace(/[（(\[【][^（）()\[\]【】]*[）)\]】]/g, m => /[\u4e00-\u9fff]/.test(m) ? m : ' '); // 只剩编号/参数、没有中文说明的括号
+  s = s.replace(/([（(【])\s+/g, '$1').replace(/\s+([）)】])/g, '$1'); // 括号贴边空格
+  s = s.replace(/\s+/g, ' ');
+  s = s.replace(/([，。；：、])\s+/g, '$1').replace(/\s+([，。；：、])/g, '$1'); // 中文标点两侧空格
+  s = s.replace(/([，。；：:、·])(?:\s*[，。；：:、·])+/g, '$1'); // 去掉数字后残留的连续标点
+  s = s.replace(/^[\s，。；：:、·|\-—]+|[\s，。；：:、·|\-—]+$/g, ''); // 首尾标点
+  return s.trim();
+}
+
+/**
+ * 体检「瓶颈」：把阻塞/失败类事件按归一后的原因聚合，并把返工任务聚成一类。
+ * 统计口径同 computeInsights：不含归档、不含「项目外」边界节点。
+ * @param {{nodes:any[]}} flow get_flow 返回的数据
+ * @param {number} nowMs 当前毫秒时间戳（未解除的阻塞算到 nowMs）
+ * @returns {{blocked:{reason:string,count:number,avgWaitMs:number}[], reworks:{id:string,title:string,runs:number,failures:number,topErr:string}[]}}
+ *   blocked 按次数降序（同次数按平均等待降序）取前 8；reworks 按失败数降序（同失败数按运行数降序）取前 10。
+ */
+export function computeBottlenecks(flow, nowMs = Date.now()) {
+  const now = toMs(nowMs) || Date.now();
+  const nodes = Array.isArray(flow && flow.nodes) ? flow.nodes : [];
+  const scope = nodes.filter(n => n && n.status !== 'archived' && !n.boundary);
+
+  // 阻塞原因：每个阻塞/失败事件算一条记录，等待时长 = 事件时刻 → 该节点之后第一条解除/重派事件（或 nowMs）
+  const groups = new Map();
+  for (const n of scope) {
+    const evs = (Array.isArray(n.events) ? n.events : [])
+      .map((e, i) => ({ e, i, ts: toMs(e && e.ts) }))
+      .filter(x => x.e && x.ts > 0)
+      .sort((a, b) => a.ts - b.ts || a.i - b.i);
+    for (let i = 0; i < evs.length; i++) {
+      const cur = evs[i];
+      if (!isBlockEvent(cur.e)) continue;
+      const kind = String(cur.e.kind || '').toLowerCase();
+      const reason = normalizeReason(cur.e.detail) || oneLine(cur.e.label) || KIND_TEXT[kind] || '未注明原因';
+      let end = 0;
+      for (let j = i + 1; j < evs.length; j++) {
+        if (RESOLVE_KINDS.has(String(evs[j].e.kind || '').toLowerCase())) { end = evs[j].ts; break; }
+      }
+      const wait = Math.max(0, Math.min((end > 0 ? end : now) - cur.ts, MAX_WAIT_MS));
+      let g = groups.get(reason);
+      if (!g) { g = { reason, count: 0, sum: 0 }; groups.set(reason, g); }
+      g.count += 1;
+      g.sum += wait;
+    }
+  }
+  const blocked = Array.from(groups.values())
+    .map(g => ({ reason: g.reason, count: g.count, avgWaitMs: Math.round(g.sum / g.count) }))
+    .sort((a, b) => b.count - a.count || b.avgWaitMs - a.avgWaitMs || cmpStr(a.reason, b.reason))
+    .slice(0, 8);
+
+  // 返工任务：跑过不止一次，或者失败过（backend failures 字段与失败 run 数取大）
+  const reworks = [];
+  for (const n of scope) {
+    const runsArr = Array.isArray(n.runs) ? n.runs.filter(r => r && typeof r === 'object') : [];
+    const failedRuns = runsArr.filter(isFailRun);
+    const runs = Math.max(usageNum(n.runCount), runsArr.length);
+    const failures = Math.max(usageNum(n.failures), failedRuns.length);
+    if (!(runs > 1 || failures > 0)) continue;
+    const lastFail = failedRuns.length ? failedRuns[failedRuns.length - 1] : null;
+    const topErr = clip(oneLine((lastFail && (lastFail.error || lastFail.summary)) || ''), 160);
+    reworks.push({ id: n.id, title: n.title || '', runs, failures, topErr });
+  }
+  reworks.sort((a, b) => b.failures - a.failures || b.runs - a.runs || cmpStr(a.id, b.id));
+
+  return { blocked, reworks: reworks.slice(0, 10) };
+}

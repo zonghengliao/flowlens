@@ -4,7 +4,7 @@ import { startConstellation } from './stars.js';
 import { invoke } from '@tauri-apps/api/core';
 import { liveCounts, liveGroupsHtml } from './live-ui.js';
 import { exportDiagram, exportSvg, exportMarkdown, exportMermaid, exportCsv } from './export.js';
-import { computeInsights, fmtDur as fmtDurMs, aggregateUsage, fmtTokens, fmtCost, fmtChipCost, sumCostUsd } from './insights.js';
+import { computeInsights, computeBottlenecks, fmtDur as fmtDurMs, aggregateUsage, fmtTokens, fmtCost, fmtChipCost, sumCostUsd } from './insights.js';
 import { diffAlerts, mergeAlerts, fmtAgo } from './alerts.js';
 import { gitSectionHtml, hasWorkspace } from './gitinfo.js';
 import { computeTrends, makeSnapshot, parseSnapshots, pushSnapshot, snapshotsFor, diffSnapshot, sameMetrics, SNAPSHOTS_KEY } from './trends.js';
@@ -2411,11 +2411,45 @@ function usageSectionHtml() {
   h += '</div><div class="unote">token 与费用来自各 profile 会话库的只读汇总，费用优先取实际计费、缺省用估算</div></div>';
   return h;
 }
+/* 体检 · 瓶颈：阻塞原因聚合（原因/次数/平均耗时）+ 返工任务聚类（可点击定位任务）。
+   computeBottlenecks 纯函数，只读；单块无数据显示「暂无」。 */
+function bottleneckSectionHtml(B) {
+  const nb = B.blocked.length, nr = B.reworks.length;
+  let h = '<div class="isec bsec"><h4>瓶颈 <em>' + nb + ' 类阻塞原因 · ' + nr + ' 个返工任务</em></h4>';
+  h += '<div class="bsub">阻塞原因 Top' + (nb ? ' <i>' + nb + '</i>' : '') + '</div>';
+  if (!nb) {
+    h += '<div class="iempty">暂无阻塞记录</div>';
+  } else {
+    h += '<div class="btbl"><div class="brow bhead"><span>原因</span><span>次数</span><span>平均耗时</span></div>';
+    for (const b of B.blocked) {
+      h += '<div class="brow" title="' + esc(b.reason + '：' + b.count + ' 次，平均 ' + fsDur(b.avgWaitMs)) + '">' +
+        '<span class="breason">' + esc(b.reason) + '</span><span>' + b.count + ' 次</span><span class="bwait">' + fsDur(b.avgWaitMs) + '</span></div>';
+    }
+    h += '</div>';
+  }
+  h += '<div class="bsub">返工任务 Top' + (nr ? ' <i>' + nr + '</i>' : '') + '</div>';
+  if (!nr) {
+    h += '<div class="iempty">暂无返工任务</div>';
+  } else {
+    h += B.reworks.map(r => {
+      const n = NM.get(r.id);
+      const st = n && n.status ? 'var(--st-' + n.status + ')' : 'var(--st-blocked)';
+      return '<button class="irow" data-jump="' + esc(r.id) + '" title="' + esc(r.topErr || '') + '">' +
+        '<span class="idot" style="--ic:' + st + '"></span><span class="iid">' + esc(r.id) + '</span>' +
+        '<span class="ititle">' + esc(r.title || (n && n.title) || r.id) + '</span>' +
+        '<span class="ierr">' + esc(r.topErr || '无失败摘要') + '</span>' +
+        '<span class="imeta">共 ' + r.runs + ' 次运行 · ⚠ ' + r.failures + ' 次失败</span></button>';
+    }).join('');
+  }
+  h += '</div>';
+  return h;
+}
 function openInsights() {
   if (!D) { toast('数据还没加载好'); return; }
   closeMenu();
   const nowMs = Date.now();
   const I = computeInsights(D, nowMs);
+  const B = computeBottlenecks(D, nowMs);
   const curBoard = D.board || st.board || '', curProj = st.project || (D.project && D.project.id) || '';
   const snap = makeSnapshot(curBoard, curProj, I, nowMs);
   const prevList = snapshotsFor(SNAPS, curBoard, curProj);
@@ -2459,6 +2493,7 @@ function openInsights() {
     '<button class="irow" data-jump="' + esc(n.id) + '" title="' + esc(n.reason || '') + '"><span class="idot" style="--ic:var(--st-blocked)"></span><span class="iid">' + esc(n.id) + '</span><span class="ititle">' + esc(n.title) + '</span><span class="ierr">' + esc(n.reason || '') + '</span><span class="imeta">' + [(n.since != null ? '已卡 ' + fsDur(n.since) : ''), (n.impact ? '影响 ' + n.impact + ' 下游' : '')].filter(Boolean).join(' · ') + '</span></button>', '没有阻塞任务 ✓') + '</div>';
   h += '<div class="isec"><h4>返工热点 <em>' + I.retryCount + '</em></h4>' + rows(I.retries.slice(0, 5), n =>
     '<button class="irow" data-jump="' + esc(n.id) + '" title="' + esc(n.error || '') + '"><span class="idot" style="--ic:var(--st-blocked)"></span><span class="iid">' + esc(n.id) + '</span><span class="ititle">' + esc(n.title) + '</span><span class="ierr">' + esc(n.error || '—') + '</span><span class="imeta">⚠ ' + n.failures + ' 次失败</span></button>', '没有失败记录') + '</div>';
+  h += bottleneckSectionHtml(B);
   if (I.critical.length > 0) {
     h += '<div class="isec"><h4>关键路径 · 剩余最长链 <em>' + I.critical.length + ' 步</em></h4><div class="cpath">';
     I.critical.ids.forEach((id, i) => {
@@ -2498,6 +2533,9 @@ function insightsSummaryText(I) {
   if (I.running.length) lines.push('正在执行：' + I.running.map(n => n.id + ' ' + n.title + '（已运行 ' + fsDur(n.elapsed) + '）').join('；'));
   if (I.blocked.length) lines.push('阻塞卡点：' + I.blocked.map(n => n.id + ' ' + n.title + '（' + (n.reason || '等待处理') + (n.impact ? '，影响 ' + n.impact + ' 个下游' : '') + '）').join('；'));
   if (I.retries.length) lines.push('返工热点：' + I.retries.map(n => n.id + ' 失败 ' + n.failures + ' 次').join('；'));
+  const B = computeBottlenecks(D, Date.now());
+  if (B.blocked.length) lines.push('瓶颈原因：' + B.blocked.map(b => b.reason + ' ×' + b.count + '（平均 ' + fsDur(b.avgWaitMs) + '）').join('；'));
+  if (B.reworks.length) lines.push('返工聚类：' + B.reworks.map(r => r.id + ' 运行 ' + r.runs + ' 次 / 失败 ' + r.failures + ' 次' + (r.topErr ? '（' + r.topErr + '）' : '')).join('；'));
   if (I.critical.length > 1) lines.push('关键路径：' + I.critical.ids.join(' → '));
   if (I.next.length) lines.push('下一步：' + I.next.map(n => n.id + ' ' + n.title).join('；'));
   if (I.anomalies.length) lines.push('数据检查：' + I.anomalies.map(a => a.text).join('；'));

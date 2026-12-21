@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
-import { computeInsights, fmtDur } from '../src/insights.js';
+import { computeInsights, computeBottlenecks, normalizeReason, fmtDur } from '../src/insights.js';
 import { buildMarkdown, buildDiagramSvg, buildMermaid, buildCsv } from '../src/export.js';
 import { diffAlerts, mergeAlerts, fmtAgo } from '../src/alerts.js';
 import { liveGroupsHtml } from '../src/live-ui.js';
@@ -609,4 +609,154 @@ test('表单模式可选模型；无项目看板可切回；看板菜单底部�
   assert.ok(ba.includes('"kanban".to_string()') && ba.includes('"boards".to_string()') && ba.includes('"create".to_string()'));
   assert.ok(ba.includes('pub fn valid_slug') && ba.includes('仅本地模式可用'));
   assert.ok(ba.includes('#[test]') && ba.includes('fn slug_validation'));
+});
+
+/* ---------- FlowLens-06：computeBottlenecks / normalizeReason（瓶颈聚合 + 返工聚类） ---------- */
+
+test('computeBottlenecks：同原因阻塞（id/数字/URL 不同）归一成一条，平均等待按解除时刻算', () => {
+  const flow = { nodes: [
+    { id: 't_b1', title: '缺上游 1', status: 'done', runCount: 1, failures: 0, events: [
+      { kind: 'blocked', label: '阻塞', detail: '等待上游材料 t_a1b2c3 第 2 次', tone: 'bad', ts: NOW - 5 * H },
+      { kind: 'unblocked', label: '解除阻塞', tone: 'ok', ts: NOW - 4 * H },
+    ], runs: [] },
+    { id: 't_b2', title: '缺上游 2', status: 'done', runCount: 1, failures: 0, events: [
+      { kind: 'blocked', label: '阻塞', detail: '等待上游材料 https://x.example.com/a?id=9 t_z9y8x7 第 5 次', tone: 'bad', ts: NOW - 6 * H },
+      { kind: 'unblocked', label: '解除阻塞', tone: 'ok', ts: NOW - 3 * H },
+    ], runs: [] },
+  ] };
+  const B = computeBottlenecks(flow, NOW);
+  assert.equal(B.blocked.length, 1, '归一后应只剩一条原因');
+  assert.deepEqual(B.blocked[0], { reason: '等待上游材料', count: 2, avgWaitMs: 2 * H }); // (1h + 3h) / 2
+  assert.deepEqual(B.reworks, []);
+});
+
+test('computeBottlenecks：未解除的阻塞算到 nowMs；解除/依赖等待/回收/守卫事件不算卡点', () => {
+  const flow = { nodes: [
+    { id: 't_c1', title: '还卡着', status: 'blocked', events: [
+      { kind: 'blocked', label: '阻塞', detail: '', tone: 'bad', ts: NOW - 2 * H },
+    ] },
+    { id: 't_c2', title: '等上游', status: 'todo', events: [
+      { kind: 'dependency_wait', label: '等待依赖', detail: '等待父任务 t_a1 完成', tone: 'warn', ts: NOW - 3 * H },
+    ] },
+    { id: 't_c3', title: '回收', status: 'todo', events: [
+      { kind: 'reclaimed', label: '回收', detail: 'manual_reclaim: 释放 worker', tone: 'warn', ts: NOW - 3 * H },
+    ] },
+    { id: 't_c4', title: '守卫', status: 'todo', events: [
+      { kind: 'respawn_guarded', label: '重试守卫', tone: 'warn', ts: NOW - 3 * H },
+    ] },
+    { id: 't_c5', title: '已解除', status: 'done', events: [
+      { kind: 'unblocked', label: '解除阻塞', tone: 'ok', ts: NOW - 1 * H },
+    ] },
+  ] };
+  const B = computeBottlenecks(flow, NOW);
+  assert.equal(B.blocked.length, 1, '只有 blocked 一条算瓶颈');
+  assert.deepEqual(B.blocked[0], { reason: '阻塞', count: 1, avgWaitMs: 2 * H }); // detail 为空 → 用 label 兜底
+});
+
+test('computeBottlenecks：失败类事件按 kind/label 识别，自动重派才算解除', () => {
+  const flow = { nodes: [
+    { id: 't_t1', title: '超时重派', status: 'running', events: [
+      { kind: 'timed_out', label: '超时', detail: '运行超时', tone: 'bad', ts: NOW - 9 * H },
+      { kind: 'claimed', label: '领取', detail: 'run #3 · lock x', tone: 'info', ts: NOW - 9 * H },
+      { kind: 'timed_out', label: '超时', detail: '运行超时', tone: 'bad', ts: NOW - 6 * H },
+      { kind: 'claimed', label: '领取', detail: 'run #4 · lock x', tone: 'info', ts: NOW - 6 * H },
+      { kind: 'timed_out', label: '超时', detail: '运行超时', tone: 'bad', ts: NOW - 5 * H },
+      { kind: 'promoted', label: '重排', tone: 'info', ts: NOW - 4 * H },
+    ] },
+    { id: 't_t2', title: '限流冷却', status: 'ready', events: [
+      { kind: 'rate_limited', label: '限流', detail: '', tone: 'warn', ts: NOW - 4 * H },
+      { kind: 'respawn_guarded', label: '重试守卫', tone: 'warn', ts: NOW - 4 * H + 60_000 },
+      { kind: 'claimed', label: '领取', tone: 'info', ts: NOW - 4 * H + 120_000 },
+    ] },
+    { id: 't_t3', title: '没见过的失败类型', status: 'blocked', events: [
+      { kind: 'spawn_failed', label: '启动失败', detail: '', tone: 'bad', ts: NOW - 1 * H }, // 靠 kind/label 关键字命中，未解除 → 算到 now
+    ] },
+  ] };
+  const B = computeBottlenecks(flow, NOW);
+  assert.deepEqual(B.blocked, [
+    { reason: '运行超时', count: 3, avgWaitMs: 20 * 60_000 }, // (0 + 0 + 1h) / 3
+    { reason: '启动失败', count: 1, avgWaitMs: 1 * H },
+    { reason: '限流', count: 1, avgWaitMs: 2 * 60_000 },
+  ]);
+});
+
+test('computeBottlenecks：阻塞原因按次数降序，同次数按平均等待降序，取前 8', () => {
+  const names = ['一', '二', '三', '四', '五', '六', '七', '八', '九', '十'];
+  const nodes = names.map((nm, i) => ({
+    id: 't_' + i, title: 'R' + i, status: 'done', events: [
+      { kind: 'blocked', label: '阻塞', detail: '原因' + nm, tone: 'bad', ts: NOW - 10 * H },
+      { kind: 'unblocked', label: '解除阻塞', tone: 'ok', ts: NOW - 10 * H + (i + 1) * 60_000 },
+    ],
+  }));
+  const B = computeBottlenecks({ nodes }, NOW);
+  assert.equal(B.blocked.length, 8);
+  assert.equal(B.blocked[0].reason, '原因十'); // 等 10 分钟
+  assert.equal(B.blocked[0].avgWaitMs, 10 * 60_000);
+  assert.equal(B.blocked[7].reason, '原因三'); // 取前 8：一到二被截掉
+  assert.ok(!B.blocked.some(b => b.reason === '原因一' || b.reason === '原因二'));
+});
+
+test('computeBottlenecks：返工聚类 = 跑过多次或失败过，按失败数倒序，排除归档与项目外', () => {
+  const flow = { nodes: [
+    { id: 't_r1', title: 'A', status: 'ready', runCount: 3, failures: 2, runs: [
+      { status: 'completed' }, { status: 'failed', error: 'boom | pipe\n  换行' }, { status: 'failed', error: 'again' },
+    ] },
+    { id: 't_r2', title: 'B', status: 'done', runCount: 2, failures: 0, runs: [{ outcome: 'completed' }, { outcome: 'completed' }] },
+    { id: 't_r3', title: 'C', status: 'blocked', runCount: 1, failures: 1, runs: [{ outcome: 'crashed', summary: '进程异常退出' }] },
+    { id: 't_r4', title: 'D', status: 'done', runCount: 1, failures: 0, runs: [{ outcome: 'completed' }] },
+    { id: 't_r5', title: '归档', status: 'archived', runCount: 9, failures: 9, runs: [] },
+    { id: 't_r6', title: '项目外', status: 'running', boundary: true, runCount: 5, failures: 5, runs: [] },
+    { id: 't_r7', title: 'E', status: 'todo', runCount: 0, failures: 1, runs: [] },
+  ] };
+  const B = computeBottlenecks(flow, NOW);
+  assert.deepEqual(B.reworks, [
+    { id: 't_r1', title: 'A', runs: 3, failures: 2, topErr: 'again' }, // 最后一次失败 run 的 error
+    { id: 't_r3', title: 'C', runs: 1, failures: 1, topErr: '进程异常退出' }, // 失败 run 只有 summary
+    { id: 't_r7', title: 'E', runs: 0, failures: 1, topErr: '' },
+    { id: 't_r2', title: 'B', runs: 2, failures: 0, topErr: '' }, // 只跑多次、没失败也算返工
+  ]);
+});
+
+test('computeBottlenecks：返工任务取前 10，topErr 压成一行并截到 160 字', () => {
+  const long = '出错 ' + 'x'.repeat(300) + '\n第二行 细节';
+  const nodes = Array.from({ length: 12 }, (_, i) => ({
+    id: 't_w' + String(i).padStart(2, '0'), title: 'W' + i, status: 'ready', runCount: 2, failures: 1,
+    runs: [{ outcome: 'crashed', error: long }],
+  }));
+  const B = computeBottlenecks({ nodes }, NOW);
+  assert.equal(B.reworks.length, 10);
+  for (const r of B.reworks) {
+    assert.equal(r.topErr.length, 160);
+    assert.ok(r.topErr.endsWith('…'));
+    assert.ok(!r.topErr.includes('\n'));
+  }
+  assert.ok(!B.reworks.some(r => r.id === 't_w10' || r.id === 't_w11'), '超出前 10 的应被截掉');
+});
+
+test('computeBottlenecks：事件时间戳为秒级也能算等待时长', () => {
+  const nowS = Math.floor(NOW / 1000);
+  const flow = { nodes: [
+    { id: 't_s1', title: '秒', status: 'done', events: [
+      { kind: 'timed_out', label: '超时', detail: '运行超时', ts: nowS - 5000 },
+      { kind: 'claimed', label: '领取', ts: nowS - 3200 },
+    ] },
+  ] };
+  const B = computeBottlenecks(flow, NOW);
+  assert.deepEqual(B.blocked, [{ reason: '运行超时', count: 1, avgWaitMs: 1800 * 1000 }]);
+});
+
+test('computeBottlenecks：空/非法输入不炸', () => {
+  for (const bad of [null, undefined, {}, { nodes: null }, { nodes: [null, {}, { id: 'x' }] }]) {
+    assert.deepEqual(computeBottlenecks(bad, NOW), { blocked: [], reworks: [] });
+  }
+});
+
+test('normalizeReason：去掉 URL / 日期时刻 / id / 数字，保留原因文字与业务表名', () => {
+  assert.equal(normalizeReason('等待上游材料 t_a1b2c3 第 2 次'), '等待上游材料');
+  assert.equal(normalizeReason('上游 https://a.b/c?x=1 未就绪'), '上游 未就绪');
+  assert.equal(normalizeReason('2026-12-21 09:30 任务 t_ab12cd 退出码 137（pid 9921，12 分钟）'), '任务 退出码');
+  assert.equal(normalizeReason('设计缺口：ARCH-4 §4.2.10 只有 biz_mes_issue 表 DDL'), '设计缺口：只有 biz_mes_issue 表 DDL');
+  assert.equal(normalizeReason('缺 biz_mes_issue 表 DDL'), '缺 biz_mes_issue 表 DDL'); // 带下划线的表名不被误删
+  assert.equal(normalizeReason('   '), '');
+  assert.equal(normalizeReason(null), '');
 });
