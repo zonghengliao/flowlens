@@ -216,6 +216,7 @@
     </div>
     <div class="mb" id="helpBody">
       <div class="hgroup"><h4>导航</h4>
+        <div class="krow"><kbd>⌘K</kbd><span>命令面板：输入过滤命令（切看板 / 切项目 / 体检 / 时间线…），↑↓ 选择、Enter 执行；Windows / Linux 为 Ctrl+K</span></div>
         <div class="krow"><kbd>F</kbd><span>适应画布</span></div>
         <div class="krow"><kbd>R</kbd><span>聚焦执行中任务</span></div>
         <div class="krow"><kbd>L</kbd><span>活动会话面板</span></div>
@@ -432,6 +433,20 @@
     </div>
     <div class="mb" id="abBody"></div>
     <div class="mf"><span class="ihint">只读 · 点击任意行切到该看板 · 项目数取各看板已注册项目 · 按 Esc 关闭</span></div>
+  </div>
+</div>
+<div class="modal-mask" id="palMask" hidden>
+  <div class="modal palette" role="dialog" aria-modal="true" aria-labelledby="palTitle">
+    <div class="mh palhead">
+      <div class="palbox">
+        <span class="palicon" aria-hidden="true">⌘K</span>
+        <input id="palQ" role="combobox" aria-expanded="true" aria-controls="palList" aria-autocomplete="list" aria-labelledby="palTitle" placeholder="输入命令：切看板 / 切项目 / 体检 / 时间线 / 导出…" autocomplete="off" spellcheck="false" maxlength="80">
+      </div>
+      <button class="mx" id="palX" title="关闭 (Esc)">×</button>
+    </div>
+    <div class="palsr" id="palTitle">命令面板</div>
+    <div class="pallist" id="palList" role="listbox" aria-label="命令列表"></div>
+    <div class="mf"><span class="ihint">↑↓ 选择 · Enter 执行 · Esc 关闭</span><span class="spacer"></span><span class="ihint" id="palCount"></span></div>
   </div>
 </div>
 <div class="toast" id="toast"></div>

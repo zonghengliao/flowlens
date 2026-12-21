@@ -13,6 +13,7 @@ import { collapseChain as foldChain, aggExpandIds } from './fold.js';
 import { VIEWS_KEY, WATCH_KEY, parseViews, cleanView, viewSummary, watchKey, parseWatch, cleanWatch, flattenRows, searchRows, upsertWatch, removeWatch } from './views.js';
 import { buildTimeline, barPct } from './timeline.js';
 import { allBoardsRows, allBoardsHtml, boardDisplayName } from './allboards.js';
+import { filterPalette, paletteHtml } from './palette.js';
 
 /* ---------- tiny dom helpers ---------- */
 const $ = (s, r) => (r || document).querySelector(s);
@@ -1208,6 +1209,113 @@ async function jumpToRef(ref) {
   } catch (e) { toast('跳转失败：' + msgOf(e)); }
 }
 
+/* ---------- ⌘K 命令面板（全部是本地导航 / 打开本机弹窗，远程模式同样可用） ---------- */
+let PAL_ITEMS = [], PAL_HITS = [], PAL_SEL = 0;
+
+/* 每次打开时现算命令表：boards / projects 随切看板、刷新而变，不能写死 */
+function paletteCommands() {
+  const out = [];
+  /* 固定入口排前面：空 query 时正好铺满前 12 条，所有命令一眼可见；
+     看板 / 项目按当前数据现算排在后面，靠输入名称或「看板 / 项目」筛出来。
+     只调已有函数，不依赖未合入的功能。 */
+  out.push(
+    { id: 'view:flow', label: '切到流程图视图', hint: '流程图（节点依赖）', keywords: ['流程图', '视图', 'flow', 'view'], run: () => setView('flow') },
+    { id: 'view:timeline', label: '切到时间线视图', hint: '时间线（甘特图）：按开始时间排布', keywords: ['时间线', '甘特', '视图', 'timeline', 'gantt', 'view'], run: () => setView('timeline') },
+    { id: 'insight', label: '打开项目体检', hint: '当前项目的进度 / 瓶颈 / 趋势 / 用量', keywords: ['体检', 'insights', '健康', '报告'], run: () => openInsights() },
+    { id: 'allboards', label: '跨看板总览', hint: '一屏查看所有看板的项目数与状态分布', keywords: ['看板', '总览', 'boards', 'overview'], run: () => openAllBoards() },
+    { id: 'alerts', label: '打开告警中心', hint: '动态与提醒：任务状态变化、提醒规则', keywords: ['告警', '提醒', '动态', 'alerts', '通知'], run: () => openAlerts() },
+    { id: 'watch', label: '打开关注列表', hint: '已关注任务（跨项目追踪）', keywords: ['关注', 'watch', '收藏', '星标'], run: () => openWatch() },
+    { id: 'search', label: '全局搜索', hint: '在当前看板的所有项目里搜任务', keywords: ['搜索', '查找', 'search', 'global', 'find'], run: () => openGlobalSearch() },
+    { id: 'settings', label: '打开设置', hint: '连接 Hermes（本地 / 远程）· Harness 接入', keywords: ['设置', '连接', '远程', 'settings', 'config', 'harness'], run: () => openConn() },
+    { id: 'help', label: '查看快捷键帮助', hint: '全部快捷键与操作说明', keywords: ['帮助', '快捷键', 'help'], run: () => openHelp() },
+    { id: 'export', label: '导出流程图', hint: 'PNG / SVG / Markdown / Mermaid / CSV', keywords: ['导出', 'export', 'png', 'svg', 'markdown', 'csv', 'mermaid'], run: () => openExportMenu() },
+    { id: 'focus:running', label: '聚焦执行中', hint: '跳到第一个执行中的任务', keywords: ['聚焦', '执行中', '运行中', 'running', 'focus'], run: () => focusRunning() },
+    { id: 'fit', label: '适应画布', hint: '把所有节点缩放到可见范围', keywords: ['适应', '画布', '缩放', 'fit', 'zoom'], run: () => fit() }
+  );
+  /* 切到各看板（当前看板只提示不重切，避免项目被重置成第一个） */
+  for (const b of boards) {
+    const cur = b.slug === st.board;
+    out.push({
+      id: 'board:' + b.slug,
+      label: '切到看板：' + boardDisplayName(b.slug, b.name),
+      hint: b.slug + (cur ? ' · 当前' : ''),
+      keywords: ['看板', '切换看板', 'board', 'switch', b.slug],
+      run: () => { if (cur) { toast('已经在看板 ' + b.slug); return; } return switchBoard(b.slug); }
+    });
+  }
+  /* 切到各项目（当前看板内已注册的项目） */
+  for (const p of projects) {
+    const cur = p.id === st.project;
+    const name = p.name || p.slug || p.id;
+    const hint = [p.slug && p.slug !== name ? p.slug : '', cur ? '当前' : (st.board || '')].filter(Boolean).join(' · ');
+    out.push({
+      id: 'project:' + p.id,
+      label: '切到项目：' + name,
+      hint: hint,
+      keywords: ['项目', '切换项目', 'project', 'switch', p.slug || '', p.id || ''],
+      run: () => { if (cur) { toast('已经在这个项目'); return; } return switchProject(p.id); }
+    });
+  }
+  return out;
+}
+function paletteOpen() { const m = $('#palMask'); return !!(m && !m.hidden); }
+function openPalette() {
+  closeMenu();
+  const mask = $('#palMask');
+  if (!mask) return;
+  PAL_ITEMS = paletteCommands();
+  PAL_SEL = 0;
+  mask.hidden = false;
+  const inp = $('#palQ');
+  if (inp) { inp.value = ''; inp.focus(); } /* 打开时清空并聚焦，直接可打字 */
+  renderPalette();
+}
+function closePalette() {
+  const m = $('#palMask');
+  if (m) m.hidden = true;
+  const box = $('#palList');
+  if (box) box.innerHTML = ''; /* 旧结果一并清掉，别留着可点的脏行 */
+  PAL_HITS = []; PAL_SEL = 0; /* 清掉旧命中，避免关闭后 Enter 误触旧命令 */
+}
+function togglePalette() { if (paletteOpen()) closePalette(); else openPalette(); }
+function renderPalette() {
+  const inp = $('#palQ'), box = $('#palList'), cnt = $('#palCount');
+  const q = inp ? inp.value : '';
+  PAL_HITS = filterPalette(PAL_ITEMS, q);
+  if (!PAL_HITS.length) PAL_SEL = -1; else if (PAL_SEL < 0 || PAL_SEL >= PAL_HITS.length) PAL_SEL = 0;
+  if (box) box.innerHTML = paletteHtml(PAL_HITS, PAL_SEL, q);
+  const typed = !!q.trim();
+  if (cnt) cnt.textContent = PAL_ITEMS.length ? (typed ? '匹配 ' + PAL_HITS.length + ' / ' + PAL_ITEMS.length + ' 条' : '共 ' + PAL_ITEMS.length + ' 条，显示前 ' + PAL_HITS.length + ' 条 · 输入可筛看板 / 项目') : '';
+  const act = $('#palList .palrow.on');
+  if (act && act.scrollIntoView) act.scrollIntoView({ block: 'nearest' });
+  if (inp) { if (PAL_HITS.length) inp.setAttribute('aria-activedescendant', 'palRow' + PAL_SEL); else inp.removeAttribute('aria-activedescendant'); }
+}
+function palSync(scroll) {
+  $$('#palList .palrow').forEach((el, i) => {
+    const on = i === PAL_SEL;
+    el.classList.toggle('on', on);
+    el.setAttribute('aria-selected', on ? 'true' : 'false');
+  });
+  const inp = $('#palQ');
+  if (inp) { if (PAL_SEL >= 0) inp.setAttribute('aria-activedescendant', 'palRow' + PAL_SEL); else inp.removeAttribute('aria-activedescendant'); }
+  if (scroll) { const act = $('#palList .palrow.on'); if (act && act.scrollIntoView) act.scrollIntoView({ block: 'nearest' }); }
+}
+function palMove(d) {
+  const n = PAL_HITS.length;
+  if (!n) return;
+  PAL_SEL = ((PAL_SEL < 0 ? 0 : PAL_SEL) + d + n) % n;
+  palSync(true);
+}
+function palRun() {
+  const it = PAL_HITS[PAL_SEL];
+  if (!it) return;
+  closePalette(); /* 先关面板再执行，避免弹窗打开后又被面板盖住 / 抢焦点 */
+  try {
+    const r = it.run();
+    if (r && typeof r.catch === 'function') r.catch(e => toast('命令执行失败：' + msgOf(e)));
+  } catch (e) { toast('命令执行失败：' + msgOf(e)); }
+}
+
 /* ---------- 快捷键帮助 / 弹窗 ---------- */
 function bind() {
   const canvas = $('#canvas');
@@ -1368,6 +1476,32 @@ function bind() {
     const hit = GS_HITS[+row.dataset.i];
     if (hit) jumpToRef({ board: hit.board, project: hit.project, projectName: hit.projectName, id: hit.node.id, title: hit.node.title, status: hit.node.status, assignee: hit.node.assignee || '' });
   });
+  /* ⌘K 命令面板：输入过滤、↑↓ 选择、Enter 执行、Esc / 点遮罩关闭、点行执行 */
+  $('#palX').addEventListener('click', closePalette);
+  $('#palMask').addEventListener('pointerdown', e => { if (e.target === $('#palMask')) closePalette(); });
+  $('#palQ').addEventListener('input', () => { PAL_SEL = 0; renderPalette(); });
+  $('#palQ').addEventListener('keydown', e => {
+    if (e.key === 'ArrowDown') { e.preventDefault(); palMove(1); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); palMove(-1); }
+    else if (e.key === 'Enter') { e.preventDefault(); palRun(); }
+    else if (e.key === 'Escape') { e.stopPropagation(); closePalette(); }
+    else if (e.key === 'Tab') { e.preventDefault(); } /* 面板只有输入框一个焦点，别 Tab 跑丢 */
+  });
+  $('#palList').addEventListener('click', e => {
+    const row = e.target.closest('.palrow[data-i]');
+    if (!row) return;
+    const i = Number(row.dataset.i);
+    if (!isFinite(i) || !PAL_HITS[i]) return;
+    PAL_SEL = i;
+    palRun();
+  });
+  $('#palList').addEventListener('pointermove', e => {
+    const row = e.target.closest('.palrow[data-i]');
+    if (!row) return;
+    const i = Number(row.dataset.i);
+    if (!isFinite(i) || i === PAL_SEL || !PAL_HITS[i]) return;
+    PAL_SEL = i; palSync(false); /* 鼠标划过即选中，回车与点击落点一致 */
+  });
   updateWatchBtn();
   const icp = $('#insightCopy');
   if (icp) icp.addEventListener('click', () => {
@@ -1385,9 +1519,19 @@ function bind() {
   });
   window.addEventListener('keydown', e => {
     const tag = (e.target.tagName || '').toLowerCase();
+    /* ⌘K / Ctrl+K：命令面板开合（输入框聚焦时也生效；带 Shift / Alt 的组合不抢） */
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && (e.key === 'k' || e.key === 'K')) { e.preventDefault(); togglePalette(); return; }
     if (tag === 'input' || tag === 'textarea') { if (e.key === 'Escape') { e.target.blur(); } return; }
     if (e.metaKey || e.ctrlKey || e.altKey) return;
-    if (e.key === 'Escape') { if (!$('#allBoardsMask').hidden) closeAllBoards(); else if (!$('#newBoardMask').hidden) closeNewBoard(); else if (!$('#newMask').hidden) closeNewTask(); else if (!$('#insightMask').hidden) closeInsights(); else if (!$('#alertMask').hidden) closeAlerts(); else if (!$('#portMask').hidden) closePortfolio(); else if (!$('#gsMask').hidden) closeGlobalSearch(); else if (!$('#watchMask').hidden) closeWatch(); else if (!$('#viewMask').hidden) closeSaveView(); else if (!$('#helpMask').hidden) closeHelp(); else if (!$('#connMask').hidden) closeConn(); else if (menuEl) closeMenu(); else closeDrawer(); }
+    /* 命令面板开着时其它键归它（焦点不在输入框也照样能 ↑↓ / Enter / Esc），不触发背后快捷键 */
+    if (paletteOpen()) {
+      if (e.key === 'Escape') closePalette();
+      else if (e.key === 'ArrowDown') { e.preventDefault(); palMove(1); }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); palMove(-1); }
+      else if (e.key === 'Enter') { e.preventDefault(); palRun(); }
+      return;
+    }
+    if (e.key === 'Escape') { if (!$('#palMask').hidden) closePalette(); else if (!$('#allBoardsMask').hidden) closeAllBoards(); else if (!$('#newBoardMask').hidden) closeNewBoard(); else if (!$('#newMask').hidden) closeNewTask(); else if (!$('#insightMask').hidden) closeInsights(); else if (!$('#alertMask').hidden) closeAlerts(); else if (!$('#portMask').hidden) closePortfolio(); else if (!$('#gsMask').hidden) closeGlobalSearch(); else if (!$('#watchMask').hidden) closeWatch(); else if (!$('#viewMask').hidden) closeSaveView(); else if (!$('#helpMask').hidden) closeHelp(); else if (!$('#connMask').hidden) closeConn(); else if (menuEl) closeMenu(); else closeDrawer(); }
     else if (e.key === '?') { openHelp(); }
     else if (e.key === 'g' || e.key === 'G') { openGlobalSearch(); }
     else if (e.key === 'w' || e.key === 'W') { openWatch(); }
