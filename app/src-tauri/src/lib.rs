@@ -1,5 +1,6 @@
 pub mod activity;
 pub mod agent_create;
+pub mod ai_brief;
 pub mod board_add;
 pub mod codex;
 pub mod gitinfo;
@@ -167,6 +168,31 @@ fn task_unlink(board: String, parent: String, child: String) -> Result<String, S
     local_write_guard(&settings::load())?;
     remote_or_none()?;
     task_link::run(&board, &parent, &child, true)
+}
+
+/// AI 周报摘要（FlowLens-25）：把前端用看板数据拼好的 prompt 交给本机 Hermes 做**一次**问答
+/// （`hermes -z <prompt>`），返回 trim 后的中文 Markdown 周报文本（只给前端展示，不落盘不写日志）。
+///
+/// 仅本机模式：先过 [`require_local_mode`]（远程模式一律中文 Err，含远程地址没配全的情况）。
+/// `model` / `provider` 可省略：都不传 = 用本机 Hermes 默认模型；provider 不能单独传
+/// （配对规则见 [`ai_brief::build_args`]）。
+/// 做 `async` + `spawn_blocking`（与 [`agent_create_task`] 同一套写法）：一次问答可能要等几秒
+/// 到 240 秒，同步命令会占住主线程冻住窗口事件循环。
+/// 前端契约：`invoke('ai_summary', { prompt, model, provider })`（后两个可省略 / 传 null）。
+/// 注：`#[tauri::command]` 的 `pub` 命令在这个 crate 里会撞宏名（`__cmd__ai_summary` 重复定义），
+/// 与既有命令一致用模块内可见的 `async fn`。
+#[tauri::command]
+async fn ai_summary(
+    prompt: String,
+    model: Option<String>,
+    provider: Option<String>,
+) -> Result<String, String> {
+    require_local_mode("AI 周报摘要")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        ai_brief::ask(&prompt, model.as_deref(), provider.as_deref())
+    })
+    .await
+    .map_err(|e| format!("AI 周报摘要执行异常中止：{e}"))?
 }
 
 /// 可选模型清单（自然语言建卡的模型下拉框用）：读本机 Hermes 配置。
@@ -1076,6 +1102,7 @@ pub fn run() {
             task_action,
             task_link,
             task_unlink,
+            ai_summary,
             list_models,
             git_info,
             board_window::open_board_window,
@@ -1546,5 +1573,50 @@ mod export_tests {
         let src = include_str!("lib.rs");
         src.contains("Menu::with_items(app, &[&show_main, &toggle_island, &sep, &quit])")
             && src.contains("TRAY_MENU_QUIT => app.exit(0)")
+    }
+
+    /// AI 周报摘要接线契约（FlowLens-25）：前端 `invoke('ai_summary', { prompt, model, provider })`
+    /// 同名同参；仅本机模式（远程模式中文 Err，不碰远程接口）；走 spawn_blocking 不冻主线程。
+    #[test]
+    fn ai_summary_wired_and_local_only() {
+        let src = include_str!("lib.rs");
+        assert!(src.contains("pub mod ai_brief;"), "应声明 pub mod ai_brief");
+        // 参数名必须和前端 invoke 的 key 一致（prompt / model / provider），后两个可选
+        let sig_start = src
+            .find("fn ai_summary(")
+            .expect("应有 #[tauri::command] fn ai_summary");
+        let sig: String = src[sig_start..].chars().take(260).collect();
+        for part in [
+            "prompt: String",
+            "model: Option<String>",
+            "provider: Option<String>",
+            ") -> Result<String, String>",
+        ] {
+            assert!(sig.contains(part), "ai_summary 签名缺 {part}：\n{sig}");
+        }
+        // 仅本机模式：先过 require_local_mode，再交给 ai_brief::ask
+        assert!(
+            src.contains("require_local_mode(\"AI 周报摘要\")?;"),
+            "ai_summary 应先用 require_local_mode 挡住远程模式"
+        );
+        assert!(
+            src.contains("ai_brief::ask(&prompt, model.as_deref(), provider.as_deref())"),
+            "ai_summary 应委托 ai_brief::ask"
+        );
+        assert!(
+            src.contains("tauri::async_runtime::spawn_blocking"),
+            "长问答应走 spawn_blocking，别占住主线程"
+        );
+        let h = &src[src
+            .find("generate_handler!")
+            .expect("应有 generate_handler!")..];
+        assert!(h.contains("ai_summary,"), "invoke_handler 缺 ai_summary");
+        // 守卫文案：本机放行、远程拒绝（远程地址没配全也一样拒）
+        use super::{require_local_settings, settings::Settings};
+        let mut s = Settings::default();
+        assert!(require_local_settings(&s, "AI 周报摘要").is_ok());
+        s.mode = "remote".to_string();
+        let e = require_local_settings(&s, "AI 周报摘要").unwrap_err();
+        assert_eq!(e, "远程模式下不支持AI 周报摘要（仅本机模式可用）");
     }
 }

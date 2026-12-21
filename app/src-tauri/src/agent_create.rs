@@ -154,7 +154,8 @@ fn usage_path() -> PathBuf {
 }
 
 /// 等子进程结束，超时就杀掉；返回 (是否成功, stdout, stderr, 是否超时)。
-fn wait_child(
+/// （`ai_brief` 的周报问答复用同一套等待 / 超时逻辑，所以是 `pub(crate)`。）
+pub(crate) fn wait_child(
     mut child: std::process::Child,
     timeout: Duration,
 ) -> Result<(bool, String, String, bool), String> {
