@@ -202,6 +202,7 @@ struct TaskRow {
     body: String,
     status: String,
     assignee: String,
+    priority: i64,
     created_at: i64,
     started_at: Option<i64>,
     completed_at: Option<i64>,
@@ -211,7 +212,7 @@ struct TaskRow {
 }
 
 const TASK_COLS: &str =
-    "id,title,coalesce(body,''),status,coalesce(assignee,''),coalesce(created_at,0),\
+    "id,title,coalesce(body,''),status,coalesce(assignee,''),coalesce(priority,0),coalesce(created_at,0),\
 started_at,completed_at,current_run_id,\
 coalesce(workspace_path,''),coalesce(branch_name,'')";
 
@@ -222,12 +223,13 @@ fn map_task(r: &rusqlite::Row) -> rusqlite::Result<TaskRow> {
         body: r.get(2)?,
         status: r.get::<_, Option<String>>(3)?.unwrap_or_default(),
         assignee: r.get(4)?,
-        created_at: r.get(5)?,
-        started_at: r.get(6)?,
-        completed_at: r.get(7)?,
-        current_run_id: r.get(8)?,
-        workspace: r.get(9)?,
-        branch: r.get(10)?,
+        priority: r.get(5)?,
+        created_at: r.get(6)?,
+        started_at: r.get(7)?,
+        completed_at: r.get(8)?,
+        current_run_id: r.get(9)?,
+        workspace: r.get(10)?,
+        branch: r.get(11)?,
     })
 }
 
@@ -475,6 +477,7 @@ pub fn get_flow(board: &str, project_id: &str) -> Result<Flow, String> {
             title: r.title.clone(),
             status: r.status.clone(),
             assignee: r.assignee.clone(),
+            priority: r.priority,
             created_at: r.created_at,
             started_at: r.started_at,
             completed_at: r.completed_at,
@@ -754,6 +757,33 @@ mod tests {
             assert!(a.total > 0);
             assert!(a.session.is_some());
         }
+    }
+
+    #[test]
+    fn task_cols_maps_priority_with_null_fallback() {
+        // 用内存库验证 TASK_COLS / map_task 的 priority 映射：列值为 NULL 时 coalesce 归 0，显式值原样保留。
+        let con = Connection::open_in_memory().unwrap();
+        con.execute_batch(
+            "CREATE TABLE tasks (id TEXT PRIMARY KEY, title TEXT, body TEXT, status TEXT, \
+             assignee TEXT, priority INTEGER, created_at INTEGER, started_at INTEGER, \
+             completed_at INTEGER, current_run_id INTEGER, workspace_path TEXT, branch_name TEXT);\
+             INSERT INTO tasks (id,title,status,priority,created_at) VALUES ('t1','缺省优先级','todo',NULL,100);\
+             INSERT INTO tasks (id,title,status,priority,created_at) VALUES ('t2','高优先级','ready',7,200);\
+             INSERT INTO tasks (id,title,status,priority,created_at) VALUES ('t3','默认零','todo',0,300);",
+        )
+        .unwrap();
+        let sql = format!("SELECT {} FROM tasks ORDER BY id", TASK_COLS);
+        let mut stmt = con.prepare(&sql).unwrap();
+        let rows: Vec<TaskRow> = stmt.query_map([], map_task).unwrap().flatten().collect();
+        let got: Vec<(String, i64)> = rows.iter().map(|r| (r.id.clone(), r.priority)).collect();
+        assert_eq!(
+            got,
+            vec![
+                ("t1".to_string(), 0),
+                ("t2".to_string(), 7),
+                ("t3".to_string(), 0),
+            ]
+        );
     }
 
     #[test]

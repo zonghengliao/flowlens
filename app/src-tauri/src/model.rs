@@ -80,6 +80,10 @@ pub struct Node {
     pub title: String,
     pub status: String,
     pub assignee: String,
+    /// 任务优先级（tasks.priority，越大越优先；缺省 0）。
+    /// serde(default)：远程 JSON 缺该字段时按 0 处理。
+    #[serde(default)]
+    pub priority: i64,
     pub created_at: i64,
     pub started_at: Option<i64>,
     pub completed_at: Option<i64>,
@@ -325,4 +329,52 @@ pub struct LiveData {
     /// 当前数据源对「报错会话」的说明（远程接口拿不到失败回合明细时给前端提示）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub errors_note: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 构造一份远程 JSON 风格的节点（可带/可省略 priority 字段）。
+    fn node_json(with_priority: bool) -> serde_json::Value {
+        let mut v = serde_json::json!({
+            "id": "t1",
+            "title": "任务",
+            "status": "ready",
+            "assignee": "backend-developer",
+            "createdAt": 100,
+            "startedAt": null,
+            "completedAt": null,
+            "currentRunId": null,
+            "failures": 0,
+            "runCount": 0,
+            "boundary": false,
+            "orphan": false,
+            "body": "",
+            "workspace": "",
+            "branch": "",
+            "summary": "",
+            "runs": [],
+            "events": [],
+            "comments": [],
+            "usage": null
+        });
+        if with_priority {
+            v["priority"] = serde_json::json!(3);
+        }
+        v
+    }
+
+    #[test]
+    fn node_priority_defaults_and_serializes() {
+        // 远程旧版 JSON 缺 priority → serde(default) 归 0
+        let n: Node = serde_json::from_value(node_json(false)).unwrap();
+        assert_eq!(n.priority, 0);
+        // 带 priority → 原样解析
+        let n: Node = serde_json::from_value(node_json(true)).unwrap();
+        assert_eq!(n.priority, 3);
+        // 序列化输出带 "priority" 整数键，前端/探针可直接读到
+        let s = serde_json::to_value(&n).unwrap();
+        assert_eq!(s["priority"], serde_json::json!(3));
+    }
 }

@@ -300,6 +300,8 @@ struct Row {
     body: String,
     status: String,
     assignee: String,
+    /// 看板接口返回的任务优先级（缺省按 0 处理）
+    priority: i64,
     created_at: i64,
     started_at: Option<i64>,
     completed_at: Option<i64>,
@@ -322,6 +324,7 @@ fn parse_row(v: &Value) -> Row {
         body: js(v, "body"),
         status: js(v, "status"),
         assignee: js(v, "assignee"),
+        priority: ji(v, "priority").unwrap_or(0),
         created_at: ji(v, "created_at").unwrap_or(0),
         started_at: ji(v, "started_at"),
         completed_at: ji(v, "completed_at"),
@@ -555,6 +558,7 @@ pub fn get_flow(r: &Remote, board: &str, project_id: &str) -> Result<Flow, Strin
             body: x.body.clone(),
             status: x.status.clone(),
             assignee: x.assignee.clone(),
+            priority: x.priority,
             created_at: x.created_at,
             started_at: x.started_at,
             completed_at: x.completed_at,
@@ -629,6 +633,7 @@ pub fn get_flow(r: &Remote, board: &str, project_id: &str) -> Result<Flow, Strin
                 body: x.body.clone(),
                 status: x.status.clone(),
                 assignee: x.assignee.clone(),
+                priority: x.priority,
                 created_at: x.created_at,
                 started_at: x.started_at,
                 completed_at: x.completed_at,
@@ -724,6 +729,7 @@ pub fn get_flow(r: &Remote, board: &str, project_id: &str) -> Result<Flow, Strin
             title: row.title.clone(),
             status: row.status.clone(),
             assignee: row.assignee.clone(),
+            priority: row.priority,
             created_at: row.created_at,
             started_at: row.started_at,
             completed_at: row.completed_at,
@@ -1099,5 +1105,20 @@ mod tests {
 
         let meta3 = serde_json::json!({"slug":"writing","project_id":null});
         assert!(filter_projects_for_board(&all, "writing", Some(&meta3), &[]).is_empty());
+    }
+
+    #[test]
+    fn parse_row_reads_priority_with_default() {
+        // 看板接口带 priority（整数）→ 原样读入
+        let v = serde_json::json!({"id":"t1","title":"任务","status":"todo","priority":5});
+        assert_eq!(parse_row(&v).priority, 5);
+        // 旧版接口缺 priority / 值为 null → 归 0，不报错
+        let v = serde_json::json!({"id":"t2","title":"任务","status":"todo"});
+        assert_eq!(parse_row(&v).priority, 0);
+        let v = serde_json::json!({"id":"t3","title":"任务","status":"todo","priority":null});
+        assert_eq!(parse_row(&v).priority, 0);
+        // 字符串数字也认（与 ji 口径一致）
+        let v = serde_json::json!({"id":"t4","title":"任务","status":"todo","priority":"9"});
+        assert_eq!(parse_row(&v).priority, 9);
     }
 }
