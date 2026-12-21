@@ -394,12 +394,14 @@ pub fn get_flow(board: &str, project_id: &str) -> Result<Flow, String> {
                     }
                 }
                 let map = payload.as_object().cloned().unwrap_or_default();
+                let st = event_status(&kind, &map);
                 ev_by.entry(tid).or_default().push(Ev {
                     label: event_label(&kind).to_string(),
                     tone: event_tone(&kind).to_string(),
                     ts,
                     run_id,
                     detail: ev_detail(&kind, &map),
+                    st,
                     kind,
                 });
             }

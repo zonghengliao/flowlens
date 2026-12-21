@@ -50,6 +50,9 @@ pub struct Ev {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub run_id: Option<i64>,
     pub detail: String,
+    /// 该事件发生后任务所处的状态（时间线回放用；None = 事件不改状态）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub st: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -256,6 +259,53 @@ pub fn event_label(kind: &str) -> &'static str {
     }
 }
 
+/// 该事件发生后任务所处的状态（时间线回放在内存重建历史用；None = 这条事件不改变任务状态）。
+/// 取值优先用 payload 里 kanban 自己写入的字段（created/status/retry_status/resume_status），
+/// 没有才按事件语义兜底，避免猜测覆盖真实值。
+pub fn event_status(
+    kind: &str,
+    map: &serde_json::Map<String, serde_json::Value>,
+) -> Option<String> {
+    let s = |k: &str| -> Option<String> {
+        map.get(k)
+            .and_then(|v| v.as_str())
+            .filter(|x| !x.is_empty())
+            .map(|x| x.to_string())
+    };
+    match kind {
+        "created" => Some(s("status").unwrap_or_else(|| "todo".into())),
+        "promoted" => Some("ready".into()),
+        "claimed" | "spawned" | "owner_admitted" | "worker_bound" | "worker_started" => {
+            Some("running".into())
+        }
+        "completed" => Some("done".into()),
+        "blocked" | "block_loop_detected" | "gave_up" => Some("blocked".into()),
+        "unblocked" => Some(
+            s("resume_status")
+                .or_else(|| s("status"))
+                .unwrap_or_else(|| "ready".into()),
+        ),
+        "crashed" | "timed_out" | "rate_limited" | "reclaimed" | "worker_lost" => {
+            Some(s("retry_status").unwrap_or_else(|| "ready".into()))
+        }
+        "dependency_wait" => {
+            if map
+                .get("demoted")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+            {
+                Some("todo".into())
+            } else {
+                None
+            }
+        }
+        "status" => s("status"),
+        "archived" => Some("archived".into()),
+        "cancelled" => Some("cancelled".into()),
+        _ => None,
+    }
+}
+
 pub fn event_tone(kind: &str) -> &'static str {
     match kind {
         "completed" | "worker_result" => "ok",
@@ -376,5 +426,39 @@ mod tests {
         // 序列化输出带 "priority" 整数键，前端/探针可直接读到
         let s = serde_json::to_value(&n).unwrap();
         assert_eq!(s["priority"], serde_json::json!(3));
+    }
+
+    fn map_of(v: serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
+        v.as_object().cloned().unwrap_or_default()
+    }
+
+    #[test]
+    fn event_status_reads_payload_and_falls_back() {
+        // created 用 payload 里 kanban 写的 status（ready / todo），不瞎猜
+        let m = map_of(serde_json::json!({"status": "ready", "assignee": "x"}));
+        assert_eq!(event_status("created", &m).as_deref(), Some("ready"));
+        let m = map_of(serde_json::json!({}));
+        assert_eq!(event_status("created", &m).as_deref(), Some("todo"));
+        // 领取 → 执行中；完成 → done；阻塞 → blocked
+        assert_eq!(event_status("claimed", &m).as_deref(), Some("running"));
+        assert_eq!(event_status("completed", &m).as_deref(), Some("done"));
+        assert_eq!(event_status("blocked", &m).as_deref(), Some("blocked"));
+        // 失败类事件优先用 retry_status，缺省 ready
+        let m = map_of(serde_json::json!({"retry_status": "todo"}));
+        assert_eq!(event_status("timed_out", &m).as_deref(), Some("todo"));
+        let m = map_of(serde_json::json!({"failures": 2}));
+        assert_eq!(event_status("gave_up", &m).as_deref(), Some("blocked"));
+        // 解除阻塞优先 resume_status
+        let m = map_of(serde_json::json!({"status": "todo", "resume_status": "ready"}));
+        assert_eq!(event_status("unblocked", &m).as_deref(), Some("ready"));
+        // 不改状态的事件返回 None（回放时保持上一状态）
+        let m = map_of(serde_json::json!({"author": "x"}));
+        assert_eq!(event_status("commented", &m), None);
+        assert_eq!(event_status("worker_result", &m), None);
+        // dependency_wait 只有被降级（demoted）才回到 todo
+        let m = map_of(serde_json::json!({"demoted": true}));
+        assert_eq!(event_status("dependency_wait", &m).as_deref(), Some("todo"));
+        let m = map_of(serde_json::json!({"demoted": false}));
+        assert_eq!(event_status("dependency_wait", &m), None);
     }
 }

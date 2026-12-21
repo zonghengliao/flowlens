@@ -725,6 +725,72 @@ await step('导出菜单（只开不点导出）', async () => {
   return { count: items.length, items: items.map(s => s.replace(/\s+/g, ' ').trim().slice(0, 24)) };
 });
 
+await step('时间线回放（FlowLens-47）：进入 → 拖到 block 前/后 → 滑块/播放/倍速 → 事件列表 → Esc 还原', async () => {
+  await click('#replayBtn');
+  await page.waitForTimeout(220);
+  const s0 = await page.evaluate(() => window.__flow.replay.state());
+  const barShown = await page.locator('#replayBar').isVisible();
+  const sideShown = await page.locator('#rpSide').isVisible();
+  const pick = await page.evaluate(() => {
+    const tl = window.__flow.replay.timeline();
+    const min = tl.length ? tl[0].ts : 0;
+    const tgts = new Set([...document.querySelectorAll('#edges path.edge')].map(p => p.dataset.tgt));
+    let fallback = null;
+    for (const e of tl) {
+      if (e.st !== 'blocked' || e.ts <= min) continue;
+      if (!document.querySelector('.node[data-id="' + e.taskId + '"]')) continue;
+      const cand = { ts: e.ts, taskId: e.taskId, hasIn: tgts.has(e.taskId) };
+      if (cand.hasIn) return cand;
+      if (!fallback) fallback = cand;
+    }
+    return fallback;
+  });
+  if (!pick) throw new Error('没有可用的 blocked 事件样本');
+  const seek = async (t) => { await page.evaluate(v => window.__flow.replay.seek(v), t); await page.waitForTimeout(70); };
+  const clsOf = async (id) => page.evaluate((i) => { const el = document.querySelector('.node[data-id="' + i + '"]'); return el ? el.className : ''; }, id);
+  await seek(pick.ts - 1);
+  const beforeCls = await clsOf(pick.taskId);
+  await seek(pick.ts);
+  const afterCls = await clsOf(pick.taskId);
+  const blockedEdges = await page.locator('#edges .edge.rp-blk').count();
+  const edgeDbg = await page.evaluate((id) => {
+    const snap = window.__flow.replay.snap();
+    const all = [...document.querySelectorAll('#edges path.edge')];
+    const exp = snap && snap.blocked ? all.filter(p => snap.blocked.has(p.dataset.tgt)).length : 0;
+    const marked = all.filter(p => p.classList.contains('rp-blk')).length;
+    const into = all.filter(p => p.dataset.tgt === id);
+    return { total: all.length, exp, marked, into: into.map(p => p.getAttribute('class')), inBlocked: !!(snap && snap.blocked && snap.blocked.has(id)), blockedN: snap && snap.blocked ? snap.blocked.size : -1 };
+  }, pick.taskId);
+  const evs = await page.locator('#rpList .rpev').count();
+  const sumTxt = await page.locator('#rpSum').innerText();
+  await page.locator('#rpRange').fill('0');
+  await page.waitForTimeout(120);
+  const sStart = await page.evaluate(() => window.__flow.replay.state());
+  await click('#rpPlay');
+  await page.waitForTimeout(420);
+  const sMid = await page.evaluate(() => window.__flow.replay.state());
+  await click('#rpPlay');
+  const sPaused = await page.evaluate(() => window.__flow.replay.state());
+  await click('#rpSpeed');
+  const spdTxt = (await page.locator('#rpSpeed').innerText()).trim();
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(240);
+  const sEnd = await page.evaluate(() => window.__flow.replay.state());
+  const barHidden = await page.locator('#replayBar').isHidden();
+  const cur = await page.evaluate((i) => { const n = window.__flow.data.nodes.find(x => x.id === i); return n ? n.status : ''; }, pick.taskId);
+  const restored = await clsOf(pick.taskId);
+  const ok = s0.on && s0.n > 0 && barShown && sideShown
+    && !beforeCls.includes('st-blocked') && afterCls.includes('st-blocked')
+    && edgeDbg.marked === edgeDbg.exp && edgeDbg.blockedN > 0
+    && (!pick.hasIn || edgeDbg.into.some(c => String(c).includes('rp-blk')))
+    && evs > 0 && evs <= 20
+    && sStart.t === s0.min && sMid.t > sStart.t && sMid.playing === true && sPaused.playing === false
+    && spdTxt === '2×' && sEnd.on === false && barHidden
+    && cur !== '' && restored.includes('st-' + cur) && !restored.includes('rp-diff');
+  if (!ok) throw new Error('回放断言失败 ' + JSON.stringify({ s0, barShown, sideShown, beforeCls, afterCls, blockedEdges, evs, sStart, sMid, sPaused, spdTxt, sEnd, barHidden, cur, restored }));
+  return { events: s0.n, blockedTask: pick.taskId, hasIn: pick.hasIn, before: beforeCls.replace('node ', ''), after: afterCls.replace('node ', ''), blockedEdges, edgeDbg, listed: evs, speed: spdTxt, sum: sumTxt.slice(0, 60) };
+});
+
 const failed = results.filter(r => !r.ok);
 const summary = {
   at: new Date().toISOString(),

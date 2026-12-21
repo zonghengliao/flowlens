@@ -709,6 +709,7 @@ pub fn get_flow(r: &Remote, board: &str, project_id: &str) -> Result<Flow, Strin
                     ts: ji(e, "created_at").unwrap_or(0),
                     run_id,
                     detail: ev_detail(&kind, &map),
+                    st: event_status(&kind, &map),
                     kind,
                 });
             }

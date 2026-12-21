@@ -69,6 +69,7 @@
       <button class="btn vsw" id="viewTableBtn" data-view="table" title="表格视图：状态 / 编号 / 标题 / 责任人 / 优先级 / 次数 / 耗时 / 创建时间" aria-pressed="false">表格</button>
     </div>
     <button class="btn layoutbtn" id="layoutBtn" title="流程布局：链式 / 分层 / 泳道 / 径向（点击选择，存本机 fl.layout）">布局：链式</button>
+    <button class="btn replaybtn" id="replayBtn" title="时间线回放：拖动底部时间轴回看任意时刻的任务状态（只读，Esc 退出）">◷ 回放</button>
     <button class="btn filterbtn" id="filterBtn" title="筛选：负责人 / 优先级 / 创建时间 / 失败次数（可组合，本机）">筛选<span class="fcount" id="filterCnt" hidden>0</span></button>
     <span class="filterchip" id="filterChip" hidden>
       <span class="fct" id="filterTxt"></span>
@@ -118,6 +119,10 @@
     <div class="timeline" id="timeline" hidden></div>
     <div class="tableview" id="tableview" hidden></div>
     <div class="legend" id="legend"></div>
+    <aside class="rpside" id="rpSide" hidden aria-label="该时刻发生的事件">
+      <div class="rphead">该时刻的事件<span class="rpcnt" id="rpCount"></span></div>
+      <div class="rplist" id="rpList"></div>
+    </aside>
     <div class="zoomctl">
       <button id="zOut" title="缩小">−</button>
       <span class="pct" id="zoomPct">100%</span>
@@ -139,6 +144,15 @@
     </aside>
     <aside class="drawer" id="drawer"></aside>
   </main>
+  <div class="replaybar" id="replayBar" hidden>
+    <span class="rpbadge">回放中<em>只读 · 内存重建</em></span>
+    <button class="rpbtn" id="rpPlay" title="播放 / 暂停（空格）" aria-label="播放">▶</button>
+    <button class="rpbtn" id="rpSpeed" title="回放倍速（1× / 2× / 4× / 8×）">1×</button>
+    <input type="range" id="rpRange" min="0" max="1000" step="1" value="0" aria-label="回放时间轴">
+    <span class="rptime" id="rpTime">—</span>
+    <span class="rpsum" id="rpSum"></span>
+    <button class="rpbtn rpx" id="rpExit" title="退出回放（Esc）">✕ 退出回放</button>
+  </div>
 </div>
 <div class="modal-mask" id="connMask" hidden>
   <div class="modal settings" id="connModal" role="dialog" aria-modal="true" aria-labelledby="connTitle">

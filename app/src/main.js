@@ -40,6 +40,7 @@ import {
 import { aiModelOptions, aiSummaryArgs, aiBriefAllowed } from './aibrief.js';
 import { stallSummary, stallChipText, stallTone, stallLevelLabel, stallMeta, stallRecoverCmd, stallPrefsGet, stallPrefsSet, fmtAge } from './stall.js';
 import { sigSummary, sigCopyText, sigOutcomeLabel, sigAgo } from './errorsig.js';
+import { buildTimeline as buildReplayTimeline, replayRange, snapshotAt, recentAt, replaySummary, nextSpeed, fmtClock as fmtReplayClock, tToPos, posToT, blockedEdges as replayBlockedEdges } from './replay.js';
 
 /* ---------- tiny dom helpers ---------- */
 const $ = (s, r) => (r || document).querySelector(s);
@@ -862,6 +863,7 @@ function relayout(refit) {
   applySearch();
   renderMinimap();
   updateFilterEmpty(rvis.length);
+  if (RP.on) replayPaint();
 }
 // 条件筛选把节点全筛掉时给个空态提示（画布上没有任何节点，容易以为数据丢了）
 function updateFilterEmpty(shown) {
@@ -2466,7 +2468,8 @@ function bind() {
       else if (e.key === 'Enter') { e.preventDefault(); palRun(); }
       return;
     }
-    if (e.key === 'Escape') { if (LKC) closeLkPop(); else if (!$('#palMask').hidden) closePalette(); else if (!$('#allBoardsMask').hidden) closeAllBoards(); else if (!$('#newBoardMask').hidden) closeNewBoard(); else if (!$('#newProjectMask').hidden) closeNewProject(); else if (!$('#newMask').hidden) closeNewTask(); else if (!$('#stallMask').hidden) closeStall(); else if (!$('#insightMask').hidden) closeInsights(); else if (!$('#alertMask').hidden) closeAlerts(); else if (!$('#portMask').hidden) closePortfolio(); else if (!$('#gsMask').hidden) closeGlobalSearch(); else if (!$('#watchMask').hidden) closeWatch(); else if (!$('#viewMask').hidden) closeSaveView(); else if (!$('#helpMask').hidden) closeHelp(); else if (!$('#connMask').hidden) closeConn(); else if ($('#filterPop') && !$('#filterPop').hidden) closeFilterPop(); else if (menuEl) closeMenu(); else if (!clearFocus()) closeDrawer(); }
+    if (e.key === 'Escape') { if (LKC) closeLkPop(); else if (!$('#palMask').hidden) closePalette(); else if (!$('#allBoardsMask').hidden) closeAllBoards(); else if (!$('#newBoardMask').hidden) closeNewBoard(); else if (!$('#newProjectMask').hidden) closeNewProject(); else if (!$('#newMask').hidden) closeNewTask(); else if (!$('#stallMask').hidden) closeStall(); else if (!$('#insightMask').hidden) closeInsights(); else if (!$('#alertMask').hidden) closeAlerts(); else if (!$('#portMask').hidden) closePortfolio(); else if (!$('#gsMask').hidden) closeGlobalSearch(); else if (!$('#watchMask').hidden) closeWatch(); else if (!$('#viewMask').hidden) closeSaveView(); else if (!$('#helpMask').hidden) closeHelp(); else if (!$('#connMask').hidden) closeConn(); else if ($('#filterPop') && !$('#filterPop').hidden) closeFilterPop(); else if (menuEl) closeMenu(); else if (RP.on) exitReplay(); else if (!clearFocus()) closeDrawer(); }
+    else if (RP.on && e.key === ' ' && tag !== 'button') { e.preventDefault(); replayToggle(); }
     else if (e.key === '?') { openHelp(); }
     else if (e.key === 'g' || e.key === 'G') { openGlobalSearch(); }
     else if (e.key === 'w' || e.key === 'W') { openWatch(); }
@@ -2604,6 +2607,7 @@ function syncTrayTitle() {
   try { invoke('set_tray_title', { text: trayTitle(D) }).catch(() => {}); } catch (e) { /* ignore */ }
 }
 function apply(d, refit) {
+  if (RP.on) exitReplay(true);
   const prev = D, prevAt = lastSyncAt;
   D = d;
   NM = new Map(D.nodes.map(n => [n.id, n]));
@@ -2644,6 +2648,7 @@ async function loadFlow(refit) {
 let polling = false;
 /* 返回是否成功拉到（手动「立即刷新」据此给成功 / 失败提示）；失败保留上一帧 */
 async function poll(force) {
+  if (RP.on) return false; /* 回放中不改实时数据：退出后补一帧 */
   if (polling || !st.board || !st.project) return false;
   polling = true;
   try {
@@ -2698,6 +2703,7 @@ function setPollMs(ms, opts) {
 }
 /* 手动立即刷新：强制拉 flow + 活动会话；暂停时也能用，且不会重新开启自动刷新 */
 async function refreshNow() {
+  if (RP.on) { toast('回放中：先按 Esc 退出回放再刷新'); return false; }
   const ok = await poll(true);
   await pollLive();
   await pollStall(true);
@@ -3641,6 +3647,7 @@ async function boot() {
   st.pollMs = normalizePollMs(localStorage.getItem(POLL_KEY)); /* 非法 / 未设置 → 默认 1.5s */
   const liveWant = localStorage.getItem('fl.liveOn') !== '0';
   bind();
+  bindReplayUi();
   applyCritChip();
   updateFilterUi();
   UI = applyUiPrefs(UI);
@@ -4772,5 +4779,127 @@ function copyText(text) {
   });
 }
 
-window.__flow = { st: st, L: () => L, fit: fit, selectNode: selectNode, relayout: relayout, focusRunning: focusRunning, poll: poll, pollNow: refreshNow, poller: poller, openPollMenu: openPollMenu, exportPng: exportPng, exportSvgDiagram: exportSvgDiagram, exportMarkdownReport: exportMarkdownReport, exportMermaidDiagram: exportMermaidDiagram, exportCsvTable: exportCsvTable, exportHtmlReport: exportHtmlReport, openInsights: openInsights, closeInsights: closeInsights, openAlerts: openAlerts, openStall: openStall, closeStall: closeStall, pollStall: pollStall, pollFailsig: pollFailsig, focusFailGroup: focusFailGroup, clearFocus: clearFocus, openPortfolio: openPortfolio, jumpToNode: jumpToNode, setMinimap: setMinimap, setView: setView, renderTimeline: renderTimeline, setLayout: setLayout, generateBrief: generateBrief, maybeAutoBrief: maybeAutoBrief, lkState: () => ({ dragging: !!LK, pop: LKC ? { kind: LKC.kind, parent: LKC.parent, child: LKC.child, busy: LKC.busy, err: LKC.err } : null }), get data() { return D; } };
+/* ---------- FlowLens-47 时间线回放（只读 · 纯前端在内存重建历史快照，不写库不发请求） ----------
+   进入：筛选栏「◷ 回放」→ 底部时间轴（起止 = 最早/最新事件）；空格播放/暂停，倍速 1×/2×/4×/8×；
+   节点按当时状态着色、被阻塞节点的入边标红、右侧列出该时刻之前最近 ≤20 条事件；Esc 退出并还原当前状态。 */
+const RP = { on: false, timeline: [], range: { min: 0, max: 0 }, t: 0, playing: false, speed: 1, timer: 0, last: 0 };
+const RP_LABELS = { todo: '待办', ready: '就绪', running: '执行中', blocked: '阻塞', review: '待审', done: '已完成', archived: '已归档', cancelled: '已取消' };
+const RP_FULL_SECS = 60; /* 1× 倍速走完全程的秒数 */
+function replayLabelOf(s) { return (STATUS[s] && STATUS[s][0]) || RP_LABELS[s] || s || '—'; }
+
+function bindReplayUi() {
+  const rb = $('#replayBtn');
+  if (rb) rb.addEventListener('click', e => { e.stopPropagation(); if (RP.on) exitReplay(); else enterReplay(); });
+  const play = $('#rpPlay');
+  if (play) play.addEventListener('click', () => replayToggle());
+  const sp = $('#rpSpeed');
+  if (sp) sp.addEventListener('click', () => { RP.speed = nextSpeed(RP.speed); sp.textContent = RP.speed + '×'; });
+  const rg = $('#rpRange');
+  if (rg) rg.addEventListener('input', () => { replayPause(); replaySeek(posToT(Number(rg.value) / 1000, RP.range)); });
+  const ex = $('#rpExit');
+  if (ex) ex.addEventListener('click', () => exitReplay());
+  const list = $('#rpList');
+  if (list) list.addEventListener('click', e => { const b = e.target.closest('[data-jump]'); if (b) jumpToNode(b.dataset.jump); });
+}
+
+function enterReplay() {
+  if (!D || !D.nodes || !D.nodes.length) { toast('没有可回放的任务'); return false; }
+  const tl = buildReplayTimeline(D.nodes);
+  if (!tl.length) { toast('没有带时间戳的任务事件可回放'); return false; }
+  RP.timeline = tl;
+  RP.range = replayRange(tl);
+  RP.t = RP.range.min;
+  RP.speed = 1;
+  RP.playing = false;
+  RP.on = true;
+  document.body.classList.add('replaying');
+  const bar = $('#replayBar'); if (bar) bar.hidden = false;
+  const side = $('#rpSide'); if (side) side.hidden = false;
+  const rb = $('#replayBtn'); if (rb) rb.classList.add('on');
+  const sp = $('#rpSpeed'); if (sp) sp.textContent = '1×';
+  replayPaint();
+  return true;
+}
+
+function exitReplay(keepData) {
+  if (!RP.on) return false;
+  replayPause();
+  RP.on = false;
+  document.body.classList.remove('replaying');
+  const bar = $('#replayBar'); if (bar) bar.hidden = true;
+  const side = $('#rpSide'); if (side) side.hidden = true;
+  const rb = $('#replayBtn'); if (rb) rb.classList.remove('on');
+  if (!keepData) { buildNodes(); relayout(false); }
+  return true;
+}
+
+function replayToggle() { if (RP.playing) replayPause(); else replayPlay(); }
+
+function replayPlay() {
+  if (!RP.on || RP.playing) return;
+  if (RP.t >= RP.range.max) RP.t = RP.range.min;
+  RP.playing = true;
+  RP.last = performance.now();
+  const pb = $('#rpPlay'); if (pb) { pb.textContent = '❚❚'; pb.setAttribute('aria-label', '暂停'); }
+  RP.timer = setInterval(replayTick, 100);
+}
+
+function replayPause() {
+  if (RP.timer) { clearInterval(RP.timer); RP.timer = 0; }
+  RP.playing = false;
+  const pb = $('#rpPlay'); if (pb) { pb.textContent = '▶'; pb.setAttribute('aria-label', '播放'); }
+}
+
+function replayTick() {
+  const now = performance.now();
+  const dt = Math.max(0, (now - RP.last) / 1000);
+  RP.last = now;
+  const span = RP.range.max - RP.range.min;
+  const next = RP.t + (span / RP_FULL_SECS) * RP.speed * dt;
+  if (next >= RP.range.max) { replaySeek(RP.range.max); replayPause(); return; }
+  replaySeek(next);
+}
+
+function replaySeek(t) {
+  if (!RP.on) return;
+  RP.t = Math.max(RP.range.min, Math.min(RP.range.max, Math.round(t)));
+  replayPaint();
+}
+
+function replayPaint() {
+  if (!RP.on || !D) return;
+  const snap = snapshotAt(RP.timeline, RP.t, D.nodes);
+  RP.snap = snap;
+  for (const [id, el] of els) {
+    if (id.startsWith('agg:')) continue;
+    const n = NM.get(id);
+    if (!n) continue;
+    const s = snap.statuses[id] || n.status;
+    const dim = el.classList.contains('dim'), sel = el.classList.contains('sel');
+    el.className = 'node st-' + s + (s === 'running' ? ' running' : '') + (n.boundary ? ' boundary' : '') + (n.orphan ? ' orphan' : '') + (s !== n.status ? ' rp-diff' : '') + (dim ? ' dim' : '') + (sel ? ' sel' : '');
+    const pill = el.querySelector('.pill');
+    if (pill) pill.innerHTML = '<i class="pdot"></i>' + esc(replayLabelOf(s));
+    el.setAttribute('aria-label', replayLabelOf(s) + ' ' + id + ' ' + (n.title || ''));
+  }
+  const mark = new Set(replayBlockedEdges([...edgeEls.keys()], snap.blocked));
+  for (const [k, p] of edgeEls) p.classList.toggle('rp-blk', mark.has(k));
+  const rg = $('#rpRange');
+  if (rg) rg.value = String(Math.round(tToPos(RP.t, RP.range) * 1000));
+  const tt = $('#rpTime');
+  if (tt) tt.textContent = fmtReplayClock(RP.t) + ' · 起 ' + fmtReplayClock(RP.range.min) + ' → 止 ' + fmtReplayClock(RP.range.max);
+  const sm = $('#rpSum');
+  if (sm) sm.textContent = replaySummary(snap.statuses);
+  const evs = recentAt(RP.timeline, RP.t, 20);
+  const rc = $('#rpCount');
+  if (rc) rc.textContent = evs.length ? '最近 ' + evs.length + ' 条' : '';
+  const list = $('#rpList');
+  if (list) {
+    list.innerHTML = evs.length ? evs.map(e => '<button class="rpev" data-jump="' + esc(e.taskId) + '" title="' + esc(e.title + ' · ' + (e.detail || e.label)) + '">' +
+      '<span class="rpt">' + esc(fmtReplayClock(e.ts)) + '</span><span class="rpk">' + esc(e.label) + '</span>' +
+      '<span class="rpid">' + esc(e.taskId) + '</span><span class="rptl">' + esc(e.title) + '</span>' +
+      (e.detail ? '<span class="rpd">' + esc(e.detail) + '</span>' : '') + '</button>').join('') : '<div class="rpnone">这个时刻之前还没有事件</div>';
+  }
+}
+
+window.__flow = { st: st, L: () => L, fit: fit, selectNode: selectNode, relayout: relayout, focusRunning: focusRunning, poll: poll, pollNow: refreshNow, poller: poller, openPollMenu: openPollMenu, exportPng: exportPng, exportSvgDiagram: exportSvgDiagram, exportMarkdownReport: exportMarkdownReport, exportMermaidDiagram: exportMermaidDiagram, exportCsvTable: exportCsvTable, exportHtmlReport: exportHtmlReport, openInsights: openInsights, closeInsights: closeInsights, openAlerts: openAlerts, openStall: openStall, closeStall: closeStall, pollStall: pollStall, pollFailsig: pollFailsig, focusFailGroup: focusFailGroup, clearFocus: clearFocus, openPortfolio: openPortfolio, jumpToNode: jumpToNode, setMinimap: setMinimap, setView: setView, renderTimeline: renderTimeline, setLayout: setLayout, generateBrief: generateBrief, maybeAutoBrief: maybeAutoBrief, replay: { enter: enterReplay, exit: exitReplay, seek: replaySeek, toggle: replayToggle, timeline: () => RP.timeline, snap: () => RP.snap, state: () => ({ on: RP.on, t: RP.t, playing: RP.playing, speed: RP.speed, min: RP.range.min, max: RP.range.max, n: RP.timeline.length }) }, lkState: () => ({ dragging: !!LK, pop: LKC ? { kind: LKC.kind, parent: LKC.parent, child: LKC.child, busy: LKC.busy, err: LKC.err } : null }), get data() { return D; } };
 boot();

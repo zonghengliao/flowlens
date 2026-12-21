@@ -1149,3 +1149,35 @@ html[data-density="loose"] .trow{padding-top:11px;padding-bottom:11px}
 .ctabledim .cnum{text-align:right;font-variant-numeric:tabular-nums}
 .wastecap{margin:8px 0 4px;font-size:11.5px;color:var(--text-2);font-weight:600}
 .wastecap em{font-style:normal;font-weight:400;color:var(--text-3);margin-left:6px;font-size:11px}
+
+
+/* 时间线回放（FlowLens-47） */
+.filterbar .replaybtn{flex:0 0 auto;margin-left:4px}
+.filterbar .replaybtn.on{background:rgba(81,105,124,.14);border-color:rgba(81,105,124,.45);color:var(--foreground)}
+body.replaying .stage .node{cursor:pointer}
+body.replaying .node.rp-diff{outline:1.5px dashed color-mix(in srgb,var(--foreground) 30%,transparent);outline-offset:2px}
+#edges .edge.rp-blk{stroke:var(--st-blocked);stroke-width:2.4;opacity:1;stroke-dasharray:none;animation:none}
+.replaybar{flex:0 0 auto;display:flex;align-items:center;gap:8px;padding:7px 12px;border-top:1px solid var(--border);background:color-mix(in srgb,var(--panel) 94%,transparent);font-size:12px;color:var(--text-2);z-index:8}
+.replaybar[hidden]{display:none}
+.replaybar .rpbadge{display:inline-flex;align-items:center;gap:6px;font-weight:600;color:var(--foreground);white-space:nowrap}
+.replaybar .rpbadge em{font-style:normal;font-weight:400;font-size:11px;color:var(--text-3)}
+.replaybar .rpbtn{height:26px;min-width:26px;padding:0 8px;border-radius:7px;border:1px solid var(--border);background:transparent;color:var(--text-2);font:inherit;cursor:pointer;white-space:nowrap}
+.replaybar .rpbtn:hover{background:color-mix(in srgb,var(--foreground) 8%,transparent);color:var(--foreground)}
+.replaybar .rpbtn.rpx{margin-left:0}
+.replaybar input[type=range]{flex:1 1 auto;min-width:120px;height:18px;accent-color:var(--brand);cursor:pointer}
+.replaybar .rptime{font-variant-numeric:tabular-nums;white-space:nowrap;color:var(--text-2)}
+.replaybar .rpsum{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:38%;color:var(--text-2)}
+.rpside{position:absolute;top:12px;right:12px;width:318px;max-height:calc(100% - 84px);display:flex;flex-direction:column;background:color-mix(in srgb,var(--panel) 94%,transparent);border:1px solid var(--border);border-radius:12px;box-shadow:var(--shadow-1);z-index:7;overflow:hidden}
+.rpside[hidden]{display:none}
+body:has(.drawer.open) .rpside{right:402px}
+.rpside .rphead{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:8px 11px 7px;font-size:11.5px;font-weight:600;color:var(--foreground);border-bottom:1px solid var(--border)}
+.rpside .rpcnt{font-weight:400;color:var(--text-3);font-size:11px}
+.rpside .rplist{overflow:auto;padding:4px 4px 6px;display:flex;flex-direction:column;gap:2px}
+.rpside .rpev{display:grid;grid-template-columns:auto auto 1fr;grid-template-areas:"t k id" "t l l" "t d d";column-gap:6px;row-gap:1px;align-items:baseline;text-align:left;border:0;background:transparent;color:inherit;font:inherit;padding:5px 7px;border-radius:7px;cursor:pointer}
+.rpside .rpev:hover{background:color-mix(in srgb,var(--foreground) 7%,transparent)}
+.rpside .rpt{grid-area:t;font-size:10.5px;color:var(--text-3);font-variant-numeric:tabular-nums;white-space:nowrap;padding-top:1px}
+.rpside .rpk{grid-area:k;font-size:11.5px;font-weight:600;color:var(--foreground);white-space:nowrap}
+.rpside .rpid{grid-area:id;font-size:10.5px;color:var(--text-3);justify-self:end;white-space:nowrap}
+.rpside .rptl{grid-area:l;font-size:11px;color:var(--text-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rpside .rpd{grid-area:d;font-size:10.5px;color:var(--text-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rpside .rpnone{padding:12px 10px;font-size:11.5px;color:var(--text-3)}
