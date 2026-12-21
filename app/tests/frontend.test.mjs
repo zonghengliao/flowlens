@@ -309,6 +309,65 @@ test('保存视图：清洗、去重、摘要，坏 JSON 不崩', () => {
   assert.equal(cleanView(null), null);
 });
 
+test('保存视图兼容条件筛选：旧视图缺字段按全部，新视图四字段保留，摘要带筛选概要', () => {
+  // 旧视图（只有 name/board/q/hidden/collapseDone）→ 条件筛选四字段按「全部」补齐
+  const old = cleanView({ name: '旧视图', board: 'dev', q: 'API', hidden: ['done'] });
+  assert.deepEqual(old, { name: '旧视图', board: 'dev', q: 'API', hidden: ['done'], collapseDone: true, assignee: '', priority: '', days: 0, failures: '' });
+  assert.equal(viewSummary(old), '搜索「API」 · 隐藏 1 种状态');
+  // 新视图：四字段保留，q 为空时摘要只剩状态 + 条件
+  const fresh = cleanView({ name: '阻塞给我', board: 'dev', q: '', hidden: [], collapseDone: true, assignee: ' dev-a ', priority: 'ge2', days: '7', failures: 'gt0' });
+  assert.equal(fresh.assignee, 'dev-a');
+  assert.equal(fresh.priority, 'ge2');
+  assert.equal(fresh.days, 7);
+  assert.equal(fresh.failures, 'gt0');
+  assert.equal(viewSummary(fresh), '全部状态 · 负责人 dev-a · 优先级 ≥ 2 · 近 7 天创建 · 失败 > 0');
+  // 脏字段回退「全部」
+  const bad = cleanView({ name: '脏字段', board: 'dev', assignee: 7, priority: 'gt5', days: 99, failures: 'x' });
+  assert.equal(bad.assignee, '');
+  assert.equal(bad.priority, '');
+  assert.equal(bad.days, 0);
+  assert.equal(bad.failures, '');
+  assert.equal(viewSummary(bad), '全部状态');
+  // 新旧视图混存在同一个列表里都能读
+  const list = parseViews([{ name: 'v1', board: 'dev', assignee: 'dev-a', days: 30 }, { name: 'v2', board: 'dev' }]);
+  assert.equal(list.length, 2);
+  assert.equal(list[0].days, 30);
+  assert.equal(list[1].assignee, '');
+  assert.equal(list[1].days, 0);
+});
+
+test('回归：筛选条与保存视图接线（筛选按钮/弹层/四控件/概要 chip/清空，旧数据兼容）', () => {
+  const fs = require('node:fs');
+  const js = fs.readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
+  const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const css = fs.readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  for (const id of ['filterBtn', 'filterCnt', 'filterChip', 'filterTxt', 'filterClear', 'filterPop', 'fAssignee', 'fPriority', 'fDays', 'fFailures', 'filterReset', 'filterDone', 'filterEmpty', 'filterEmptySub', 'filterEmptyClear']) {
+    assert.ok(html.includes('id="' + id + '"'), 'index.html 缺 #' + id);
+  }
+  // 三个数值下拉的候选项与口径一致
+  assert.ok(html.includes('<select id="fPriority"><option value="">全部</option><option value="gt0">&gt; 0</option><option value="ge2">≥ 2</option></select>'));
+  assert.ok(html.includes('<select id="fDays"><option value="0">全部</option><option value="7">近 7 天</option><option value="30">近 30 天</option></select>'));
+  assert.ok(html.includes('<select id="fFailures"><option value="">全部</option><option value="gt0">&gt; 0</option><option value="ge2">≥ 2</option></select>'));
+  // 纯函数在 main.js 里真的用上了
+  assert.ok(js.includes("} from './filters.js';"), 'main.js 未引入 filters.js');
+  assert.ok(js.includes('return applyFilters(D.nodes, st.filter, Date.now()).filter(n => !st.hidden.has(n.status));'), '画布/时间线未走 filteredNodes');
+  assert.equal((js.match(/const vis = filteredNodes\(\);/g) || []).length, 2, 'relayout 与 renderTimeline 都应使用 filteredNodes');
+  for (const w of ['filterBtn', 'filterClear', 'filterReset', 'filterDone', 'fAssignee', 'fPriority', 'fDays', 'fFailures']) {
+    assert.ok(js.includes("#" + w + "'"), 'main.js 未绑定 #' + w);
+  }
+  assert.ok(js.includes('updateFilterUi();') && js.includes('function updateFilterUi()'), '缺少筛选概要刷新逻辑');
+  assert.ok(js.includes('function openFilterPop()') && js.includes('function closeFilterPop()') && js.includes('function clearFilter()'), '缺少筛选弹层/清空逻辑');
+  // 持久化：fl.v1 带 filter 字段；旧 fl.v1 没有该字段时按全部读
+  assert.ok(js.includes('filter: normalizeFilter(st.filter)'));
+  assert.ok(js.includes('st.filter = normalizeFilter(saved.filter);'));
+  // 保存视图：写入带四个字段、应用时兼容旧视图、sameView 比较过滤条件
+  assert.ok(js.includes('}, normalizeFilter(st.filter)));'), 'confirmSaveView 未写入筛选字段');
+  assert.ok(js.includes('st.filter = normalizeFilter(v); // 旧保存视图没有条件筛选字段 → 全部'));
+  assert.ok(js.includes('return filterEq(v, st.filter);'));
+  // 样式
+  assert.ok(css.includes('.filterbar .filterbtn') && css.includes('.filterbar .filterchip') && css.includes('.fpop{'));
+});
+
 test('关注任务：upsert 置顶去重 / 删除 / 坏数据清洗', () => {
   assert.deepEqual(parseWatch('{'), []);
   const item = { board: 'dev', project: 'p1', projectName: '项目一', id: 't_1', title: '旧标题', status: 'todo' };

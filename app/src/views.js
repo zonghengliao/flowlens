@@ -1,4 +1,6 @@
 // 保存视图 / 关注任务 / 跨项目搜索的纯数据处理（只操作本机 localStorage 数据，不写 Hermes）
+import { normalizeFilter, filterSummary } from './filters.js';
+
 export const VIEWS_KEY = 'fl.views.v1';
 export const WATCH_KEY = 'fl.watch.v1';
 const MAX_VIEWS = 24;
@@ -10,14 +12,21 @@ function cleanHidden(v) {
   return Array.from(new Set(v.filter(x => typeof x === 'string' && x)));
 }
 
+// 视图 schema：name / board / q / hidden / collapseDone + 条件筛选四字段（assignee / priority / days / failures）。
+// 旧视图没有条件筛选字段时 normalizeFilter 按「全部」补齐，读旧数据不用迁移。
 export function cleanView(v) {
   if (!v || typeof v !== 'object' || !str(v.name).trim()) return null;
+  const f = normalizeFilter(v);
   return {
     name: str(v.name).trim().slice(0, 40),
     board: str(v.board),
     q: str(v.q).trim(),
     hidden: cleanHidden(v.hidden),
     collapseDone: v.collapseDone !== false,
+    assignee: f.assignee,
+    priority: f.priority,
+    days: f.days,
+    failures: f.failures,
   };
 }
 
@@ -42,6 +51,8 @@ export function viewSummary(v) {
   const hidden = cleanHidden(v && v.hidden);
   if (hidden.length) parts.push('隐藏 ' + hidden.length + ' 种状态');
   else parts.push('全部状态');
+  const fs = filterSummary(v);
+  if (fs) parts.push(fs);
   return parts.join(' · ');
 }
 

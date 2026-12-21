@@ -800,3 +800,34 @@ body.view-timeline .zoomctl,body.view-timeline .minimap,body.view-timeline .lege
 .node.crit:not(.sel){border-color:color-mix(in srgb,var(--brand) 52%,var(--border));box-shadow:0 0 0 2px color-mix(in srgb,var(--brand) 15%,transparent),var(--shadow-1)}
 .node.crit:not(.sel):hover{border-color:color-mix(in srgb,var(--brand) 70%,var(--border));box-shadow:0 0 0 2px color-mix(in srgb,var(--brand) 22%,transparent),var(--shadow-2)}
 .edge.critEdge:not(.hot){stroke:color-mix(in srgb,var(--brand) 72%,var(--edge-2));stroke-width:2.2;opacity:1}
+
+/* ---------- 条件筛选：按钮 + 概要 chip + 下拉弹层（负责人 / 优先级 / 创建时间 / 失败次数） ---------- */
+.filterbar .filterbtn{flex:none;gap:5px}
+.filterbar .filterbtn.on{border-color:color-mix(in srgb,var(--brand) 52%,var(--border));background:color-mix(in srgb,var(--brand) 10%,var(--panel));color:var(--text);font-weight:600}
+.filterbar .fcount{display:inline-flex;align-items:center;justify-content:center;min-width:15px;height:15px;padding:0 4px;border-radius:999px;background:var(--brand);color:#fff;font-size:10px;font-weight:700;line-height:1;font-variant-numeric:tabular-nums}
+.filterbar .fcount[hidden]{display:none}
+.filterbar .filterchip{flex:0 1 260px;min-width:92px;display:inline-flex;align-items:center;gap:5px;height:27px;padding:0 3px 0 10px;border-radius:999px;border:1px solid color-mix(in srgb,var(--brand) 42%,var(--border));background:color-mix(in srgb,var(--brand) 9%,var(--panel));color:var(--text);font-size:11.5px;white-space:nowrap}
+.filterbar .filterchip[hidden]{display:none}
+.filterbar .filterchip .fct{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.filterbar .filterchip .fx{flex:none;width:19px;height:19px;padding:0;border:0;border-radius:50%;background:transparent;color:var(--text-3);font-size:14px;line-height:1;cursor:pointer}
+.filterbar .filterchip .fx:hover{background:var(--subtle);color:var(--text)}
+.fpop{position:fixed;z-index:70;width:330px;max-width:calc(100vw - 16px);background:var(--panel);border:1px solid var(--border);border-radius:11px;box-shadow:var(--shadow-2);padding:10px 12px 11px}
+.fpop[hidden]{display:none}
+.fphead{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin-bottom:9px;font-size:11.5px;font-weight:700;color:var(--text)}
+.fphead span{font-weight:400;font-size:10.5px;color:var(--text-3);white-space:nowrap}
+.fpop .fgrid{display:grid;grid-template-columns:1fr 1fr;gap:8px 10px}
+.fpop label{display:flex;flex-direction:column;gap:4px;font-size:11px;font-weight:600;color:var(--text-2)}
+.fpop select{height:31px;padding:0 6px;border-radius:8px;border:1px solid var(--border);background:var(--canvas);color:var(--text);font:12px var(--mono);outline:none}
+.fpop select:focus{border-color:var(--brand-2);box-shadow:0 0 0 3px color-mix(in srgb,var(--brand-2) 22%,transparent)}
+.fpf{display:flex;align-items:center;gap:8px;margin-top:10px}
+.fptip{flex:1;min-width:0;font-size:10.5px;line-height:1.45;color:var(--text-3)}
+.fpop .btn{flex:none;height:27px;padding:0 10px;font-size:11.5px}
+@media (max-width:1280px){
+  .filterbar .filterchip{flex-basis:170px}
+}
+/* 筛选后画布为空时的空态提示（z-index 低于时间线的 5） */
+.fempty{position:absolute;left:50%;top:44%;transform:translate(-50%,-50%);z-index:2;display:flex;flex-direction:column;align-items:center;gap:8px;max-width:340px;padding:16px 20px;border-radius:12px;border:1px dashed var(--border);background:color-mix(in srgb,var(--panel) 86%,transparent);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);text-align:center}
+.fempty[hidden]{display:none}
+.fempty-t{font-size:13px;font-weight:700;color:var(--text)}
+.fempty-s{font-size:11px;line-height:1.5;color:var(--text-3)}
+.fempty .btn{margin-top:2px}

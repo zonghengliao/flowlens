@@ -15,6 +15,7 @@ import { buildTimeline, barPct } from './timeline.js';
 import { allBoardsRows, allBoardsHtml, boardDisplayName } from './allboards.js';
 import { filterPalette, paletteHtml } from './palette.js';
 import { computeLayout, edgePath, LAYOUT_MODES, LAYOUT_LABELS, normalizeLayoutMode } from './layout.js';
+import { applyFilters, matchFilter, normalizeFilter, isFilterActive, filterCount, filterSummary, filterEq, PRIORITY_OPTIONS, DAY_OPTIONS, FAILURE_OPTIONS } from './filters.js';
 
 /* ---------- tiny dom helpers ---------- */
 const $ = (s, r) => (r || document).querySelector(s);
@@ -36,7 +37,8 @@ let rev = null, lastSyncAt = 0;
 const st = {
   board: null, project: null, hidden: new Set(['archived']), q: '', selected: null, collapseDone: true, expandedRuns: new Set(),
   tab: 'overview', k: 1, tx: 0, ty: 0, theme: 'light', mode: 'window', view: 'flow', layout: 'chain',
-  crit: true /* 画布常显关键路径高亮，默认开，存本机 fl.crit */
+  crit: true /* 画布常显关键路径高亮，默认开，存本机 fl.crit */,
+  filter: normalizeFilter({}) /* 条件筛选：负责人 / 优先级 / 创建时间 / 失败次数，存本机 fl.v1 */
 };
 let LIVE = null, liveSig = '', livePolling = false;
 let gitTok = 0; /* 工作区 git 现场请求序号：丢弃过期返回 */
@@ -268,7 +270,7 @@ function statusLabel(n) {
 /* ---------- persistence ---------- */
 function saveState() {
   try {
-    localStorage.setItem('fl.v1', JSON.stringify({ board: st.board, project: st.project, theme: st.theme, hidden: Array.from(st.hidden), collapseDone: st.collapseDone }));
+    localStorage.setItem('fl.v1', JSON.stringify({ board: st.board, project: st.project, theme: st.theme, hidden: Array.from(st.hidden), collapseDone: st.collapseDone, filter: normalizeFilter(st.filter) }));
   } catch (e) { /* ignore */ }
 }
 function loadState() {
@@ -337,8 +339,10 @@ function openMenu(anchor, title, items, onPick) {
 }
 document.addEventListener('pointerdown', e => {
   if (menuEl && !menuEl.contains(e.target) && !e.target.closest('.sel')) closeMenu();
+  const fp = $('#filterPop');
+  if (fp && !fp.hidden && !fp.contains(e.target) && !e.target.closest('#filterBtn')) closeFilterPop();
 });
-window.addEventListener('resize', closeMenu);
+window.addEventListener('resize', () => { closeMenu(); closeFilterPop(); });
 
 function boardTotal(b) { return b.statuses.reduce((a, s) => a + s.count, 0); }
 function openBoardMenu(anchor) {
@@ -388,6 +392,98 @@ function buildChips() {
     else { st.collapseDone = false; st.expandedRuns.clear(); }
     saveState(); relayout(true);
   });
+  updateFilterUi();
+}
+
+/* ---------- 条件筛选：负责人 / 优先级 / 创建时间 / 失败次数（可组合，本机） ---------- */
+// 画布与时间线的可见节点 = 先过条件筛选，再过状态 chip；D.nodes 本体不动，
+// 所以体检、CSV / Markdown / Mermaid 导出仍是全量数据（与状态 chip 口径一致），
+// PNG / SVG 导出反映当前画布（L.vis）。
+function filteredNodes() {
+  if (!D) return [];
+  return applyFilters(D.nodes, st.filter, Date.now()).filter(n => !st.hidden.has(n.status));
+}
+function nodeHiddenByFilter(n) {
+  return !!n && !st.hidden.has(n.status) && isFilterActive(st.filter) && !matchFilter(n, st.filter, Date.now());
+}
+let filterAssigneesSig = '';
+function fillFilterOptions() {
+  const a = $('#fAssignee');
+  if (a) {
+    const seen = new Set(KNOWN_ASSIGNEES);
+    for (const n of ((D && D.nodes) || [])) if (n.assignee) seen.add(n.assignee);
+    if (st.filter.assignee) seen.add(st.filter.assignee);
+    const list = Array.from(seen).sort();
+    const sig = list.join('\u0001');
+    if (!a.options.length || sig !== filterAssigneesSig) {
+      filterAssigneesSig = sig;
+      a.innerHTML = '<option value="">全部</option>' + list.map(x => '<option value="' + esc(x) + '">' + esc(x) + '</option>').join('');
+    }
+  }
+  const p = $('#fPriority');
+  if (p && !p.options.length) p.innerHTML = PRIORITY_OPTIONS.map(o => '<option value="' + esc(o.value) + '">' + esc(o.label) + '</option>').join('');
+  const d = $('#fDays');
+  if (d && !d.options.length) d.innerHTML = DAY_OPTIONS.map(o => '<option value="' + esc(o.value) + '">' + esc(o.label) + '</option>').join('');
+  const f = $('#fFailures');
+  if (f && !f.options.length) f.innerHTML = FAILURE_OPTIONS.map(o => '<option value="' + esc(o.value) + '">' + esc(o.label) + '</option>').join('');
+  syncFilterControls();
+}
+function syncFilterControls() {
+  const v = normalizeFilter(st.filter);
+  const a = $('#fAssignee'); if (a) a.value = v.assignee;
+  const p = $('#fPriority'); if (p) p.value = v.priority;
+  const d = $('#fDays'); if (d) d.value = String(v.days);
+  const f = $('#fFailures'); if (f) f.value = v.failures;
+  const tip = $('#filterPopTip');
+  if (tip) tip.textContent = isFilterActive(v)
+    ? '已生效：' + filterSummary(v) + '（只影响画布与时间线显示）'
+    : '未设置条件：显示全部节点。条件只影响画布与时间线显示，不改体检与导出数据口径';
+}
+function updateFilterUi() {
+  const v = normalizeFilter(st.filter);
+  const n = filterCount(v);
+  const btn = $('#filterBtn');
+  if (btn) {
+    btn.classList.toggle('on', n > 0);
+    btn.title = n > 0 ? ('筛选（' + n + ' 项生效）：' + filterSummary(v)) : '筛选：负责人 / 优先级 / 创建时间 / 失败次数（可组合，本机）';
+  }
+  const cnt = $('#filterCnt');
+  if (cnt) { cnt.textContent = String(n); cnt.hidden = n === 0; }
+  const chip = $('#filterChip');
+  const txt = $('#filterTxt');
+  if (txt) txt.textContent = n ? filterSummary(v) : '';
+  if (chip) chip.hidden = n === 0;
+  fillFilterOptions();
+}
+function openFilterPop() {
+  const pop = $('#filterPop'), btn = $('#filterBtn');
+  if (!pop || !btn) return;
+  closeMenu();
+  fillFilterOptions();
+  pop.hidden = false;
+  const r = btn.getBoundingClientRect();
+  const w = pop.offsetWidth || 330, h = pop.offsetHeight || 190;
+  pop.style.left = Math.max(8, Math.min(r.left, window.innerWidth - w - 8)) + 'px';
+  pop.style.top = Math.max(8, Math.min(r.bottom + 6, window.innerHeight - h - 8)) + 'px';
+}
+function closeFilterPop() { const p = $('#filterPop'); if (p) p.hidden = true; }
+// 过滤条件变化：只重算当前视图与概要 chip，不重新拉数据（刷新仍按全量数据口径）
+function applyFilterChange() {
+  updateFilterUi();
+  relayout(true);
+  applySearch();
+}
+function setFilterField(key, value) {
+  st.filter = normalizeFilter(Object.assign({}, st.filter, { [key]: value }));
+  saveState();
+  applyFilterChange();
+}
+function clearFilter() {
+  if (!isFilterActive(st.filter)) { syncFilterControls(); return; }
+  st.filter = normalizeFilter({});
+  saveState();
+  applyFilterChange();
+  toast('已清空筛选条件');
 }
 
 /* ---------- node DOM ---------- */
@@ -557,7 +653,7 @@ function aggHTML(n) {
 }
 function relayout(refit) {
   if (!D) return;
-  const vis = D.nodes.filter(n => !st.hidden.has(n.status));
+  const vis = filteredNodes();
   const ids = new Set(vis.map(n => n.id));
   let es = D.edges.filter(e => ids.has(e.source) && ids.has(e.target));
   const col = collapseChain(vis, es);
@@ -600,6 +696,30 @@ function relayout(refit) {
   if (st.selected) hotEdges(st.selected);
   applySearch();
   renderMinimap();
+  updateFilterEmpty(rvis.length);
+}
+// 条件筛选把节点全筛掉时给个空态提示（画布上没有任何节点，容易以为数据丢了）
+function updateFilterEmpty(shown) {
+  const box = $('#filterEmpty');
+  if (!box) return;
+  const show = !!D && shown === 0 && isFilterActive(st.filter);
+  box.hidden = !show;
+  if (!show) return;
+  const sub = $('#filterEmptySub');
+  if (sub) sub.textContent = '全部 ' + D.nodes.length + ' 个任务都被当前条件筛掉，状态 chip 与条件筛选可叠加';
+  // 在「没被活动会话面板挡住」的区域里居中
+  const stage = document.querySelector('.stage'), live = $('#live');
+  if (stage) {
+    const sr = stage.getBoundingClientRect();
+    if (sr.width) {
+      let left = sr.width / 2;
+      if (live && !live.hidden && live.offsetWidth) {
+        const lr = live.getBoundingClientRect();
+        if (lr.right > sr.left && lr.right < sr.right) left = lr.right - sr.left + (sr.right - lr.right) / 2;
+      }
+      box.style.left = Math.round(left) + 'px';
+    }
+  }
 }
 function updateCollapseChip() {
   const el = $('#collapseChip');
@@ -701,10 +821,10 @@ function renderTimeline() {
   if (!box) return;
   box.classList.toggle('live-open', !!livePad());
   if (!D) { box.innerHTML = '<div class="tl-empty">暂无任务时间线</div>'; return; }
-  // 沿用筛选条的状态过滤与搜索词：隐藏状态不出现，搜索不命中变淡
-  const vis = D.nodes.filter(n => !st.hidden.has(n.status));
+  // 沿用筛选条的状态过滤、条件筛选与搜索词：隐藏状态与不符合条件的节点不出现，搜索不命中变淡
+  const vis = filteredNodes();
   const T = buildTimeline(vis, Date.now());
-  if (!T.rows.length) { box.innerHTML = '<div class="tl-empty">暂无任务时间线</div>'; return; }
+  if (!T.rows.length) { box.innerHTML = '<div class="tl-empty">' + (isFilterActive(st.filter) && D.nodes.length ? '当前筛选条件下没有任务（筛选：' + esc(filterSummary(st.filter)) + '）' : '暂无任务时间线') + '</div>'; return; }
   const q = st.q;
   const rows = T.rows.map(r => {
     const n = NM.get(r.id) || {};
@@ -1000,7 +1120,8 @@ function boardViews() { return VIEWS.filter(v => v.board === st.board); }
 function sameView(v) {
   if ((v.q || '') !== st.q) return false;
   const a = Array.from(new Set(v.hidden || [])).sort().join(','), b = Array.from(st.hidden).sort().join(',');
-  return a === b;
+  if (a !== b) return false;
+  return filterEq(v, st.filter); // 旧视图缺条件筛选字段 → normalizeFilter 按「全部」比
 }
 function viewMenu(anchor) {
   const list = boardViews();
@@ -1008,7 +1129,7 @@ function viewMenu(anchor) {
     html: '<b>' + esc(v.name) + '</b><span class="sub">' + esc(viewSummary(v)) + '</span>',
     on: sameView(v), view: v
   }));
-  items.push({ html: '<b>＋ 保存当前视图…</b><span class="sub">搜索 + 状态</span>', save: true });
+  items.push({ html: '<b>＋ 保存当前视图…</b><span class="sub">搜索 + 状态 + 筛选</span>', save: true });
   if (list.length) items.push({ html: '<b>管理视图…</b><span class="sub">删除</span>', manage: true });
   openMenu(anchor, '视图（当前看板）', items, it => {
     if (it.save) openSaveView();
@@ -1030,14 +1151,22 @@ function openSaveView() {
   closeMenu();
   const input = $('#viewName');
   if (!input) return;
-  input.value = st.q ? ('搜索 ' + st.q).slice(0, 24) : ('视图 ' + (boardViews().length + 1));
+  const autoName = (() => {
+    if (st.q) return ('搜索 ' + st.q).slice(0, 24);
+    if (isFilterActive(st.filter)) {
+      const full = '筛选 ' + filterSummary(st.filter);
+      return full.length > 24 ? full.slice(0, 23).replace(/[\s·]+$/, '') + '…' : full;
+    }
+    return '视图 ' + (boardViews().length + 1);
+  })();
+  input.value = autoName;
   $('#viewMask').hidden = false;
   setTimeout(() => { input.focus(); input.select(); }, 30);
 }
 function closeSaveView() { const m = $('#viewMask'); if (m) m.hidden = true; }
 function confirmSaveView() {
   const input = $('#viewName');
-  const v = cleanView({ name: input ? input.value : '', board: st.board, q: st.q, hidden: Array.from(st.hidden), collapseDone: st.collapseDone });
+  const v = cleanView(Object.assign({ name: input ? input.value : '', board: st.board, q: st.q, hidden: Array.from(st.hidden), collapseDone: st.collapseDone }, normalizeFilter(st.filter)));
   if (!v) { toast('先给视图起个名字'); if (input) input.focus(); return; }
   VIEWS = VIEWS.filter(x => !(x.board === v.board && x.name === v.name));
   VIEWS.unshift(v);
@@ -1050,6 +1179,7 @@ function applySavedView(v) {
   const q = $('#q'); if (q) q.value = st.q;
   st.hidden = new Set(v.hidden || []);
   st.collapseDone = v.collapseDone !== false;
+  st.filter = normalizeFilter(v); // 旧保存视图没有条件筛选字段 → 全部
   saveState();
   buildChips(); relayout(true); applySearch();
   toast('已应用视图「' + v.name + '」');
@@ -1435,6 +1565,28 @@ function bind() {
   const lb = $('#layoutBtn');
   if (lb) lb.addEventListener('click', e => { e.stopPropagation(); openLayoutMenu(); });
   applyLayoutLabel();
+  const fb = $('#filterBtn');
+  if (fb) fb.addEventListener('click', e => {
+    e.stopPropagation();
+    const p = $('#filterPop');
+    if (p && !p.hidden) closeFilterPop(); else openFilterPop();
+  });
+  const fclr = $('#filterClear');
+  if (fclr) fclr.addEventListener('click', e => { e.stopPropagation(); clearFilter(); });
+  const feclr = $('#filterEmptyClear');
+  if (feclr) feclr.addEventListener('click', clearFilter);
+  const frs = $('#filterReset');
+  if (frs) frs.addEventListener('click', clearFilter);
+  const fdone = $('#filterDone');
+  if (fdone) fdone.addEventListener('click', closeFilterPop);
+  const fa = $('#fAssignee');
+  if (fa) fa.addEventListener('change', () => setFilterField('assignee', fa.value));
+  const fpri = $('#fPriority');
+  if (fpri) fpri.addEventListener('change', () => setFilterField('priority', fpri.value));
+  const fdy = $('#fDays');
+  if (fdy) fdy.addEventListener('change', () => setFilterField('days', fdy.value));
+  const ffl = $('#fFailures');
+  if (ffl) ffl.addEventListener('change', () => setFilterField('failures', ffl.value));
   $('#viewX').addEventListener('click', closeSaveView);
   $('#viewCancel').addEventListener('click', closeSaveView);
   $('#viewSave').addEventListener('click', confirmSaveView);
@@ -1521,7 +1673,7 @@ function bind() {
       else if (e.key === 'Enter') { e.preventDefault(); palRun(); }
       return;
     }
-    if (e.key === 'Escape') { if (!$('#palMask').hidden) closePalette(); else if (!$('#allBoardsMask').hidden) closeAllBoards(); else if (!$('#newBoardMask').hidden) closeNewBoard(); else if (!$('#newMask').hidden) closeNewTask(); else if (!$('#insightMask').hidden) closeInsights(); else if (!$('#alertMask').hidden) closeAlerts(); else if (!$('#portMask').hidden) closePortfolio(); else if (!$('#gsMask').hidden) closeGlobalSearch(); else if (!$('#watchMask').hidden) closeWatch(); else if (!$('#viewMask').hidden) closeSaveView(); else if (!$('#helpMask').hidden) closeHelp(); else if (!$('#connMask').hidden) closeConn(); else if (menuEl) closeMenu(); else closeDrawer(); }
+    if (e.key === 'Escape') { if (!$('#palMask').hidden) closePalette(); else if (!$('#allBoardsMask').hidden) closeAllBoards(); else if (!$('#newBoardMask').hidden) closeNewBoard(); else if (!$('#newMask').hidden) closeNewTask(); else if (!$('#insightMask').hidden) closeInsights(); else if (!$('#alertMask').hidden) closeAlerts(); else if (!$('#portMask').hidden) closePortfolio(); else if (!$('#gsMask').hidden) closeGlobalSearch(); else if (!$('#watchMask').hidden) closeWatch(); else if (!$('#viewMask').hidden) closeSaveView(); else if (!$('#helpMask').hidden) closeHelp(); else if (!$('#connMask').hidden) closeConn(); else if ($('#filterPop') && !$('#filterPop').hidden) closeFilterPop(); else if (menuEl) closeMenu(); else closeDrawer(); }
     else if (e.key === '?') { openHelp(); }
     else if (e.key === 'g' || e.key === 'G') { openGlobalSearch(); }
     else if (e.key === 'w' || e.key === 'W') { openWatch(); }
@@ -1562,7 +1714,7 @@ function applySearch() {
 }
 function jumpFirstMatch() {
   if (!st.q || !D) return;
-  const n = D.nodes.find(x => x.status !== 'archived' && !st.hidden.has(x.status) && !x.boundary && matchNode(x, st.q));
+  const n = D.nodes.find(x => x.status !== 'archived' && !st.hidden.has(x.status) && !x.boundary && !nodeHiddenByFilter(x) && matchNode(x, st.q));
   if (!n) { toast('没有匹配的可见任务'); return; }
   jumpToNode(n.id);
 }
@@ -2288,12 +2440,14 @@ async function boot() {
   setTheme(saved.theme === 'dark' ? 'dark' : 'light');
   if (Array.isArray(saved.hidden)) st.hidden = new Set(saved.hidden);
   if (typeof saved.collapseDone === 'boolean') st.collapseDone = saved.collapseDone;
+  st.filter = normalizeFilter(saved.filter); // 旧 fl.v1 没有 filter 字段 → 全部
   st.mode = (localStorage.getItem('fl.mode') === 'island') ? 'island' : 'window';
   st.layout = normalizeLayoutMode(localStorage.getItem('fl.layout'));
   st.crit = localStorage.getItem('fl.crit') !== '0';
   const liveWant = localStorage.getItem('fl.liveOn') !== '0';
   bind();
   applyCritChip();
+  updateFilterUi();
   st.view = localStorage.getItem('fl.view') === 'timeline' ? 'timeline' : 'flow';
   applyViewMode();
   if (st.view === 'timeline') renderTimeline();
@@ -2480,7 +2634,7 @@ function renderMinimap() {
   mm.hidden = !mmOn;
   if (!mmOn) return;
   const vis = (L && L.vis) || [];
-  if (!L || !L.w || !vis.length) { svg.innerHTML = ''; svg.removeAttribute('width'); svg.removeAttribute('height'); return; }
+  if (!L || !L.w || !vis.length) { svg.innerHTML = ''; svg.removeAttribute('width'); svg.removeAttribute('height'); mm.hidden = true; return; }
   const sc = Math.min(176 / Math.max(1, L.w), 110 / Math.max(1, L.h));
   const mw = Math.max(24, Math.round(L.w * sc)), mh = Math.max(20, Math.round(L.h * sc));
   svg.setAttribute('width', mw); svg.setAttribute('height', mh);
@@ -2556,6 +2710,7 @@ function ensureNodeVisible(id) {
 function jumpToNode(id) {
   const n = NM.get(id);
   if (!n) return;
+  if (nodeHiddenByFilter(n)) { toast('该任务被当前筛选条件隐藏，先清空筛选再定位'); return; }
   if (!ensureNodeVisible(id)) { toast('这个节点当前被折叠在聚合块里，先展开再定位'); return; }
   selectNode(id);
   centerOn(n, Math.max(st.k, 0.9));
