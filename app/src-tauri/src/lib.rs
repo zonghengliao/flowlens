@@ -5,6 +5,7 @@ pub mod board_add;
 pub mod codex;
 pub mod diagnose;
 pub mod doctor;
+pub mod failsig;
 pub mod gitinfo;
 pub mod harness;
 pub mod harness_status;
@@ -242,6 +243,26 @@ fn run_doctor(board: String) -> doctor::DoctorReport {
         };
     }
     doctor::report(&board)
+}
+
+/// 失败指纹聚类（只读）：失败 run 的 error 文本 / 日志尾部归一化成签名后聚合。
+#[tauri::command]
+fn failure_signatures(board: String) -> failsig::SigReport {
+    if let Err(e) = require_local_mode("失败指纹") {
+        return failsig::SigReport {
+            at: failsig::now_sec(),
+            err: e,
+            ..Default::default()
+        };
+    }
+    match failsig::scan(&board) {
+        Ok(r) => r,
+        Err(e) => failsig::SigReport {
+            at: failsig::now_sec(),
+            err: e,
+            ..Default::default()
+        },
+    }
 }
 
 /// 卡死雷达（只读）：运行中任务的心跳 / 事件 / 日志 / worker 进程活跃度巡检。
@@ -1254,6 +1275,7 @@ pub fn run() {
             task_log,
             run_doctor,
             stall_scan,
+            failure_signatures,
             diagnose_task,
             usage_daily,
             git_commits,

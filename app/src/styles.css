@@ -1096,3 +1096,38 @@ html[data-density="loose"] .trow{padding-top:11px;padding-bottom:11px}
 .stallhead .stpill.warn{color:#fff;background:#b9821f;border-color:#b9821f}
 .stallhead .stpill.ok{color:#2f7a4b;border-color:color-mix(in srgb,#2f7a4b 40%,transparent)}
 .stallhead .sbtn{margin-left:auto}
+
+/* ---------- 失败指纹聚类（FlowLens-46） ---------- */
+.focusbtn[hidden]{display:none}
+.focusbtn{background:var(--card,rgba(0,0,0,.04));border-color:var(--st-blocked);color:var(--foreground)}
+.fsmeta{padding:4px 14px 8px;font-size:12px;color:var(--muted-foreground)}
+.fsrow{padding:8px 14px;border-top:1px solid var(--border)}
+.fsrow:hover{background:rgba(127,127,127,.06)}
+.fshead{display:flex;align-items:center;gap:8px;font-size:12px}
+.fsig{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;padding:1px 6px;border-radius:5px;background:rgba(127,127,127,.14);color:var(--foreground)}
+.fscnt{font-weight:700;color:var(--st-blocked)}
+.fsout{color:var(--muted-foreground)}
+.fstime{margin-left:auto;color:var(--muted-foreground);white-space:nowrap}
+.fssample{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;line-height:1.5;margin-top:4px;padding:4px 8px;border-radius:6px;background:rgba(127,127,127,.08);color:var(--foreground);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fsacts{display:flex;align-items:center;gap:6px;margin-top:6px;flex-wrap:wrap}
+.fschips{display:inline-flex;flex-wrap:wrap;gap:4px;margin-left:4px}
+.fchip{font-size:11px;padding:1px 6px;border-radius:5px;border:1px solid var(--border);background:transparent;color:var(--muted-foreground);cursor:pointer}
+.fchip:hover{color:var(--foreground);border-color:var(--st-running)}
+.fsmore{font-size:11px;color:var(--muted-foreground)}
+.fssec .sbtn + .sbtn{margin-left:6px}
+
+/* ---------- 顶栏分组重排（2026-12-21）---------- */
+.topbar{gap:8px}
+.topbar .tgrp{display:flex;align-items:center;gap:2px;padding:2px;border:1px solid var(--border);border-radius:10px;background:color-mix(in srgb,var(--foreground) 3%,transparent);flex:0 0 auto}
+.topbar .tgrp > *{border-color:transparent!important;background:transparent;box-shadow:none}
+.topbar .tgrp > *:hover{background:color-mix(in srgb,var(--foreground) 8%,transparent)}
+.topbar .tgrp > .iconbtn{width:28px;height:26px;border-radius:7px}
+.topbar .tgrp > .livebtn{padding:3px 7px;border-radius:7px}
+.topbar .tgrp > .livebtn.active,.topbar .tgrp > .livebtn.hasunread{background:rgba(81,105,124,.12);border-color:transparent!important}
+.topbar .tgrp > .wbtn{padding:3px 6px;position:relative}
+.topbar .wbtn .star{color:var(--text-3);font-size:13px;font-weight:400}
+.topbar .wbtn.has-watch .star{color:var(--brand)}
+.topbar .wbtn .wb{margin-left:2px}
+.topbar .tgrp > .connbtn{border-radius:7px}
+.upd .updsep{opacity:.5;margin:0 1px}
+@media (max-width:1400px){.topbar .tgrp > .connbtn b{display:none}}

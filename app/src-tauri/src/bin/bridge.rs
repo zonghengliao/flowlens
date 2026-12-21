@@ -6,7 +6,7 @@
 //! 只实现只读命令（与 lib.rs 的 `#[tauri::command]` 同名同参）；写命令一律返回错误，
 //! 这样走查脚本不可能改到真实看板数据。窗口 / 托盘 / 通知类副作用命令做空操作桩。
 use flowlens_lib::{
-    doctor, gitinfo, harness_status, hermes, live, models, settings, stall, tasklog, usage,
+    doctor, failsig, gitinfo, harness_status, hermes, live, models, settings, stall, tasklog, usage,
 };
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
@@ -106,6 +106,10 @@ fn dispatch(cmd: &str, a: &Value) -> Result<Value, String> {
                 .map(|x| x as i64)
                 .unwrap_or(stall::STALL_DEFAULT_SECS);
             to_val(&stall::scan(&board, slow, st)?)
+        }
+        "failure_signatures" => {
+            let board = arg_str(a, "board").ok_or("缺少 board")?;
+            to_val(&failsig::scan(&board)?)
         }
         "usage_daily" => {
             let board = arg_str(a, "board").ok_or("缺少 board")?;

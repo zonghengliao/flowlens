@@ -157,8 +157,20 @@ await step('启动：加载看板与流程图节点', async () => {
   const cost = await text('#costChip');
   must(nodes > 0, '流程图没有节点');
   must(crumb.length > 0, '面包屑为空');
+  const tb = await page.evaluate(() => {
+    const t = document.querySelector('.topbar');
+    const ids = ['overview', 'costChip', 'liveBtn', 'alertBtn', 'watchBtn', 'pollBtn', 'refreshBtn', 'islandBtn', 'connBtn', 'helpBtn', 'themeBtn'];
+    const hidden = ids.filter(id => { const el = document.getElementById(id); return !el || !el.getBoundingClientRect().width; });
+    const grp = [...t.querySelectorAll('.tgrp')].map(g => Math.round(g.getBoundingClientRect().width));
+    const kids = [...t.children].filter(c => getComputedStyle(c).display !== 'none');
+    const rowBottom = Math.max(...kids.map(c => c.getBoundingClientRect().bottom));
+    return { overflow: t.scrollWidth - t.clientWidth, h: Math.round(t.getBoundingClientRect().height), hidden, grp, wrap: Math.round(rowBottom) > Math.round(62 + t.getBoundingClientRect().top) };
+  });
+  must(tb.overflow <= 1, '顶栏横向溢出 ' + tb.overflow + 'px');
+  must(!tb.hidden.length, '顶栏关键控件没显示：' + tb.hidden.join(','));
+  must(tb.grp.length === 2, '顶栏分组数量不对');
   await shot('01-flow');
-  return { nodes, crumb, src, costChip: cost };
+  return { nodes, crumb, src, costChip: cost, topbar: tb };
 });
 
 await step('视图：时间线', async () => {
@@ -368,6 +380,37 @@ await step('卡死雷达：体检面板区块 + 打开清单 + 阈值保存', as
   await click('#stallX');
   await page.waitForSelector('#stallMask', { state: 'hidden', timeout: 5000 });
   return { sec, body, sub, saved };
+});
+
+await step('失败指纹：体检面板区块 + 重新聚类 + 聚焦/复制（有样本时）', async () => {
+  await page.waitForSelector('#fsBox', { timeout: 15000 });
+  await page.waitForFunction(() => {
+    const b = document.querySelector('#fsBox');
+    return b && !b.textContent.includes('正在聚类');
+  }, null, { timeout: 15000 });
+  const rows = await page.$$('#fsBox .fsrow');
+  await click('#fsRefresh');
+  await page.waitForFunction(() => {
+    const b = document.querySelector('#fsBox');
+    return b && !b.textContent.includes('正在聚类');
+  }, null, { timeout: 15000 });
+  const sec = (await text('#fsBox')).slice(0, 140).replace(/\n/g, ' ');
+  let focused = null, copied = null;
+  if (rows.length) {
+    const first = await text('#fsBox .fsrow');
+    must(/[0-9a-f]{8}/.test(first) && first.includes('×'), '失败指纹行缺指纹/次数：' + first.slice(0, 80));
+    await click('#fsBox .fsrow [data-ffocus]');
+    await page.waitForSelector('#focusBtn:not([hidden])', { timeout: 5000 });
+    focused = await text('#focusBtn');
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('#focusBtn', { state: 'hidden', timeout: 5000 }).catch(() => {});
+    await page.evaluate(() => window.__flow.openInsights());
+    await page.waitForSelector('#fsBox .fsrow', { timeout: 8000 });
+    await click('#fsBox .fsrow [data-fcopy]');
+    copied = await page.evaluate(() => (document.querySelector('#toast') || {}).textContent || '');
+  }
+  await shot('06c-failsig');
+  return { rows: rows.length, sec, focused, copied };
 });
 
 await step('项目体检：重新巡检按钮', async () => {

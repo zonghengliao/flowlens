@@ -38,6 +38,7 @@ import {
 } from './links.js';
 import { aiModelOptions, aiSummaryArgs, aiBriefAllowed } from './aibrief.js';
 import { stallSummary, stallChipText, stallTone, stallLevelLabel, stallMeta, stallRecoverCmd, stallPrefsGet, stallPrefsSet, fmtAge } from './stall.js';
+import { sigSummary, sigCopyText, sigOutcomeLabel, sigAgo } from './errorsig.js';
 
 /* ---------- tiny dom helpers ---------- */
 const $ = (s, r) => (r || document).querySelector(s);
@@ -2461,7 +2462,7 @@ function bind() {
       else if (e.key === 'Enter') { e.preventDefault(); palRun(); }
       return;
     }
-    if (e.key === 'Escape') { if (LKC) closeLkPop(); else if (!$('#palMask').hidden) closePalette(); else if (!$('#allBoardsMask').hidden) closeAllBoards(); else if (!$('#newBoardMask').hidden) closeNewBoard(); else if (!$('#newProjectMask').hidden) closeNewProject(); else if (!$('#newMask').hidden) closeNewTask(); else if (!$('#stallMask').hidden) closeStall(); else if (!$('#insightMask').hidden) closeInsights(); else if (!$('#alertMask').hidden) closeAlerts(); else if (!$('#portMask').hidden) closePortfolio(); else if (!$('#gsMask').hidden) closeGlobalSearch(); else if (!$('#watchMask').hidden) closeWatch(); else if (!$('#viewMask').hidden) closeSaveView(); else if (!$('#helpMask').hidden) closeHelp(); else if (!$('#connMask').hidden) closeConn(); else if ($('#filterPop') && !$('#filterPop').hidden) closeFilterPop(); else if (menuEl) closeMenu(); else closeDrawer(); }
+    if (e.key === 'Escape') { if (LKC) closeLkPop(); else if (!$('#palMask').hidden) closePalette(); else if (!$('#allBoardsMask').hidden) closeAllBoards(); else if (!$('#newBoardMask').hidden) closeNewBoard(); else if (!$('#newProjectMask').hidden) closeNewProject(); else if (!$('#newMask').hidden) closeNewTask(); else if (!$('#stallMask').hidden) closeStall(); else if (!$('#insightMask').hidden) closeInsights(); else if (!$('#alertMask').hidden) closeAlerts(); else if (!$('#portMask').hidden) closePortfolio(); else if (!$('#gsMask').hidden) closeGlobalSearch(); else if (!$('#watchMask').hidden) closeWatch(); else if (!$('#viewMask').hidden) closeSaveView(); else if (!$('#helpMask').hidden) closeHelp(); else if (!$('#connMask').hidden) closeConn(); else if ($('#filterPop') && !$('#filterPop').hidden) closeFilterPop(); else if (menuEl) closeMenu(); else if (!clearFocus()) closeDrawer(); }
     else if (e.key === '?') { openHelp(); }
     else if (e.key === 'g' || e.key === 'G') { openGlobalSearch(); }
     else if (e.key === 'w' || e.key === 'W') { openWatch(); }
@@ -2481,6 +2482,7 @@ function bind() {
   });
   window.addEventListener('resize', () => { applyView(); });
   /* 回到窗口时补一帧；暂停自动刷新期间不抢跑（仍可点 ⟳ 立即刷新） */
+  const fbtn = $('#focusBtn'); if (fbtn) fbtn.addEventListener('click', () => clearFocus());
   window.addEventListener('focus', () => { if (!isPollPaused(st.pollMs)) { poll(true); pollLive(); pollStall(true); } });
 }
 function matchNode(n, q) {
@@ -2494,13 +2496,31 @@ function applySearch() {
     if (!n) continue;
     if (n.agg) { el.classList.remove('dim'); continue; }
     const hit = matchNode(n, st.q);
-    el.classList.toggle('dim', !hit);
+    el.classList.toggle('dim', !hit || (!!FOCUS && !FOCUS.ids.has(id)));
     if (st.q && hit) hits++;
   }
   const qc = $('#qCount');
   if (qc) { qc.textContent = st.q ? String(hits) : ''; qc.classList.toggle('none', !!st.q && !hits); }
   if (st.view === 'timeline') renderTimeline();
   if (st.view === 'table') renderTableView();
+}
+/** 失败指纹聚焦（FlowLens-46）：淡化不属于这一组指纹的节点，Esc 或点顶栏 chip 清除。 */
+let FOCUS = null;
+function focusFailGroup(sig, taskIds, label) {
+  FOCUS = { sig: sig, ids: new Set(taskIds || []) };
+  const b = $('#focusBtn');
+  if (b) { b.hidden = !FOCUS; if (FOCUS) { b.textContent = '聚焦 ' + (sig || '') + ' ×' + FOCUS.ids.size + ' ✕'; b.title = label || ''; } }
+  applySearch();
+  const n = D && D.nodes.find(x => FOCUS.ids.has(x.id) && !nodeHiddenByFilter(x));
+  if (n) { closeInsights(); jumpToNode(n.id); return true; }
+  return false;
+}
+function clearFocus() {
+  if (!FOCUS) return false;
+  FOCUS = null;
+  const b = $('#focusBtn'); if (b) b.hidden = true;
+  applySearch();
+  return true;
 }
 function jumpFirstMatch() {
   if (!st.q || !D) return;
@@ -2677,6 +2697,7 @@ async function refreshNow() {
   const ok = await poll(true);
   await pollLive();
   await pollStall(true);
+  await pollFailsig(true);
   toast(ok ? '已刷新' : '刷新失败：保留上一帧');
   return ok;
 }
@@ -4371,6 +4392,88 @@ function openStall() {
   pollStall(true);
 }
 function closeStall() { const m = $('#stallMask'); if (m) m.hidden = true; }
+/* ---------- 失败指纹聚类（FlowLens-46，只读） ---------- */
+let FAILSIG = null, FAILSIG_BOARD = '', failsigBusy = false;
+function failsigEmptyHint() {
+  if (!isTauri) return '失败指纹需要本机 Hermes 看板（当前在浏览器预览里）';
+  if (CUR_MODE === 'remote') return '失败指纹只在本机模式可用（远程模式只读看板概览）';
+  return '';
+}
+function failsigInnerHtml() {
+  const hint = failsigEmptyHint();
+  if (hint) return '<div class="iempty">' + esc(hint) + '</div>';
+  const R = FAILSIG;
+  if (!R) return '<div class="iempty">正在聚类…</div>';
+  if (R.err) return '<div class="iempty">' + esc(R.err) + '</div>';
+  const gs = R.groups || [];
+  if (!gs.length) return '<div class="iempty">暂无失败指纹（失败 run ' + (R.totalRuns || 0) + ' 条）</div>';
+  const nowS = Math.floor(Date.now() / 1000);
+  let h = '<div class="fsmeta">' + esc(sigSummary(R)) + (R.unparsed ? ' · ' + R.unparsed + ' 条没找到错误行' : '') + '</div>';
+  gs.slice(0, 8).forEach(g => {
+    const tids = (g.tasks || []).map(t => t.taskId);
+    const chips = (g.tasks || []).slice(0, 8).map(t => '<button class="fchip" data-fjump="' + esc(t.taskId) + '" title="' + esc(t.title || t.taskId) + '">' + esc(t.taskId) + '</button>').join('');
+    h += '<div class="fsrow" data-fsig="' + esc(g.sig) + '">' +
+      '<div class="fshead"><span class="fsig">' + esc(g.sig) + '</span><span class="fscnt">×' + g.count + '</span>' +
+      '<span class="fsout">' + esc(sigOutcomeLabel(g.outcomes)) + '</span><span class="fstime">最近 ' + esc(sigAgo(Math.max(0, nowS - (g.lastSeen || 0)))) + '</span></div>' +
+      '<div class="fssample" title="' + esc(g.sample) + '">' + esc(g.sample) + '</div>' +
+      '<div class="fsacts"><button class="sbtn fsgo" data-ffocus="' + esc(g.sig) + '">聚焦这组任务</button>' +
+      '<button class="sbtn" data-fcopy="' + esc(g.sig) + '">复制给 AI</button>' +
+      '<span class="fschips">' + chips + ((g.tasks || []).length > 8 ? '<span class="fsmore">等 ' + g.tasks.length + ' 个</span>' : '') + '</span></div></div>';
+  });
+  return h;
+}
+function failsigSectionHtml() {
+  const hint = failsigEmptyHint();
+  if (hint) return '';
+  return '<div class="isec fssec"><h4>失败指纹 <em>同错归并 · 点指纹聚焦看板</em>' +
+    '<button class="sbtn" id="fsCopyAll" title="复制前 5 类指纹 + 样例 + 涉及任务给 AI 诊断">复制 Top5</button>' +
+    '<button class="sbtn" id="fsRefresh" title="重新扫描失败 run">重新聚类</button></h4>' +
+    '<div id="fsBox">' + failsigInnerHtml() + '</div></div>';
+}
+function bindFailsigBox() {
+  $$('#fsBox [data-fjump]').forEach(x => x.addEventListener('click', (ev) => { ev.stopPropagation(); const id = x.dataset.fjump; closeInsights(); jumpToNode(id); }));
+  $$('#fsBox [data-fcopy]').forEach(x => x.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    const g = ((FAILSIG && FAILSIG.groups) || []).find(z => z.sig === x.dataset.fcopy);
+    if (!g) return;
+    copyText(sigCopyText({ totalRuns: g.count, groups: [g] }, 1)).then(() => toast('已复制指纹样例与涉及任务')).catch(e => toast('复制失败：' + msgOf(e)));
+  }));
+  $$('#fsBox [data-ffocus]').forEach(x => x.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    const g = ((FAILSIG && FAILSIG.groups) || []).find(z => z.sig === x.dataset.ffocus);
+    if (!g) return;
+    const all = (g.tasks || []).map(t => t.taskId);
+    const ids = all.filter(id => NM.has(id));
+    if (!all.length) { toast('这组指纹没有关联任务'); return; }
+    const jumped = focusFailGroup(g.sig, ids.length ? ids : all, g.sample || '');
+    toast(ids.length ? ('已聚焦 ' + ids.length + ' 个同错任务（Esc 清除）') : ('这组任务已不在当前项目里，看板里没有可定位的节点'));
+  }));
+}
+function paintFailsig() {
+  const box = $('#fsBox');
+  if (box) { box.innerHTML = failsigInnerHtml(); bindFailsigBox(); }
+}
+async function pollFailsig(force) {
+  if (!isTauri || CUR_MODE === 'remote' || !st.board) { FAILSIG = null; paintFailsig(); return; }
+  if (FAILSIG_BOARD !== st.board) { FAILSIG = null; FAILSIG_BOARD = st.board; }
+  if (failsigBusy) return;
+  if (!force && FAILSIG) return;
+  failsigBusy = true;
+  if (!FAILSIG) paintFailsig();
+  try { FAILSIG = await invoke('failure_signatures', { board: st.board }); }
+  catch (e) { FAILSIG = { totalRuns: 0, parsed: 0, unparsed: 0, groups: [], err: msgOf(e) }; }
+  failsigBusy = false;
+  paintFailsig();
+}
+function bindFailsigUi() {
+  bindFailsigBox();
+  const a = $('#fsCopyAll'); if (a) a.addEventListener('click', () => {
+    const t = sigCopyText(FAILSIG, 5);
+    if (!t) { toast('暂无失败指纹可复制'); return; }
+    copyText(t).then(() => toast('已复制前 5 类失败指纹')).catch(e => toast('复制失败：' + msgOf(e)));
+  });
+  const r = $('#fsRefresh'); if (r) r.addEventListener('click', () => { FAILSIG = null; pollFailsig(true); });
+}
 function openTaskTab(id, tab) {
   if (!NM.has(id)) { toast('当前项目里没有任务 ' + id); return; }
   selectNode(id);
@@ -4499,6 +4602,7 @@ function openInsights() {
   h += trendSectionHtml(T, C, BL);
   h += costTrendSectionHtml();
   h += stallSectionHtml();
+  h += failsigSectionHtml();
   h += doctorSectionHtml();
   h += chainSectionHtml(D);
   h += '<div class="isec"><h4>负责人负载 <em>' + T.owners.length + ' 人</em></h4>' + (T.owners.length
@@ -4539,9 +4643,11 @@ function openInsights() {
   bindAiBrief();
   bindDoctorUi();
   bindStallUi();
+  bindFailsigUi();
   loadDoctor();
   loadCostTrend();
   pollStall(true);
+  pollFailsig(true);
   lastInsights = I;
   $$('#insightBody [data-tdays]').forEach(b => b.addEventListener('click', () => {
     const want = Number(b.dataset.tdays) === 30 ? 30 : 7;
@@ -4600,5 +4706,5 @@ function copyText(text) {
   });
 }
 
-window.__flow = { st: st, L: () => L, fit: fit, selectNode: selectNode, relayout: relayout, focusRunning: focusRunning, poll: poll, pollNow: refreshNow, poller: poller, openPollMenu: openPollMenu, exportPng: exportPng, exportSvgDiagram: exportSvgDiagram, exportMarkdownReport: exportMarkdownReport, exportMermaidDiagram: exportMermaidDiagram, exportCsvTable: exportCsvTable, exportHtmlReport: exportHtmlReport, openInsights: openInsights, closeInsights: closeInsights, openAlerts: openAlerts, openStall: openStall, closeStall: closeStall, pollStall: pollStall, openPortfolio: openPortfolio, jumpToNode: jumpToNode, setMinimap: setMinimap, setView: setView, renderTimeline: renderTimeline, setLayout: setLayout, generateBrief: generateBrief, maybeAutoBrief: maybeAutoBrief, lkState: () => ({ dragging: !!LK, pop: LKC ? { kind: LKC.kind, parent: LKC.parent, child: LKC.child, busy: LKC.busy, err: LKC.err } : null }), get data() { return D; } };
+window.__flow = { st: st, L: () => L, fit: fit, selectNode: selectNode, relayout: relayout, focusRunning: focusRunning, poll: poll, pollNow: refreshNow, poller: poller, openPollMenu: openPollMenu, exportPng: exportPng, exportSvgDiagram: exportSvgDiagram, exportMarkdownReport: exportMarkdownReport, exportMermaidDiagram: exportMermaidDiagram, exportCsvTable: exportCsvTable, exportHtmlReport: exportHtmlReport, openInsights: openInsights, closeInsights: closeInsights, openAlerts: openAlerts, openStall: openStall, closeStall: closeStall, pollStall: pollStall, pollFailsig: pollFailsig, focusFailGroup: focusFailGroup, clearFocus: clearFocus, openPortfolio: openPortfolio, jumpToNode: jumpToNode, setMinimap: setMinimap, setView: setView, renderTimeline: renderTimeline, setLayout: setLayout, generateBrief: generateBrief, maybeAutoBrief: maybeAutoBrief, lkState: () => ({ dragging: !!LK, pop: LKC ? { kind: LKC.kind, parent: LKC.parent, child: LKC.child, busy: LKC.busy, err: LKC.err } : null }), get data() { return D; } };
 boot();
