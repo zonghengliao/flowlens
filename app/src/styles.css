@@ -1241,3 +1241,13 @@ body:has(.drawer.open) .rpside{right:402px}
 .ahrow .ahtxt{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ahrow button{flex:none}
 .ahits .ahempty{font-size:11.5px;color:var(--muted-foreground);padding:6px 2px}
+
+/* FlowLens-53：设置页简报生成历史 */
+.bfhist{margin-top:6px}
+.bfhist:empty{display:none}
+.wksec .sdeltas{display:flex;flex-wrap:wrap;gap:6px}
+.bfhist{display:flex;flex-wrap:wrap;gap:5px;align-items:flex-start}
+.bfhist .bhitem{flex:0 1 auto;max-width:100%}
+.bfhist .bhitem summary{cursor:pointer;font-size:11px;color:var(--text-2);padding:2px 7px;border-radius:999px;background:var(--subtle)}
+.bfhist .bhitem[open]{flex-basis:100%}
+.bfhist .bhitem pre{margin:6px 0 0;padding:8px 10px;max-height:260px;overflow:auto;font-size:11px;line-height:1.5;white-space:pre-wrap;background:var(--subtle);border-radius:8px}

@@ -47,6 +47,7 @@ import { QUERY_TARGETS, queryTemplates, queryTemplate, querySummary, queryErrorT
 import { parseSearch, matchSearch, searchSummary, searchSuggest } from './searchops.js';
 import { auditSummary, auditRow, auditCsv, auditCsvName } from './audit.js';
 import { parseHits, appendHits, hitRuleLabel, repushText, HITS_KEY } from './rulehist.js';
+import { BRIEF_HIST_KEY, BRIEF_HIST_MAX, BRIEF_TEXT_MAX, weekCompare, parseBriefHist, pushBriefHist, briefHistText } from './weekcmp.js';
 
 /* ---------- tiny dom helpers ---------- */
 const $ = (s, r) => (r || document).querySelector(s);
@@ -3521,6 +3522,8 @@ function fillUiForm() {
 /* 配置只存浏览器本机 fl.brief（不含凭据）；上次生成记录存 fl.brief.last；远程模式只读，整块不显示 */
 let BRIEF = parseBrief(localStorage.getItem(BRIEF_KEY));
 let BRIEF_LAST = parseBriefLast(localStorage.getItem(BRIEF_LAST_KEY));
+let BRIEF_HIST = [];
+try { BRIEF_HIST = parseBriefHist(localStorage.getItem(BRIEF_HIST_KEY)); } catch (e) { BRIEF_HIST = []; }
 let briefBusy = false, briefLastMinute = -1;
 function briefSectionAllowed() { return CUR_MODE !== 'remote' && connMode !== 'remote'; }
 function syncBriefVisibility() {
@@ -3548,6 +3551,17 @@ function renderBriefLast() {
   el.textContent = briefLastText(BRIEF_LAST);
   el.title = el.textContent + '（到点后每分钟检查一次：当天 / 本周一已生成过就不再生成）';
 }
+/* 简报生成历史（FlowLens-53）：最近 BRIEF_HIST_MAX 条，只存本机 localStorage fl.brief.hist */
+function saveBriefHist() {
+  try { localStorage.setItem(BRIEF_HIST_KEY, JSON.stringify(BRIEF_HIST)); } catch (e) { /* 历史写不进不影响本次生成 */ }
+}
+function renderBriefHist() {
+  const el = $('#bfHist'); if (!el) return;
+  if (!BRIEF_HIST.length) { el.innerHTML = '<span class="iempty">还没有简报历史（每次生成会记一条，最多 ' + BRIEF_HIST_MAX + ' 条）</span>'; return; }
+  el.innerHTML = '<span>历史</span>' + BRIEF_HIST.map(r => r.text
+    ? '<details class="bhitem"><summary title="' + esc((r.board || '') + ' / ' + (r.project || '') + (r.path ? ' · ' + r.path : '')) + '">' + esc(briefHistText(r)) + '</summary><pre>' + esc(r.text) + '</pre></details>'
+    : '<span class="shitem" title="' + esc((r.board || '') + ' / ' + (r.project || '') + (r.path ? ' · ' + r.path : '')) + '">' + esc(briefHistText(r)) + '</span>').join('');
+}
 function briefFormDraft() {
   return {
     enabled: !!($('#bfEnabled') && $('#bfEnabled').checked),
@@ -3565,10 +3579,12 @@ function fillBriefForm(cfg) {
   if (ps) ps.checked = c.push;
   bfMsg('', null);
   renderBriefLast();
+  renderBriefHist();
 }
 function loadBriefForm() {
   try { BRIEF = parseBrief(localStorage.getItem(BRIEF_KEY)); } catch (e) { BRIEF = normalizeBrief(null); }
   try { BRIEF_LAST = parseBriefLast(localStorage.getItem(BRIEF_LAST_KEY)); } catch (e) { BRIEF_LAST = parseBriefLast(null); }
+  try { BRIEF_HIST = parseBriefHist(localStorage.getItem(BRIEF_HIST_KEY)); } catch (e) { BRIEF_HIST = []; }
   fillBriefForm(BRIEF);
 }
 function saveBriefCfg() {
@@ -3626,6 +3642,16 @@ async function generateBrief(trigger) {
     }
     BRIEF_LAST = recordBrief(BRIEF_LAST, BRIEF, nowMs, { path: String(path || '') });
     try { localStorage.setItem(BRIEF_LAST_KEY, JSON.stringify(BRIEF_LAST)); } catch (e) { /* 记录写不进也不影响文件已落盘 */ }
+    /* FlowLens-53：每次生成记一条本机历史（fl.brief.hist，最多 BRIEF_HIST_MAX 条），供设置页回看 */
+    BRIEF_HIST = pushBriefHist(BRIEF_HIST, {
+      at: nowMs, trigger: manual ? 'manual' : 'auto', freq: BRIEF.freq,
+      board: D.board || st.board || '', project: (D.project && D.project.name) || '',
+      path: String(path || ''), text: String(md || '').slice(0, BRIEF_TEXT_MAX),
+      total: I.total, done: I.done, running: I.runningCount, blocked: I.blockedCount,
+      costUsd: Math.round(sumCostUsd(D.nodes || []) * 100) / 100
+    });
+    saveBriefHist();
+    renderBriefHist();
     const hm = ((d => (d.getHours() < 10 ? '0' : '') + d.getHours() + ':' + (d.getMinutes() < 10 ? '0' : '') + d.getMinutes())(new Date(nowMs)));
     const status = (BRIEF.push && !pushed) ? '简报 ' + hm + ' · 推送失败' : ('简报 ' + hm + (pushed ? ' · 已推送' : ''));
     briefHint('✓ ' + status, BRIEF.push && !pushed);
@@ -3910,6 +3936,9 @@ async function boot() {
     } else if (e.key === BRIEF_LAST_KEY) {
       BRIEF_LAST = parseBriefLast(e.newValue);
       renderBriefLast();
+    } else if (e.key === BRIEF_HIST_KEY) {
+      BRIEF_HIST = parseBriefHist(e.newValue);
+      renderBriefHist();
     }
   });
   if (window.__HF_DEBUG) window.__liveDebug = { pad: livePad, selected: () => st.selected, live: () => LIVE, mode: () => st.mode };
@@ -4846,6 +4875,26 @@ function chainSectionHtml(data) {
   return h;
 }
 
+/* FlowLens-53：体检弹窗「本周 vs 上周」——吞吐 / 积压 / 成本（纯函数 weekCompare，口径见 weekcmp.js） */
+function weekSectionHtml(flow, nowMs) {
+  const R = weekCompare(flow && flow.nodes, nowMs);
+  const md = ms => { const d = new Date(ms); return (d.getMonth() + 1) + '-' + d.getDate(); };
+  const usd = v => '¥' + (Number(v) || 0).toFixed(2);
+  const numD = (d, unit) => (d > 0 ? '+' : '') + d + (unit || '');
+  const one = (label, a, b, delta, text, lowerBetter) => {
+    const good = delta === 0 ? '' : ((lowerBetter ? delta < 0 : delta > 0) ? 'good' : 'bad');
+    return '<span class="sdelta ' + good + '" title="' + esc(label + '：本周 ' + text.cur + ' · 上周 ' + text.prev) + '">' + esc(label + ' ' + text.cur + ' vs ' + text.prev + '（' + text.delta + '）') + '</span>';
+  };
+  let h = '<div class="isec wksec"><h4>本周 vs 上周 <em>本周 ' + md(R.window.thisFrom) + ' 起 · 上周 ' + md(R.window.lastFrom) + '～' + md(R.window.lastTo) + '</em></h4>';
+  h += '<div class="sdeltas">';
+  h += one('吞吐', R.throughput.cur, R.throughput.prev, R.throughput.delta, { cur: R.throughput.cur + ' 个完成', prev: R.throughput.prev + ' 个完成', delta: numD(R.throughput.delta, ' 个') }, false);
+  h += one('积压', R.backlog.cur, R.backlog.prev, R.backlog.delta, { cur: R.backlog.cur + ' 个未完成', prev: R.backlog.prev + ' 个未完成', delta: numD(R.backlog.delta, ' 个') }, true);
+  h += one('成本', R.cost.cur, R.cost.prev, R.cost.delta, { cur: usd(R.cost.cur), prev: usd(R.cost.prev), delta: (R.cost.delta > 0 ? '+' : R.cost.delta < 0 ? '-' : '') + usd(Math.abs(R.cost.delta)) }, true);
+  h += '</div>';
+  h += '<div class="iempty">吞吐＝窗口内完成的任务数；积压＝现在 vs 上周日 23:59 仍未完成的任务数；成本＝窗口内完成任务的 usage 费用（只算本机有记录的任务）。</div></div>';
+  return h;
+}
+
 function openInsights() {
   if (!D) { toast('数据还没加载好'); return; }
   closeMenu();
@@ -4881,6 +4930,7 @@ function openInsights() {
     h += '<div class="snaphist"><span>历史</span>' + hist.map(s => '<span class="shitem" title="' + esc(s.done + '/' + s.total + ' 完成 · ' + s.running + ' 执行 · ' + s.blocked + ' 阻塞') + '">' + esc(rel(s.ts)) + ' · ' + s.done + '/' + s.total + '</span>').join('') + '</div>';
   }
   h += '</div>';
+  h += weekSectionHtml(D, Date.now());
   h += '<div class="igrid">';
   h += '<div class="itile' + (I.pct >= 100 ? ' ok' : '') + '"><label>完成率</label><b>' + I.pct + '%</b><small>' + I.done + ' / ' + I.total + ' 已完成 · 待审 ' + I.review + '</small></div>';
   h += '<div class="itile"><label>平均交付耗时</label><b>' + (I.avgDur != null ? fsDur(I.avgDur) : '—') + '</b><small>已完成且含起止时间的任务</small></div>';
@@ -5241,6 +5291,7 @@ function bindQueryUi() {
 window.__flow = { st: st, L: () => L, fit: fit, selectNode: selectNode, relayout: relayout, focusRunning: focusRunning, poll: poll, pollNow: refreshNow, poller: poller, openPollMenu: openPollMenu, exportPng: exportPng, exportSvgDiagram: exportSvgDiagram, exportMarkdownReport: exportMarkdownReport, exportMermaidDiagram: exportMermaidDiagram, exportCsvTable: exportCsvTable, exportHtmlReport: exportHtmlReport, openInsights: openInsights, closeInsights: closeInsights, openAlerts: openAlerts, openStall: openStall, closeStall: closeStall, pollStall: pollStall, pollFailsig: pollFailsig, focusFailGroup: focusFailGroup, clearFocus: clearFocus, openPortfolio: openPortfolio, jumpToNode: jumpToNode, setMinimap: setMinimap, setView: setView, renderTimeline: renderTimeline, setLayout: setLayout, generateBrief: generateBrief, maybeAutoBrief: maybeAutoBrief, replay: { enter: enterReplay, exit: exitReplay, seek: replaySeek, toggle: replayToggle, timeline: () => RP.timeline, snap: () => RP.snap, state: () => ({ on: RP.on, t: RP.t, playing: RP.playing, speed: RP.speed, min: RP.range.min, max: RP.range.max, n: RP.timeline.length }) }, search: { parse: parseSearch, match: (n, q) => matchSearch(n, parseSearch(q)), summary: q => searchSummary(parseSearch(q)) },
   audit: { list: () => AUDIT_LIST, reload: loadAudit },
   hits: { list: () => HITS, clear: () => { HITS = []; saveHits(); renderHits(); }, render: renderHits, load: arr => { HITS = parseHits(arr); renderHits(); } },
+  week: { compare: () => weekCompare(D ? D.nodes : [], Date.now()), hist: () => BRIEF_HIST, pushHist: rec => { BRIEF_HIST = pushBriefHist(BRIEF_HIST, rec); saveBriefHist(); renderBriefHist(); return BRIEF_HIST; }, setHist: arr => { BRIEF_HIST = parseBriefHist(arr); saveBriefHist(); renderBriefHist(); return BRIEF_HIST; } },
   perf: {
     measure: d => { const t0 = performance.now(); apply(d, true); const ms = performance.now() - t0; return { ms: Math.round(ms * 10) / 10, vis: (L.vis || []).length, bigAgg: (L.bigAgg || 0), collapsed: (L.collapsed || 0) }; },
     state: () => ({ total: D ? D.nodes.length : 0, vis: (L.vis || []).length, bigAgg: (L.bigAgg || 0), collapsed: (L.collapsed || 0) })

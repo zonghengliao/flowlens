@@ -687,7 +687,18 @@ await step('设置：简报页', async () => {
   await page.waitForSelector('#paneBrief:not([hidden])', { timeout: 4000 });
   const freq = await page.locator('#bfFreq').inputValue();
   const last = await text('#bfLast');
-  return { freq, last: last.replace(/\n/g, ' ').slice(0, 60) };
+  // FlowLens-53：简报生成历史（注入一条假记录验证渲染，再还原原历史，不落残留）
+  const oldHist = await page.evaluate(() => localStorage.getItem('fl.brief.hist'));
+  await page.evaluate(() => window.__flow.week.pushHist({ at: Date.now(), trigger: 'manual', freq: 'daily', board: 'dev', project: 'FlowLens', total: 5, done: 3, costUsd: 0.5, text: '# 简报测试正文\n- 3/5 完成' }));
+  await page.waitForTimeout(150);
+  const hist = (await text('#bfHist')).replace(/\n/g, ' ');
+  must(hist.includes('手动') && hist.includes('3/5 完成'), '简报历史未渲染：' + hist);
+  const arch = await page.evaluate(() => [...document.querySelectorAll('#bfHist details.bhitem pre')].map(p => p.textContent).join('|'));
+  must(arch.includes('简报测试正文') && arch.includes('3/5 完成'), '简报正文未归档进历史：' + arch.slice(0, 80));
+  const nDet = await page.locator('#bfHist details.bhitem').count();
+  must(nDet === 1, '简报历史正文条目应为可展开 details，实际 ' + nDet);
+  await page.evaluate(old => { window.__flow.week.setHist(old ? JSON.parse(old) : []); }, oldHist);
+  return { freq, last: last.replace(/\n/g, ' ').slice(0, 60), hist: hist.slice(0, 60) };
 });
 
 await step('设置：界面页（紧凑度/字号/默认视图 生效并存 fl.ui）', async () => {
@@ -1022,6 +1033,18 @@ await step('事件页签分批渲染 + 日志增量尾读（FlowLens-52）', asy
   await click('#dClose');
   await page.waitForFunction(() => !document.querySelector('#drawer').classList.contains('open'), null, { timeout: 5000 });
   return { evBox: ev.box, evRows: ev.rows, s1: lg.s1.offset + '/' + lg.s1.size, s2: lg.s2.offset + '/' + lg.s2.size };
+});
+
+await step('周对比（FlowLens-53）：体检弹窗 本周 vs 上周 吞吐/积压/成本', async () => {
+  const r = await page.evaluate(() => { window.__flow.openInsights(); return window.__flow.week.compare(); });
+  await page.waitForSelector('#insightMask:not([hidden])', { timeout: 6000 });
+  const txt = await text('#insightBody');
+  must(txt.includes('本周 vs 上周'), '体检弹窗缺周对比区块');
+  must(txt.includes('吞吐') && txt.includes('积压') && txt.includes('成本'), '周对比缺吞吐/积压/成本三项');
+  must(r && r.throughput && r.backlog && r.cost && [r.throughput.cur, r.backlog.cur, r.cost.cur].every(Number.isFinite), 'weekCompare 返回异常：' + JSON.stringify(r));
+  await page.evaluate(() => window.__flow.closeInsights());
+  await page.waitForSelector('#insightMask', { state: 'hidden', timeout: 5000 });
+  return { tp: r.throughput.cur + ' vs ' + r.throughput.prev, bk: r.backlog.cur + ' vs ' + r.backlog.prev, cost: '¥' + r.cost.cur.toFixed(2) + ' vs ¥' + r.cost.prev.toFixed(2) };
 });
 
 const failed = results.filter(r => !r.ok);
