@@ -21,7 +21,7 @@
     <div class="spacer" data-tauri-drag-region></div>
     <div class="overview" id="overview" role="button" tabindex="0" title="项目进度 · 点击查看项目体检（I）"></div>
     <span class="costchip" id="costChip" hidden data-tauri-drag-region title="本看板任务累计 token 成本"></span>
-    <div class="upd" id="upd" data-tauri-drag-region title="默认只读；只有在「新建任务」对话框里提交时，才会经本机 Hermes 写入 kanban"><i></i><span id="srcTxt">本地只读</span> · <span id="syncTxt">同步中…</span></div>
+    <div class="upd" id="upd" data-tauri-drag-region title="默认只读；写入（新建任务 / 抽屉操作 / 拖拽依赖）仅本机模式，经本机 Hermes CLI 执行"><i></i><span id="srcTxt">本地只读</span> · <span id="syncTxt">同步中…</span></div>
     <span class="briefhint" id="briefHint" hidden data-tauri-drag-region></span>
     <button class="livebtn pollbtn" id="pollBtn" aria-pressed="false" title="刷新频率：1.5 秒 / 5 秒 / 15 秒 / 30 秒 / 暂停（点击选择，存本机 fl.poll）">
       <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
@@ -314,7 +314,7 @@
     <div class="mh">
       <div>
         <div class="mt" id="helpTitle">快捷键与操作帮助</div>
-        <div class="ms">FlowLens 流镜 · 监控 Hermes kanban 流程（默认只读，新建任务经本机 Hermes 写入）</div>
+        <div class="ms">FlowLens 流镜 · 监控 Hermes kanban 流程（默认只读，写入仅本机模式）</div>
       </div>
       <button class="mx" id="helpX" title="关闭 (Esc)">×</button>
     </div>
@@ -364,7 +364,7 @@
         <div class="krow"><kbd>新建任务</kbd><span>筛选栏「＋ 新建任务」：标题必填，可选负责人 / 项目 / 说明；提交时调用本机 Hermes 官方 kanban 命令写入并自动定位新节点。仅本地模式可用，远程模式只读</span></div>
       </div>
     </div>
-    <div class="mf"><span class="ihint">默认只读 · 仅「新建任务」经本机 Hermes 写入 · 按 ? 或 Esc 关闭</span></div>
+    <div class="mf"><span class="ihint">默认只读 · 写入（新建任务 / 抽屉操作 / 拖拽依赖 / 告警外发 / AI 周报 / 简报落盘）仅本机模式 · 按 ? 或 Esc 关闭</span></div>
   </div>
 </div>
 <div class="modal-mask" id="insightMask" hidden>

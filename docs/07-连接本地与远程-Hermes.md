@@ -24,6 +24,19 @@
   - 远程没有 `PRAGMA data_version`，轮询指纹为 `stats` 计数 + 活跃 worker + 看板计数 + 看板 `latest_event_id` 的哈希；事件号最多 20 秒拉一次 `/api/plugins/kanban/board`，任务改标题等纯文案编辑也能在约 20 秒内刷新。
   - 远程 `/api/profiles/sessions` 的 `is_active` 是 300 s 活动窗口；Hermes HTTP API 不暴露 `session_admissions`，远程无法可靠判定失败回合，故报错会话仅在本地模式显示，远程活动会话面板会明确提示「远程接口不提供失败回合明细」。
   - 项目列表来自 `projects?all_agents=true`（没有 `board_slug`），按「看板元数据 `project_id` + 该看板任务里出现的 `project_id`」过滤后再展示，不再把全部项目铺到每个看板。
+  - **远程模式只读（2026-12-21 补齐）**：所有写入 / 外发路径在远程模式一律拒绝 —— 后端 `local_write_guard` 统一报「仅本机模式支持写入」；界面上对应入口直接不渲染或报「远程模式下只读：抽屉操作只在本地模式可用」：
+
+    | 能力 | 远程模式表现 |
+    |---|---|
+    | 抽屉「操作」区（`task_action` 7 项） | 整块不渲染；强调报错拒绝 |
+    | 画布拖拽连边 / 删边（`task_link` / `task_unlink`） | 不启用 |
+    | 新建任务（`create_task` / `agent_create_task`）/ 新建项目 / 新建看板 | 不启用 |
+    | 告警 webhook 配置与推送 | 设置 → 通知区块不显示（通知是本地模式配置） |
+    | 每日 / 每周简报 | 设置 → 简报区块不显示（本地模式才自动生成） |
+    | AI 周报摘要（`ai_summary`） | 体检弹窗 AI 区块不渲染 |
+    | 抽屉 git 工作区现场（`git_info`） | 无工作区路径可取 → 显示空态、『无工作区』 |
+    | 导出 PNG / SVG / Markdown / Mermaid / CSV / HTML 报告 | **仍可用**（只写本机「下载」目录） |
+    | 任务用量 `Node.usage` | 远程看板接口不返回逐会话 token 明细，部分字段为空 → 显示空态提示 |
 
 ## 安全
 - macOS 令牌存系统 Keychain（service `dev.laoliu.flowlens.remote`，account `remote-token`），`settings.json` 只留模式与地址且权限 600；旧配置里的明文令牌在首次加载时自动迁进 Keychain。前端只拿 `hasToken`，不回显明文；不写进仓库、日志、`localStorage`。Linux/Windows 仍写配置文件。

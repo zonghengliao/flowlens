@@ -1,12 +1,12 @@
 # Contributing to FlowLens
 
-Thanks for wanting to help. FlowLens is a small, read-only desktop monitor for AI agent task boards — issues and focused pull requests are both welcome.
+Thanks for wanting to help. FlowLens is a small, read-only-by-default desktop monitor for AI agent task boards — issues and focused pull requests are both welcome.
 
 ## Ground rules
 
-- **Read-only by design.** FlowLens must never write to the data source it watches (Hermes kanban / state DBs). Any write access, "quick fix", or hidden mutation is a blocking review comment.
-- **No secrets, no personal data.** Never commit API tokens, session tokens, real task boards, home paths, or private hostnames. Tests must run against synthetic fixtures (see `app/src-tauri/tests/probe_fixture.rs`).
-- **No telemetry.** The app makes no network calls except the remote Hermes URL the user explicitly configures.
+- **Read-only by design.** FlowLens must never write to the data source it watches (Hermes kanban / state DBs) directly. The only allowed write paths go through the local Hermes CLI as an argv array (never a shell), require an explicit user action, are **local-mode only**, and must be rejected with `仅本机模式支持写入` in remote mode. Any direct database write, hidden mutation, or write reachable from remote mode is a blocking review comment.
+- **No secrets, no personal data.** Never commit API tokens, session tokens, webhook URLs, real task boards, home paths, or private hostnames. Tests must run against synthetic fixtures (see `app/src-tauri/tests/probe_fixture.rs`).
+- **No telemetry.** The app makes no network calls except the remote Hermes URL and the alert webhook URL the user explicitly configures.
 
 ## Development setup
 

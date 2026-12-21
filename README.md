@@ -13,6 +13,8 @@
 
 **同日新增（2026-12-20）**：① 主窗口「活动会话」面板——只显示**正在运行 / 报错**的会话（已完成不显示），点看板任务可定位节点；② 双形态：窗口形态 ↔ **灵动岛**（置顶悬浮、可拖到任意位置、靠近顶部自动居中吸附并避开 macOS 刘海；`flowlens --island` 可直接以灵动岛启动）。口径与验收见 `docs/06-活动会话与灵动岛.md`。
 
+**2026-12-21 收尾（FlowLens-01～27 全量交付）**：新增功能已全部写进文档（本 README「功能一览」/ [SECURITY.md](SECURITY.md) / `docs/04-路线图与验收.md` 收尾记录）。当前实测基线：前端 `node --test tests/` **272 通过 / 0 失败**，Rust `cargo test --lib` **113 通过 / 0 失败 / 3 ignored**，`cargo fmt --check` 干净，`pnpm build`（vite 37 modules）通过；`pnpm tauri build` 未在本轮重跑。
+
 ```bash
 cd app
 pnpm install            # 首装需 pnpm approve-builds 放行 esbuild（已写进 pnpm-workspace.yaml）
@@ -33,6 +35,77 @@ open index.html
 
 > 原型生成的 `flow-data.json` / `index.html` 含本机真实任务数据，已在 `.gitignore` 中排除，不随仓库发布。
 
+## 功能一览（FlowLens-01～27）
+
+> 除注明外全部**只读**：不写 Hermes 数据、不改任务状态。凡涉及写入 / 外发的入口一律**仅本机模式（local）**可用——远程模式（连远端 Hermes HTTP API）会报错拒绝并保持只读；逐条权限、落盘位置与凭据口径见 [SECURITY.md](SECURITY.md)。
+
+### 监控与视图
+
+| 能力 | 入口 / 用法 |
+|---|---|
+| 流程图 / 时间线（甘特）双视图 | 工具栏「流程图 / 时间线」切换；时间线按每个任务的创建→结束时间画条，窄屏时起止列自动换行 |
+| 布局切换 | 工具栏布局按钮在 **链式 / 分层 / 泳道 / 径向** 四种布局间切换（本机记 `fl.layout`） |
+| 关键路径常显 | 工具栏「关键路径」chip 常驻，点它高亮剩余最长依赖链（本机记 `fl.crit`） |
+| 条件筛选 | 过滤栏「筛选」：**负责人 / 优先级（>0、≥2）/ 创建时间（近 7 天、近 30 天）/ 失败次数（>0、≥2）**，可任意组合；生效时按钮带条数角标，弹层内可重置 / 清空 |
+| 保存视图 | 过滤栏 `▤ 保存视图`：按看板保存「搜索词 + 状态筛选 + 条件筛选」组合，可应用 / 覆盖 / 删除（本机存储） |
+| ⌘K 命令面板 | `⌘K`（Windows/Linux `Ctrl+K`）：12 条固定命令（流程图 / 时间线 / 体检 / 跨看板总览 / 告警 / 关注 / 搜索 / 设置 / 帮助 / 导出 / 聚焦执行中 / 适应画布）＋ 当前看板与项目的动态条目 |
+| 刷新频率控制 | 顶栏「刷新 1.5s」循环选择 1.5 / 5 / 15 / 30 秒或**暂停**（本机记 `fl.poll`）；旁边「立即刷新」手动补刷；窗口重新获焦自动补刷（暂停时不抢跑） |
+| 跨看板总览 | `O` 或菜单「项目总览」：逐项目给进度条、完成数、执行中 / 阻塞 / 待审 / 待办计数与读取失败原因，点击切到对应项目 |
+| 多窗口 | 看板 / 项目弹独立窗口（`open_board_window`：1400×900，标题 `FlowLens · <看板>`，URL 带 `?board=…&project=…&detached=1`）；各窗口自己轮询、不抢主窗状态、不自动生成简报 |
+| 灵动岛（升级） | 顶栏「灵动岛」或 `flowlens --island` 启动置顶悬浮胶囊：完成进度环（done/total）、当前执行任务标题、执行中数量、阻塞 / 报错小圆点；展开面板列执行中 / 阻塞 / 僵尸 / 报错会话 |
+| 系统托盘 | 常驻菜单「显示主窗口 / 显示·隐藏灵动岛 / 退出」，托盘标题显示 `▶ N`（执行中数量） |
+| 活动会话 / 动态与提醒 / 关注 / 全局搜索 | `L` 活动会话（只列运行中与报错、带 Harness 来源徽标）、`N` 动态与提醒中心（未读角标 + 规则命中系统通知）、`W` 跨项目关注列表、`G` 跨项目全局搜索（标题 / 编号 / 负责人） |
+
+**接口字段约定**
+
+- **`Node.usage`**（任务用量与成本）：`inputTokens / outputTokens / cacheReadTokens / cacheWriteTokens / reasoningTokens / costUsd` —— 只读汇总各 profile 的会话用量，不写回 Hermes；顶栏另有「本看板任务累计 token 成本」chip。
+- **`Node.priority`**（任务优先级）：取值 `-1000…1000`，数值越大越优先；用于条件筛选（`>0` / `≥2`）、抽屉「优先级」操作与导出列（CSV 12 列之一）。
+- 时间字段同时兼容秒级与毫秒级时间戳（`toMs`）。
+
+### 任务详情（抽屉）
+
+| 能力 | 说明 |
+|---|---|
+| 用量与成本 | 每个任务汇总 token 与美元成本（`fmtTokens` / `fmtCost(…, 4)`），标题带模型短名；远程模式或还没有会话记录时显示空态 |
+| 工作区 git 现场 | 本机只读 `git_info`：分支、HEAD 短哈希、最后提交时间与标题、未提交文件数、相对 HEAD 增删行数；四种状态 `loading / ready / error / no_workspace`，没有工作区时不调用命令；本机模式另有「打开工作区」（`file:///`） |
+| 依赖关系 | 上游 / 下游芯片（带状态色与数量），点击跳转；等待上游时列出未完成上游清单 |
+| 任务操作（**仅本机模式**） | 抽屉「操作」区 7 个动作：解除阻塞 `unblock`、重试 `promote`、阻塞 `block`（原因必填）、改派 `reassign`、改模型 `set-model`（模型下拉来自 `list_models`）、优先级 `edit --priority`、归档 `archive`（只归档，不删除）；**两段式确认**（「下一步（确认）」→「确认执行」防误写）；后端以 argv 数组调本机 `hermes kanban` CLI，不直接写 SQLite；远程模式整块不渲染，强行调用报「远程模式下只读：抽屉操作只在本地模式可用」 |
+| 画布拖拽改依赖（**仅本机模式**） | 拖节点到另一节点建立父子依赖（`task_link` → `hermes kanban link <父> <子>`），点边删除（`task_unlink` → `unlink`）；自环 / 成环 / 子任务运行中由 CLI 拒绝并翻成中文提示 |
+
+### 体检与洞察（`I`）
+
+- **瓶颈与返工聚类**：按阻塞原因聚类（`nb` 类阻塞 · `nr` 个返工任务），条目可点击定位节点。
+- **趋势**：近 **7 / 30 天**切换——吞吐柱 + 完成周期中位数 / P90 + 积压折线（当前 X 个 · 峰值 Y 个）。
+- **模型与用量**：`aggregateUsage` 汇总各任务 token 与成本；空态提示「暂无用量数据（远程模式不提供，或任务会话还没有产生 token 记录）」。
+- **AI 周报摘要（仅本机模式）**：体检弹窗「AI 周报」区块，「本机模式 · 你点按钮才会调用」——点「生成周报」才调本机 `hermes -z` 一次性问答（`ai_summary`），模型下拉与新建任务同一份清单；生成中防重入（最长约 4 分钟，显示已等秒数）、切换看板 / 项目即作废旧结果、结果只显示在弹窗（不落盘）可复制；远程模式整块不渲染。
+- **复制摘要**：文本含瓶颈原因 / 返工聚类 / 周期中位数（P90）/ 当前积压。
+
+### 导出
+
+PNG（`E`）、SVG（`⇧E`）、Markdown 快照（`⇧M`）、Mermaid（`.mmd`）、CSV 任务明细（12 列，UTF-8 BOM），以及**单文件 HTML 项目报告**（导出菜单「HTML 报告」）：
+
+- 自包含单文件：内联 CSS + 内联 SVG，**无脚本、无外链**；四段 = 概览 / 体检摘要 / 任务清单 / 流程图；所有文本全量转义，SVG 入参经净化后才内联。
+- 文件名保留中文（`FlowLens-<项目>-YYYYMMDD-HHmm.html`），落本机「下载」目录；**本机与远程模式均可用**。
+
+### 告警与简报（仅本机模式）
+
+- **告警 webhook**（设置 → 通知）：通道 **飞书 / 钉钉 / 通用 JSON**（`feishu | dingtalk | generic`），只接受 http/https 地址；支持静默时段、最小间隔（默认 300 秒）、每批最多推 3 条、同一条告警只推一次（`fl.notify.sent`）；「发送测试」走 `notify_test`。请求超时 5 秒。
+- **每日 / 每周简报**（设置 → 简报）：到点把当前项目快照拼成 Markdown，写「下载」目录 `FlowLens-简报-YYYYMMDD.md`，可选同时推 webhook（正文截 3000 字符）；频率 `daily` / `weekly`（每周一）+ `HH:MM`（默认 09:00）；到点检查跟轮询每分钟一次，独立窗口不自动生成；远程模式只读、该区块不显示。
+- **系统通知**（`system_notify`）：动态与提醒中心、自定义告警规则命中且应用不在前台时弹出。
+
+### 写入路径清单（全部仅本机模式）
+
+| 路径 | 落点 |
+|---|---|
+| 新建任务（表单 / 自然语言 Agent）、新建项目、新建看板 | 本机 `hermes kanban create` / `hermes project create` / `hermes kanban boards create` |
+| 抽屉任务操作 7 项 | 本机 `hermes kanban` 的 `unblock` / `block` / `promote` / `reassign` / `set-model` / `edit` / `archive` |
+| 画布拖拽连边 / 删边 | 本机 `hermes kanban link` / `unlink` |
+| 告警 webhook 外发 | 仅向你配置的 webhook 地址 POST（地址存本机 `settings.json`，600 权限；不写日志、不出现在错误文案里） |
+| AI 周报摘要 | 调本机 `hermes -z` 一次性问答 |
+| 简报落盘 | `~/Downloads/FlowLens-简报-YYYYMMDD.md` |
+
+以上写入全部以 **argv 数组**传参（不经 shell）、带超时（20 / 30 秒，Agent 建卡与 AI 摘要是 240 秒）、不直接写任何数据库文件；远程模式一律拒绝。逐条细节见 [SECURITY.md](SECURITY.md)。
+
 ## 文档地图
 
 | 文件 | 内容 |
@@ -48,9 +121,9 @@ open index.html
 
 ## 三句话说清
 
-- **输入**：本机 Hermes 数据目录只读直读——`kanban/boards/<board>/kanban.db`（任务、依赖边、run、事件）+ 各 profile 的 `state.db`（worker 会话里的工具调用/工作说明）。默认不写任何 Hermes 数据；唯一例外是用户在流程页「＋ 新建任务」对话框里显式提交时：表单模式经本机 Hermes 官方 CLI（`hermes kanban create --created-by flowlens`）创建；自然语言模式交给本机 Hermes Agent（仅启用 kanban 工具集、禁止改动已有任务、`--ignore-rules`）理解并用 kanban 工具创建，选用的模型来自本机 Hermes 配置（DeepSeek 官方 / 本地 Magnitude 等）。
+- **输入**：本机 Hermes 数据目录只读直读——`kanban/boards/<board>/kanban.db`（任务、依赖边、run、事件）+ 各 profile 的 `state.db`（worker 会话里的工具调用/工作说明）。默认不写任何 Hermes 数据；写入只发生在用户显式操作时（新建任务 / 项目 / 看板、抽屉任务操作、画布连线），一律经本机 Hermes 官方 CLI 走官方入口而不是直接写库：比如流程页「＋ 新建任务」对话框（快捷键 `C`）的表单模式经 `hermes kanban create --created-by flowlens` 创建，自然语言模式交给本机 Hermes Agent（仅启用 kanban 工具集、禁止改动已有任务、`--ignore-rules`）理解并创建、再用 `kanban show --json` 核实，选用的模型来自本机 Hermes 配置（DeepSeek 官方 / 本地 Magnitude 等）。完整清单见下「写入路径清单」与 [SECURITY.md](SECURITY.md)。
 - **输出**：一张依赖拓扑流程图（节点=任务卡，边=父子依赖，含已完成任务）+ 运行中节点下挂的实时执行流（命令 / 改文件 / 工作说明，状态色区分执行中·成功·失败）。
-- **边界**：只读监控为主；不派卡、不改状态、不做看板编辑器；只在流程页提供「新建任务」对话框（经本机 Hermes 创建，仅本地模式）。
+- **边界**：默认只读监控；不派卡、不做看板编辑器。写入只有一个方向——经本机 Hermes 官方 CLI（新建任务 / 项目 / 看板、抽屉任务操作、画布连线），全部**仅本机模式**、全部要你显式操作（危险动作两段确认），远程模式一律拒绝；另有 webhook 外发、AI 周报、简报落盘三条本机副作用。逐条清单见 [SECURITY.md](SECURITY.md)；远程模式下 PNG / SVG / Markdown / HTML 导出仍可用（只写本机「下载」目录）。
 
 ## 与旧项目的关系
 
@@ -59,8 +132,9 @@ open index.html
 ## 质量与测试
 
 - `app/src-tauri/tests/probe_fixture.rs` 在临时目录里搭一棵脱敏的 Hermes 数据树（看板库 + projects.db + state.db），经 `FLOWLENS_HOME` 驱动 `flowlens-probe` 做端到端断言（流程拓扑、边界/孤儿节点、执行流、活动会话、指纹、只读不落盘）。不依赖本机任何真实数据。
+- 单元测试基线（2026-12-21 实测）：前端 `cd app && node --check src/main.js && node --test tests/` → **272 passed / 0 failed**；Rust `cd app/src-tauri && cargo fmt && cargo test --lib` → **113 passed / 0 failed / 3 ignored**。前端纯函数模块（`app/src/*.js`）与 `app/tests/*.test.mjs` 一一对应。
 - GitHub Actions：前端构建 + macOS / Ubuntu / Windows 三平台 `cargo test --release --locked` + `cargo fmt --check`。
-- 安全口径见 [SECURITY.md](SECURITY.md)：只读、无遥测、令牌只落本机 600 权限文件。
+- 安全口径见 [SECURITY.md](SECURITY.md)：默认只读、无遥测、写入仅本机模式、令牌只落本机 600 权限文件（macOS 走 Keychain）。
 
 ## 参与贡献
 
@@ -68,7 +142,11 @@ open index.html
 
 ## 下一步
 
-M0–M2 与 M3 主体已落地（见 `docs/04-路线图与验收.md` 的进度清单），并已加入缩略图导航、项目体检（关键路径 / 阻塞影响面 / 数据自检 / 趋势与快照对比）、动态与提醒中心（系统通知 + 自定义规则）、跨项目总览、依赖关系面板、保存视图（搜索 + 状态筛选）、关注任务列表、跨项目全局搜索、SVG / Markdown / Mermaid / CSV 导出与前端单测。M3 剩余：macOS 签名/公证（公开分发再议）、README 截图；远程模式口径补齐、Harness 来源标注（DeepSeek / Codex / 本地模型）、轻干预（只复制命令 / 打开链接，不执行）、多项目总览合计，、三平台安装包打包工作流（`.github/workflows/bundle.yml`），以及**设置页**（顶栏「⚙ 设置」：连接 Hermes 本地/远程 + Harness 接入——Codex 会话目录只读接入、DeepSeek 模型关键词、本地模型开关，附适配器实时探测状态；不需要 API Key），并记住上次关闭前的窗口位置 / 尺寸 / 最大化状态（`window.json`），默认窗口 1560×940，以及流程页「＋ 新建任务」对话框（快捷键 C）：**表单**页签填标题 / 说明 / 负责人 / 项目，并可选模型（固定这张卡的执行模型 `--model/--provider`，默认不固定跟随负责人配置），走本机 Hermes 官方 kanban 命令；**自然语言**页签写一句话指令，可选模型，交给本机 Hermes Agent（`hermes -z -t kanban -m <模型>`）理解并创建，建完用 `kanban show --json` 核实后自动定位新节点。两个页签共用下方的**负责人 / 项目**选择并作为默认值：自然语言里点名的负责人 / 项目优先，没点名就用选择框的值；**项目框可直接输入新名字**，不匹配已有项目（id / slug / 名称）时用 `hermes project create <名字> --board <看板>` 自动新建项目并绑定看板，再用于建卡。左上角「看板」下拉支持切换看板，最下面一项「＋ 新建看板…」可填 kebab-case 标识与可选显示名称，调 `hermes kanban boards create <slug> [--name …]` 新建并自动切过去；切到没有注册项目的看板时顶部看板与项目名照常更新、画布只显示空态提示，不锁死界面，可随时切回其它看板。
+M0–M3 主体与 M4 的远程节点、轻干预、多项目总览均已落地，FlowLens-01～28 全量交付（功能清单见上「功能一览」，勾选记录见 `docs/04-路线图与验收.md`）。按现状（2026-12-21）真实剩余只有：
+
+- **M3 剩余**：macOS 签名 / 公证（公开发布二进制时再做）；README 截图。
+- **跨平台实机验收**：`.github/workflows/bundle.yml` 三平台 job 已实跑全绿（macOS / Ubuntu / Windows 产物），但尚未在 Windows / Linux 真机上安装走查。
+- **远程模式差集**：远程接口不提供 git 现场、抽屉任务操作、AI 周报、失败回合明细与部分用量字段，界面在这些位置给空态 / 拒绝提示（口径见 `docs/07-连接本地与远程-Hermes.md`）。
 
 ## 许可
 

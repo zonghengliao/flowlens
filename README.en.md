@@ -4,7 +4,7 @@
 
 > FlowLens turns one project on an AI agent task board into a dependency flow chart. The first supported source is **Hermes kanban**; Codex / DeepSeek harnesses plug in later as adapters. Task status is colour-coded, and the task that is running right now shows the commands and work notes it has executed or is executing underneath its card.
 
-Desktop app: macOS first (Tauri 2, Rust core + plain JS frontend), designed cross-platform for Windows / Linux. Read-only monitor: it never writes to the board it watches.
+Desktop app: macOS first (Tauri 2, Rust core + plain JS frontend), designed cross-platform for Windows / Linux. Read-only monitor by default: it never writes to the board it watches; the only write paths (new task / project / board, drawer task actions, canvas linking, alert webhook, AI summary, brief file) are **local-mode only** and require an explicit user action — remote mode rejects them. See [SECURITY.md](SECURITY.md).
 
 ## Quick start
 
@@ -21,12 +21,17 @@ Point the app at a different data root with `FLOWLENS_HOME=/path/to/.hermes`.
 
 ## What it does
 
-- **Input**: reads your local Hermes data directory read-only — `kanban/boards/<board>/kanban.db` (tasks, dependency links, runs, events) plus each profile's `state.db` (tool calls and notes inside worker sessions). Nothing is written back.
+- **Input**: reads your local Hermes data directory read-only — `kanban/boards/<board>/kanban.db` (tasks, dependency links, runs, events) plus each profile's `state.db` (session token usage, tool calls and notes inside worker sessions). Nothing is written back except the explicit local-mode write paths listed in [SECURITY.md](SECURITY.md).
 - **Output**: a dependency topology chart (nodes = tasks, edges = parent/child links, completed tasks included) and, under the running node, a live activity feed (commands / file patches / notes coloured by outcome).
-- **Remote mode**: connect to a Hermes instance over its HTTP API with a Bearer session token (configured in the in-app connection dialog; token stored locally with mode 600, never shown in the UI). No SSH.
-- **Collapse done**: consecutive completed tasks on a linear chain fold into one dashed "✓ N done" node you can click to expand (and re-collapse from the filter bar).
-- **Export**: one click (or `E`) renders the whole visible chart — node cards, status pills, durations, the running task's activity tail — to a 2× PNG saved in your Downloads folder.
-- **Island mode**: switch the window into a small always-on-top floating island you can drag anywhere (it snaps to top-centre and avoids the macOS notch) that shows running / failing sessions.
+- **Views**: flow chart ↔ timeline (Gantt) toggle; four layouts (chain / layered / swimlane / radial); critical path always highlighted; collapse done; minimap.
+- **Task drawer**: token usage & cost (`Node.usage`: input / output / cache read / write / reasoning + `costUsd`), workspace git snapshot (branch, HEAD, last commit, dirty files, +/- lines), upstream / downstream links, and — **local mode only** — task actions (unblock / promote / block / reassign / set model / set priority / archive) with two-step confirmation.
+- **Insights (`I`)**: bottlenecks and rework clusters, 7/30-day throughput trend with cycle-time median / P90 and a backlog curve, model & usage breakdown, plus an on-demand AI weekly summary (local `hermes -z`, local mode only).
+- **Filtering & navigation**: assignee / priority / created-in-last-7-30-days / failure-count filters, saved views, cross-board overview (`O`), global search (`G`), watch list (`W`), alerts & rules (`N`), ⌘K command palette, refresh interval 1.5–30 s or paused, multi-window (detach a board / project).
+- **Remote mode**: connect to a Hermes instance over its HTTP API with a Bearer session token (configured in the in-app connection dialog; token stored locally with mode 600 or in the macOS Keychain, never shown in the UI). No SSH.
+- **Export**: PNG (`E`), SVG (`⇧E`), Markdown snapshot (`⇧M`), Mermaid, CSV (12 columns) and a self-contained single-file HTML report (inline CSS + SVG, no scripts, no external links) saved to your Downloads folder — available in both local and remote mode.
+- **Alerts & briefs (local mode only)**: webhook notifications for Feishu / DingTalk / generic JSON with quiet hours and a minimum interval; a daily / weekly Markdown brief written to Downloads (`FlowLens-简报-YYYYMMDD.md`) with optional webhook push.
+- **Island mode & tray**: a small always-on-top floating island (progress ring, current task, running count, blocked / error dots; snaps to top-centre and avoids the macOS notch) plus a system tray menu showing the running task count.
+- **Canvas linking (local mode only)**: drag a node onto another to create a parent/child link, click an edge to remove it (via the local `hermes kanban link / unlink`).
 
 ## Connection modes
 
@@ -41,11 +46,11 @@ See [`docs/07-连接本地与远程-Hermes.md`](docs/07-连接本地与远程-He
 
 - `app/src-tauri/tests/probe_fixture.rs` builds a sanitized `~/.hermes`-shaped tree in a temp dir and drives the `flowlens-probe` binary through `FLOWLENS_HOME`: flow topology, boundary/orphan nodes, activity feed, live sessions, revision fingerprint, and read-only guarantees. It passes on a machine with no Hermes installed.
 - GitHub Actions runs the frontend build, `cargo test --release --locked` on macOS / Ubuntu / Windows, and `cargo fmt --check`.
-- Security posture: read-only, no telemetry — see [SECURITY.md](SECURITY.md).
+- Security posture: read-only by default, no telemetry, writes only in local mode — see [SECURITY.md](SECURITY.md).
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). Hard rules: read-only, no real board data or tokens in commits, no telemetry.
+See [CONTRIBUTING.md](CONTRIBUTING.md). Hard rules: read-only by default (any write path must be local-mode only and reject remote mode), no real board data or tokens in commits, no telemetry.
 
 ## Docs map
 
@@ -64,7 +69,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Hard rules: read-only, no real board dat
 
 ## Roadmap
 
-M0–M2 and most of M3 are done. Remaining in M3: SVG export, macOS signing/notarization (only if we distribute binaries), README screenshots. Done: PNG export (toolbar button or `E`), collapsing completed runs into a single "✓ N done" node, `prefers-reduced-motion`, keyboard shortcuts. After that: remote-mode gaps and Codex / DeepSeek harness adapters. Details in [`docs/04-路线图与验收.md`](docs/04-路线图与验收.md).
+M0–M3 and the M4 scope (remote node, light intervention, multi-board overview) are delivered — features 01–28 are in. Remaining: macOS signing / notarization (only if we distribute binaries), README screenshots, and an on-device walkthrough on Windows / Linux (CI already builds and tests all three platforms). Remote mode does not expose git snapshots, task actions, the AI summary, per-turn failure detail or some usage fields; the UI shows empty states there. Details in [`docs/04-路线图与验收.md`](docs/04-路线图与验收.md) and [`docs/07-连接本地与远程-Hermes.md`](docs/07-连接本地与远程-Hermes.md).
 
 ## License
 
