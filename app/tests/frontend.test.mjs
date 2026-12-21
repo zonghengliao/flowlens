@@ -914,3 +914,35 @@ test('回归：画布关键路径高亮接线（crit / critEdge / fl.crit chip�
   // 体检弹窗仍走 computeInsights 的 critical（内部调用 criticalPathSet）
   assert.ok(js.includes('I.critical.ids'), '体检弹窗使用同一口径的 critical.ids');
 });
+
+test('回归：刷新频率控制接线（fl.poll / 统一调度器 / 顶栏刷新控件 / 暂停标识）', () => {
+  const fs = require('node:fs');
+  const js = fs.readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
+  const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const css = fs.readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  const poll = fs.readFileSync(new URL('../src/poll.js', import.meta.url), 'utf8');
+  assert.ok(js.includes("from './poll.js'"), 'main.js 引入 poll.js（纯函数 + 调度器）');
+  assert.ok(js.includes('pollMs: DEFAULT_POLL_MS'), 'st.pollMs 默认保持原间隔 1.5s');
+  assert.ok(js.includes('localStorage.getItem(POLL_KEY)'), '启动时从本机 fl.poll 读刷新间隔');
+  assert.ok(js.includes('localStorage.setItem(POLL_KEY') && js.includes('String(next)'), '选择间隔 / 暂停写回本机 fl.poll');
+  assert.ok(js.includes("e.key === POLL_KEY"), 'storage 事件跨窗同步 fl.poll（主窗 / 独立窗）');
+  // 旧的周期定时器已被统一调度器接管
+  assert.ok(!js.includes('setInterval(() => poll(false), 1500)'), 'flow 轮询不再自己 setInterval');
+  assert.ok(!js.includes('setInterval(pollLive, 2000)'), '活动会话轮询不再自己 setInterval');
+  assert.ok(!/setInterval\(\(\) => poll\(/.test(js), '没有残留的 poll setInterval');
+  assert.ok(js.includes('createPoller({') && js.includes('await poll(false);') && js.includes('await pollLive();'),
+    '统一调度器每拍同时跑 flow 轮询与活动会话（远程/本机一致）');
+  assert.ok(js.includes('poller.configure(st.pollMs, { refresh: false })'), 'boot 时按 st.pollMs 起步（0=暂停不排定时器）');
+  assert.ok(js.includes('poller.configure(next, { refresh:'), '改间隔 / 恢复立即重排定时器并刷一次');
+  assert.ok(js.includes('setInterval(tick, 1000)'), '本地时钟仍 1s（暂停后也能看出数据是哪一刻的）');
+  assert.ok(js.includes('if (!isPollPaused(st.pollMs)) { poll(true); pollLive(); }'), '暂停时窗口回焦不抢跑');
+  assert.ok(js.includes("invoke('flow_rev'") && js.includes('async function poll(force)') && js.includes('async function refreshNow()'),
+    '立即刷新强制走 flow_rev → get_flow，且不影响自动刷新频率');
+  assert.ok(js.includes("$('#pollBtn')") && js.includes("$('#refreshBtn')"), '顶栏刷新控件都已绑定事件');
+  assert.ok(js.includes('openPollMenu()') && js.includes('applyPollUi()'), '刷新菜单 / 状态刷新接线');
+  assert.ok(html.includes('id="pollBtn"') && html.includes('id="pollTxt"'), '顶栏有刷新频率按钮');
+  assert.ok(html.includes('id="refreshBtn"'), '顶栏有「立即刷新」按钮（⟳）');
+  assert.ok(html.includes('fl.poll'), '帮助 / title 里点明存本机 fl.poll');
+  assert.ok(poll.includes('刷新已暂停'), '暂停文案在 poll.js（按钮文字「刷新已暂停」）');
+  assert.ok(css.includes('.topbar .pollbtn.paused') && css.includes('body.poll-paused .upd i'), '暂停态有可见样式（按钮 + 顶栏同步点）');
+});

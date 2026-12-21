@@ -841,3 +841,19 @@ body.view-timeline .zoomctl,body.view-timeline .minimap,body.view-timeline .lege
 .fempty-t{font-size:13px;font-weight:700;color:var(--text)}
 .fempty-s{font-size:11px;line-height:1.5;color:var(--text-3)}
 .fempty .btn{margin-top:2px}
+
+/* ---------- 刷新频率控件（顶栏：刷新 1.5s / 刷新已暂停 + ⟳ 立即刷新） ---------- */
+.topbar .pollbtn svg{flex:none;opacity:.7}
+.topbar .pollbtn.paused{border-color:color-mix(in srgb,var(--st-blocked) 55%,var(--border));background:color-mix(in srgb,var(--st-blocked) 12%,var(--panel));color:var(--st-blocked-ink)}
+.topbar .pollbtn.paused svg{opacity:1}
+.topbar .pollbtn.paused span{font-weight:650}
+body.poll-paused .upd i{background:var(--st-blocked)}
+#refreshBtn{line-height:1}
+.menu button.pollnow{border-bottom:1px solid var(--border);border-radius:7px 7px 0 0;margin-bottom:4px;padding-bottom:9px}
+/* 顶栏多了一个刷新控件后重新分配宽度：窄屏依次收起同步文字 → 品牌字 → 缩进度条 → 缩刷新图标 → 收起 ⟳（菜单里仍有「立即刷新」），
+   保证最小宽度 1200 下顶栏不溢出、暂停文案「刷新已暂停」始终完整可见 */
+@media (max-width:1540px){.topbar #upd{display:none}}
+@media (max-width:1470px){.topbar .brand-name{display:none}}
+@media (max-width:1400px){.topbar .obar{width:96px}}
+@media (max-width:1330px){.topbar .pollbtn svg{display:none}.topbar .obar{width:60px}}
+@media (max-width:1250px){.topbar #refreshBtn{display:none}.topbar .obar{width:40px}}

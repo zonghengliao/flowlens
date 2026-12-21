@@ -17,6 +17,7 @@ import { filterPalette, paletteHtml } from './palette.js';
 import { computeLayout, edgePath, LAYOUT_MODES, LAYOUT_LABELS, normalizeLayoutMode } from './layout.js';
 import { applyFilters, matchFilter, normalizeFilter, isFilterActive, filterCount, filterSummary, filterEq, PRIORITY_OPTIONS, DAY_OPTIONS, FAILURE_OPTIONS } from './filters.js';
 import { parseDetached, boardWindowPayload, detachedTitle, detachHint } from './windows.js';
+import { POLL_KEY, DEFAULT_POLL_MS, normalizePollMs, isPollPaused, pollLabel, pollButtonText, pollTitle, pollMenuItems, createPoller } from './poll.js';
 
 /* ---------- tiny dom helpers ---------- */
 const $ = (s, r) => (r || document).querySelector(s);
@@ -42,7 +43,8 @@ const st = {
   board: null, project: null, hidden: new Set(['archived']), q: '', selected: null, collapseDone: true, expandedRuns: new Set(),
   tab: 'overview', k: 1, tx: 0, ty: 0, theme: 'light', mode: 'window', view: 'flow', layout: 'chain',
   crit: true /* 画布常显关键路径高亮，默认开，存本机 fl.crit */,
-  filter: normalizeFilter({}) /* 条件筛选：负责人 / 优先级 / 创建时间 / 失败次数，存本机 fl.v1 */
+  filter: normalizeFilter({}) /* 条件筛选：负责人 / 优先级 / 创建时间 / 失败次数，存本机 fl.v1 */,
+  pollMs: DEFAULT_POLL_MS /* 自动刷新间隔（1500/5000/15000/30000，0=暂停），存本机 fl.poll */
 };
 let LIVE = null, liveSig = '', livePolling = false;
 let gitTok = 0; /* 工作区 git 现场请求序号：丢弃过期返回 */
@@ -1616,6 +1618,12 @@ function bind() {
   const lb = $('#layoutBtn');
   if (lb) lb.addEventListener('click', e => { e.stopPropagation(); openLayoutMenu(); });
   applyLayoutLabel();
+  /* 刷新频率：点刷新按钮开菜单（间隔 / 暂停 / 立即刷新），右边 ⟳ 一键立即刷新 */
+  const pb = $('#pollBtn');
+  if (pb) pb.addEventListener('click', e => { e.stopPropagation(); openPollMenu(); });
+  const rfb = $('#refreshBtn');
+  if (rfb) rfb.addEventListener('click', e => { e.stopPropagation(); refreshNow(); });
+  applyPollUi();
   const fb = $('#filterBtn');
   if (fb) fb.addEventListener('click', e => {
     e.stopPropagation();
@@ -1743,7 +1751,8 @@ function bind() {
     else if (e.key.indexOf('Arrow') === 0 && tag !== 'button' && tag !== 'select' && tag !== 'a') { e.preventDefault(); moveSelection(e.key); }
   });
   window.addEventListener('resize', () => { applyView(); });
-  window.addEventListener('focus', () => { poll(true); pollLive(); });
+  /* 回到窗口时补一帧；暂停自动刷新期间不抢跑（仍可点 ⟳ 立即刷新） */
+  window.addEventListener('focus', () => { if (!isPollPaused(st.pollMs)) { poll(true); pollLive(); } });
 }
 function matchNode(n, q) {
   if (!q) return true;
@@ -1867,8 +1876,9 @@ async function loadFlow(refit) {
   }
 }
 let polling = false;
+/* 返回是否成功拉到（手动「立即刷新」据此给成功 / 失败提示）；失败保留上一帧 */
 async function poll(force) {
-  if (polling || !st.board || !st.project) return;
+  if (polling || !st.board || !st.project) return false;
   polling = true;
   try {
     const r = await invoke('flow_rev', { board: st.board, project: st.project });
@@ -1878,13 +1888,65 @@ async function poll(force) {
       apply(d, false);
       rev = await invoke('flow_rev', { board: st.board, project: st.project });
     }
+    return true;
   } catch (e) {
     /* keep last good frame; show a quiet hint */
     const sync = $('#syncTxt');
     if (sync) sync.textContent = '刷新失败';
+    return false;
   } finally {
     polling = false;
   }
+}
+
+/* ---------- 刷新频率：flow 轮询（flow_rev/get_flow）与活动会话（list_live）统一走一个调度器 ----------
+   间隔 st.pollMs 存本机 fl.poll，合法值 1500/5000/15000/30000，0 = 暂停。
+   本地时钟 tick（执行中耗时 / 「N 秒前」同步字样）仍走 1s 定时器：暂停后能看出数据是哪一刻的。 */
+const poller = createPoller({
+  run: async () => {
+    await poll(false);
+    await pollLive();
+  }
+});
+function applyPollUi() {
+  const paused = isPollPaused(st.pollMs);
+  const b = $('#pollBtn'), t = $('#pollTxt');
+  if (t) t.textContent = pollButtonText(st.pollMs);
+  if (b) {
+    b.classList.toggle('paused', paused);
+    b.setAttribute('aria-pressed', paused ? 'true' : 'false');
+    b.title = pollTitle(st.pollMs);
+  }
+  document.body.classList.toggle('poll-paused', paused);
+}
+/* 写 fl.poll → 刷新顶栏标识 → 重排定时器；恢复 / 改间隔时调度器马上刷一次（refresh 默认开） */
+function setPollMs(ms, opts) {
+  const next = normalizePollMs(ms);
+  const prev = st.pollMs;
+  st.pollMs = next;
+  if (!opts || opts.persist !== false) { try { localStorage.setItem(POLL_KEY, String(next)); } catch (_) { /* ignore */ } }
+  applyPollUi();
+  poller.configure(next, { refresh: !opts || opts.refresh !== false });
+  return prev !== next;
+}
+/* 手动立即刷新：强制拉 flow + 活动会话；暂停时也能用，且不会重新开启自动刷新 */
+async function refreshNow() {
+  const ok = await poll(true);
+  await pollLive();
+  toast(ok ? '已刷新' : '刷新失败：保留上一帧');
+  return ok;
+}
+function openPollMenu() {
+  const anchor = $('#pollBtn');
+  if (!anchor) return;
+  openMenu(anchor, '刷新频率', pollMenuItems(st.pollMs), it => {
+    if (!it) return;
+    if (it.refresh) { refreshNow(); return; }
+    if (it.ms == null) return;
+    if (it.ms === st.pollMs) { toast(it.ms === 0 ? '已经是暂停状态' : '已经是 ' + pollLabel(it.ms) + ' 刷新'); return; }
+    setPollMs(it.ms);
+    toast(it.ms === 0 ? '刷新已暂停：仍可点 ⟳ 立即刷新' : '刷新频率：' + pollLabel(it.ms) + '（已立即刷新一次）');
+  });
 }
 
 function clearFatal() { document.querySelectorAll('.fatal').forEach(x => x.remove()); }
@@ -2456,9 +2518,9 @@ async function initData(first) {
   try { projects = await invoke('list_projects', { board }); } catch (e) { projects = []; }
   const startTimers = () => {
     if (!first) return;
-    setInterval(tick, 1000);
-    setTimeout(() => poll(false), 600);
-    setInterval(() => poll(false), 1500);
+    setInterval(tick, 1000); /* 本地时钟（执行中耗时 / 同步字样）不受刷新频率影响 */
+    /* 自动刷新由统一调度器 poller 驱动（boot 里按 st.pollMs 起）；暂停时不自动拉，首帧确认也跳过 */
+    if (st.pollMs > 0) setTimeout(() => poll(false), 600);
   };
   if (!projects.length) {
     st.project = null;
@@ -2502,6 +2564,7 @@ async function boot() {
   st.mode = (!DET.detached && localStorage.getItem('fl.mode') === 'island') ? 'island' : 'window';
   st.layout = normalizeLayoutMode(localStorage.getItem('fl.layout'));
   st.crit = localStorage.getItem('fl.crit') !== '0';
+  st.pollMs = normalizePollMs(localStorage.getItem(POLL_KEY)); /* 非法 / 未设置 → 默认 1.5s */
   const liveWant = localStorage.getItem('fl.liveOn') !== '0';
   bind();
   applyCritChip();
@@ -2537,10 +2600,15 @@ async function boot() {
     } else if (e.key === 'fl.crit') {
       const on = e.newValue !== '0';
       if (on !== st.crit) { st.crit = on; applyCritChip(); applyCrit(); }
+    } else if (e.key === POLL_KEY) {
+      /* 其它窗口（主窗 / 独立窗）改了刷新频率：跟着改并重排定时器，恢复时也刷一次 */
+      const ms = normalizePollMs(e.newValue);
+      if (ms !== st.pollMs) setPollMs(ms, { persist: false, refresh: ms > 0 });
     }
   });
   if (window.__HF_DEBUG) window.__liveDebug = { pad: livePad, selected: () => st.selected, live: () => LIVE, mode: () => st.mode };
-  setInterval(pollLive, 2000);
+  applyPollUi();
+  poller.configure(st.pollMs, { refresh: false }); /* 统一调度器接管 flow 轮询 + 活动会话；0 = 暂停不排定时器 */
   setTimeout(pollLive, 300);
   if (st.mode === 'island') invoke('set_mode', { mode: 'island' }).catch(() => { st.mode = 'window'; });
 
@@ -3035,5 +3103,5 @@ function copyText(text) {
   });
 }
 
-window.__flow = { st: st, L: () => L, fit: fit, selectNode: selectNode, relayout: relayout, focusRunning: focusRunning, poll: poll, exportPng: exportPng, exportSvgDiagram: exportSvgDiagram, exportMarkdownReport: exportMarkdownReport, exportMermaidDiagram: exportMermaidDiagram, exportCsvTable: exportCsvTable, openInsights: openInsights, closeInsights: closeInsights, openAlerts: openAlerts, openPortfolio: openPortfolio, jumpToNode: jumpToNode, setMinimap: setMinimap, setView: setView, renderTimeline: renderTimeline, setLayout: setLayout, get data() { return D; } };
+window.__flow = { st: st, L: () => L, fit: fit, selectNode: selectNode, relayout: relayout, focusRunning: focusRunning, poll: poll, pollNow: refreshNow, poller: poller, openPollMenu: openPollMenu, exportPng: exportPng, exportSvgDiagram: exportSvgDiagram, exportMarkdownReport: exportMarkdownReport, exportMermaidDiagram: exportMermaidDiagram, exportCsvTable: exportCsvTable, openInsights: openInsights, closeInsights: closeInsights, openAlerts: openAlerts, openPortfolio: openPortfolio, jumpToNode: jumpToNode, setMinimap: setMinimap, setView: setView, renderTimeline: renderTimeline, setLayout: setLayout, get data() { return D; } };
 boot();
