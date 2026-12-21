@@ -24,6 +24,10 @@ import {
   BRIEF_KEY, BRIEF_LAST_KEY, BRIEF_TITLE, normalizeBrief, parseBrief, briefCfgFromForm,
   briefFileName, parseBriefLast, isBriefDue, recordBrief, briefLastText, briefPushText, buildBrief
 } from './brief.js';
+import {
+  ACTION_LABELS, BLOCK_KIND_OPTIONS, actionMatrix, gateFor, buildActionPayload, confirmText,
+  priorityChoices, priorityDefault, assigneeChoices, modelSelectOptions, actionDoneText
+} from './task-actions.js';
 
 /* ---------- tiny dom helpers ---------- */
 const $ = (s, r) => (r || document).querySelector(s);
@@ -954,6 +958,7 @@ function selectNode(id) {
 }
 function closeDrawer() {
   st.selected = null;
+  OP = null;   /* 关闭抽屉：未提交的操作表单一起丢掉 */
   gitTok++; /* 作废在途的工作区 git 请求 */
   for (const [, el] of els) el.classList.remove('sel');
   $$('#edges path.hot').forEach(p => p.classList.remove('hot'));
@@ -969,6 +974,8 @@ function spillCls(outcome) {
 }
 function renderDrawer() {
   const n = NM.get(st.selected); if (!n) return;
+  if (OP && OP.taskId !== n.id) OP = null;          /* 换了任务：上一张卡的操作表单作废 */
+  const keepFocus = opFocusSnapshot();              /* 轮询重画时保住操作表单里的输入焦点 */
   const dr = $('#drawer');
   const lbl = statusLabel(n);
   const cls = n.orphan ? 'archived' : n.status;
@@ -988,7 +995,8 @@ function renderDrawer() {
     '<div class="dsub"><span><b>' + esc(n.assignee || '—') + '</b></span><span>·</span><span>创建 ' + rel(n.createdAt) + '</span></div>' +
     '</div>' +
     '<div class="tabs" id="dTabs">' + tabs.map(t => '<button class="tab' + (t.k === st.tab ? ' on' : '') + '" data-k="' + t.k + '">' + t.label + (t.c ? '<em>' + t.c + '</em>' : '') + '</button>').join('') + '</div>' +
-    '<div class="dbody" id="dBody"></div>';
+    '<div class="dbody" id="dBody"></div>' +
+    opsFootHtml(n);
   dr.innerHTML = html;
   $('#dClose').addEventListener('click', closeDrawer);
   const dw = $('#dWatch');
@@ -1012,6 +1020,240 @@ function renderDrawer() {
     invoke('open_external_link', { url: b.dataset.open }).then(() => toast('已打开链接')).catch(e => toast('打开失败：' + msgOf(e)));
   }));
   loadGitSection(n);
+  bindOps(n);
+  opFocusRestore(keepFocus);
+}
+/* ---------- 抽屉「操作」区（任务轻操作；仅本机模式，远程模式整块隐藏） ----------
+ * 写入通道：invoke('task_action', { board: st.board, taskId: n.id, action, payload })
+ * → 后端只在本机模式放行，拼 argv 调本机 `hermes kanban` CLI（不碰 SQLite）。
+ * 表单状态全放在 OP 里：轮询每轮 apply() 都会整体重画抽屉，重画后靠 OP 还原已填内容，
+ * 并靠 opFocusSnapshot / opFocusRestore 保住正在输入的焦点。 */
+let OP = null;              /* { taskId, action, draft, phase:'form'|'confirm', payload, confirm, busy, err } */
+let OPS_MODELS = null;      /* list_models 结果（改模型下拉共用，首次打开时拉一次） */
+let OPS_MODELS_ERR = '';
+let opsModelsPending = false;
+const OP_FIELD_IDS = ['opReason', 'opKind', 'opTo', 'opModel', 'opPriority'];
+
+/* 是否允许显示操作区：非 Tauri（浏览器预览）没有 invoke；远程模式只读，整块不显示。
+ * 与「新建任务」「通知区」同一口径：CUR_MODE 或顶栏连接徽标为远程都算远程。 */
+function drawerActionsAllowed() {
+  if (!isTauri) return false;
+  if (CUR_MODE === 'remote') return false;
+  const cb = $('#connBtn');
+  if (cb && cb.classList.contains('remote')) return false;
+  return true;
+}
+/* 操作区整块 HTML（含表单）；远程模式返回空串 → 抽屉里没有这块 */
+function opsFootHtml(n) {
+  if (!drawerActionsAllowed()) return '';
+  const rows = actionMatrix(n);
+  const cur = OP && OP.taskId === n.id ? OP.action : '';
+  let h = '<div class="dfoot" id="dOps">' +
+    '<div class="opshead"><h4>操作</h4><em>本机模式 · 直接写 hermes kanban</em>' +
+    (cur ? '<button class="opx" data-opcancel="1" title="取消操作 (Esc)">✕</button>' : '') + '</div>' +
+    '<div class="opsbtns">' + rows.map(a =>
+      '<button class="opbtn' + (a.ok ? '' : ' dis') + (cur === a.id ? ' on' : '') + '" data-op="' + a.id + '"' +
+      (a.ok ? '' : ' aria-disabled="true"') + ' title="' + esc(a.title) + '">' + esc(a.label) + '</button>').join('') +
+    '</div>';
+  if (cur) h += opsFormHtml(n);
+  h += '</div>';
+  return h;
+}
+/* 操作表单：每个操作只给必要的小输入 / 下拉（原因、阻塞类型、负责人、模型、优先级） */
+function opsFormHtml(n) {
+  const op = OP, a = op.action;
+  let h = '<div class="opform" id="opForm">' +
+    '<div class="opfrow"><b>' + esc(ACTION_LABELS[a] || a) + '</b><span class="opfmeta">' + esc(n.id) +
+    (a === 'reassign' ? ' · 当前负责人 ' + esc(n.assignee || '未指派') : '') +
+    (a === 'priority' ? ' · 当前优先级 ' + esc(String(priorityDefault(n.priority))) : '') + '</span></div>' +
+    opFieldsHtml(n, a, op.draft);
+  if (op.err) h += '<div class="operr" id="opErr" role="alert">' + esc(op.err) + '</div>';
+  if (op.phase === 'confirm') {
+    h += '<div class="opcfm" id="opCfm">' + esc(op.confirm || '') + '</div>' +
+      '<div class="oprow"><button class="btn primary" id="opConfirm"' + (op.busy ? ' disabled' : '') + '>' + (op.busy ? '执行中…' : '确认执行') + '</button>' +
+      '<button class="btn" id="opBack"' + (op.busy ? ' disabled' : '') + '>返回修改</button>' +
+      (op.busy ? '<span class="opfmeta">正在调用 hermes kanban…</span>' : '') + '</div>';
+  } else {
+    h += '<div class="oprow"><button class="btn primary" id="opGo">下一步（确认）</button>' +
+      '<button class="btn" id="opCancel" data-opcancel="1">取消</button></div>';
+  }
+  return h + '</div>';
+}
+/* 表单字段：data-opf 标明写回 OP.draft 的键 */
+function opFieldsHtml(n, a, d) {
+  const sel = (id, key, opts, cur) => '<select id="' + id + '" data-opf="' + key + '">' + opts.map(o =>
+    '<option value="' + esc(o.value) + '"' + (String(o.value) === String(cur) ? ' selected' : '') + '>' + esc(o.label) + '</option>').join('') + '</select>';
+  const reason = ph => '<input id="opReason" data-opf="reason" type="text" maxlength="500" placeholder="' + esc(ph) + '" value="' + esc(d.reason || '') + '" autocomplete="off" spellcheck="false">';
+  const field = (label, ctrl, hint) => '<label class="opfield"><span>' + esc(label) + '</span>' + ctrl + (hint ? '<em>' + esc(hint) + '</em>' : '') + '</label>';
+  if (a === 'unblock') return field('原因（可选）', reason('例如：上游依赖已处理完'), '记进 kanban 事件');
+  if (a === 'promote') return field('重试原因（可选）', reason('例如：人工确认上游已完成'));
+  if (a === 'block') {
+    return field('阻塞原因（必填）', reason('例如：等产品确认交互口径')) +
+      field('阻塞类型（可选）', sel('opKind', 'kind', BLOCK_KIND_OPTIONS, d.kind || ''), 'needs_input / capability 停在 blocked；dependency 等上游');
+  }
+  if (a === 'reassign') {
+    return field('改派给', sel('opTo', 'to', assigneeChoices(KNOWN_ASSIGNEES, n.assignee), d.to || ''), '包含全部已知负责人；none = 取消指派') +
+      field('原因（可选）', reason('例如：这块归后端同事更合适'));
+  }
+  if (a === 'set_model') return field('模型', opsModelSelectHtml(d), '只对这个任务生效，下次调度生效');
+  if (a === 'priority') {
+    const opts = priorityChoices(n.priority).map(o => ({ value: String(o.value), label: o.label }));
+    return field('优先级', sel('opPriority', 'priority', opts, String(d.priority)), '数值越大越优先（0 低 / 1 中 / 2 高）');
+  }
+  if (a === 'archive') return '<div class="ophint">归档后不在默认视图显示，可在「已归档」里找回；不是永久删除。</div>';
+  return '';
+}
+/* 改模型下拉：模型清单未拉到时先给占位并异步拉一次，拉到后原地重画抽屉 */
+function opsModelSelectHtml(d) {
+  const cur = d.modelKey || '';
+  if (OPS_MODELS == null) {
+    ensureOpsModels();
+    return '<select id="opModel" data-opf="modelKey" disabled><option value="">读取可用模型…</option></select>';
+  }
+  const opts = modelSelectOptions(OPS_MODELS);
+  return '<select id="opModel" data-opf="modelKey">' + opts.map(o =>
+    '<option value="' + esc(o.value) + '"' + (o.value === cur ? ' selected' : '') + '>' + esc(o.label) + '</option>').join('') + '</select>' +
+    (OPS_MODELS_ERR ? '<em>' + esc('读取模型清单失败：' + OPS_MODELS_ERR) + '</em>' : '');
+}
+function ensureOpsModels() {
+  if (OPS_MODELS != null || opsModelsPending) return;
+  opsModelsPending = true;
+  invoke('list_models').then(list => {
+    OPS_MODELS = Array.isArray(list) ? list : [];
+    OPS_MODELS_ERR = '';
+  }).catch(e => {
+    OPS_MODELS = [];
+    OPS_MODELS_ERR = msgOf(e);
+  }).then(() => {
+    opsModelsPending = false;
+    if (OP && OP.action === 'set_model' && OP.taskId === st.selected && $('#opModel')) renderDrawerKeepScroll();
+  });
+}
+/* 操作区只改底部这块，不动 dBody 的滚动位置 */
+function renderDrawerKeepScroll() {
+  const b = $('#dBody');
+  const sc = b ? b.scrollTop : 0;
+  renderDrawer();
+  const nb = $('#dBody');
+  if (nb) nb.scrollTop = sc;
+}
+/* 轮询重画会整体替换 innerHTML：记下操作表单里正在输入的字段与光标，重画后还原 */
+function opFocusSnapshot() {
+  const el = document.activeElement;
+  if (!el || !el.id || OP_FIELD_IDS.indexOf(el.id) < 0) return null;
+  let a = null, b = null;
+  if (el.setSelectionRange) { try { a = el.selectionStart; b = el.selectionEnd; } catch (_) { /* select 不支持 */ } }
+  return { id: el.id, a, b };
+}
+function opFocusRestore(snap) {
+  if (!snap) return;
+  const el = $('#' + snap.id);
+  if (!el || el.disabled) return;
+  el.focus();
+  if (snap.a != null && el.setSelectionRange) { try { el.setSelectionRange(snap.a, snap.b); } catch (_) { /* ignore */ } }
+}
+function focusFirstOpField() {
+  const el = $('#opReason') || $('#opTo') || $('#opModel') || $('#opPriority') || $('#opKind') || $('#opConfirm');
+  if (el && !el.disabled) el.focus();
+}
+function bindOps(n) {
+  const box = $('#dOps');
+  if (!box) return;
+  $$('[data-op]', box).forEach(b => b.addEventListener('click', () => onOpClick(n.id, b.dataset.op)));
+  $$('[data-opcancel]', box).forEach(b => b.addEventListener('click', () => { if (!OP || OP.busy) return; OP = null; renderDrawerKeepScroll(); }));
+  $$('[data-opf]', box).forEach(el => {
+    const key = el.dataset.opf;
+    const write = () => {
+      if (!OP || OP.taskId !== n.id || OP.busy) return;
+      OP.draft[key] = el.value;
+      if (OP.err) { OP.err = ''; const e = $('#opErr'); if (e) e.textContent = ''; }
+    };
+    el.addEventListener('change', write);
+    if (el.tagName === 'INPUT') {
+      el.addEventListener('input', write);
+      el.addEventListener('keydown', e => {
+        if (e.key === 'Enter') { e.preventDefault(); opNext(n.id); }
+        else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); if (OP && !OP.busy) { OP = null; renderDrawerKeepScroll(); } }
+      });
+    }
+  });
+  const go = $('#opGo'); if (go) go.addEventListener('click', () => opNext(n.id));
+  const cf = $('#opConfirm'); if (cf) cf.addEventListener('click', opRun);
+  const bk = $('#opBack'); if (bk) bk.addEventListener('click', opBack);
+}
+/* 点操作按钮：不适用项（aria-disabled）只提示原因，不开表单；再点同一项 = 收起表单 */
+function onOpClick(taskId, action) {
+  const n = NM.get(taskId);
+  if (!n || (OP && OP.busy)) return;
+  if (OP && OP.taskId === taskId && OP.action === action) { OP = null; renderDrawerKeepScroll(); return; }
+  const gate = gateFor(action, n);
+  if (!gate.ok) { toast(String(gate.title || '').replace(/^不可用：/, '')); return; }
+  let to = n.assignee || '';
+  if (action === 'reassign') {
+    const ch = assigneeChoices(KNOWN_ASSIGNEES, n.assignee);
+    if (!ch.some(o => o.value === to)) to = ch.length ? ch[0].value : '';
+  }
+  OP = {
+    taskId, action,
+    draft: { reason: '', kind: '', to, modelKey: '', priority: priorityDefault(n.priority) },
+    phase: 'form', payload: null, confirm: '', busy: false, err: ''
+  };
+  if (action === 'set_model') ensureOpsModels();
+  renderDrawerKeepScroll();
+  focusFirstOpField();
+}
+/* 第一步：校验草稿 → 组装 payload → 进入二次确认（不直接写） */
+function opNext(taskId) {
+  if (!OP || OP.taskId !== taskId || OP.busy) return;
+  const n = NM.get(taskId);
+  if (!n) return;
+  const r = buildActionPayload(OP.action, OP.draft);
+  if (!r.ok) {
+    OP.err = r.error;
+    OP.phase = 'form';
+    renderDrawerKeepScroll();
+    focusFirstOpField();
+    return;
+  }
+  OP.payload = r.payload;
+  OP.err = '';
+  OP.confirm = confirmText(OP.action, n, r.payload);
+  OP.phase = 'confirm';
+  renderDrawerKeepScroll();
+  const btn = $('#opConfirm');
+  if (btn) btn.focus();
+}
+function opBack() {
+  if (!OP || OP.busy) return;
+  OP.phase = 'form'; OP.err = ''; OP.confirm = '';
+  renderDrawerKeepScroll();
+  focusFirstOpField();
+}
+/* 第二步：确认后真正写入。busy 期间按钮禁用防重复；成功后立刻强制刷一次流程；失败原样显示后端错误文本 */
+async function opRun() {
+  if (!OP || OP.busy || OP.phase !== 'confirm') return;
+  const job = OP;
+  if (!NM.get(job.taskId)) { OP = null; renderDrawerKeepScroll(); return; }
+  if (!drawerActionsAllowed()) {
+    job.err = '远程模式下只读：抽屉操作只在本地模式可用';
+    renderDrawerKeepScroll();
+    return;
+  }
+  job.busy = true; job.err = '';
+  renderDrawerKeepScroll();
+  let out = '';
+  try {
+    out = await invoke('task_action', { board: st.board, taskId: job.taskId, action: job.action, payload: job.payload || {} });
+  } catch (e) {
+    if (OP === job) { job.busy = false; job.err = msgOf(e); renderDrawerKeepScroll(); }
+    return;
+  }
+  if (OP === job) OP = null;
+  toast(actionDoneText(job.action, out));
+  let ok = await poll(true);
+  if (!ok && polling) { await new Promise(r => setTimeout(r, 350)); ok = await poll(true); }
+  await pollLive();
+  if (!ok && st.selected && $('#drawer').classList.contains('open')) renderDrawerKeepScroll();
 }
 /* 工作区 git 现场区块：异步填充，不阻塞抽屉打开；每次渲染（打开 / 切回概览 / 数据刷新）都重新拉，
    不缓存旧值；无 workspace 不发起调用；出错只在区块内显示说明，不弹错。 */

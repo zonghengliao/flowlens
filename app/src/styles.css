@@ -670,6 +670,39 @@ input:focus-visible{outline:none}
 .psum{margin:0 0 8px;padding:6px 9px;border:1px solid var(--border);border-radius:7px;background:var(--subtle);font-size:11.5px;color:var(--text-2)}
 .psum b{color:var(--text);margin-right:3px}
 
+/* ---------- 抽屉底部「操作」区（任务轻操作，仅本机模式显示） ---------- */
+.dfoot{flex:none;border-top:1px solid var(--border);background:var(--panel);padding:9px 14px 11px;max-height:64%;overflow:auto}
+.opshead{display:flex;align-items:center;gap:8px;margin-bottom:7px}
+.opshead h4{margin:0;font-size:10.5px;font-weight:600;color:var(--text-3);letter-spacing:.05em;flex:none}
+.opshead em{font-style:normal;font-size:10.5px;color:var(--text-3);flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.opx{width:22px;height:22px;border:0;border-radius:6px;background:transparent;color:var(--text-3);cursor:pointer;font-size:12px;display:grid;place-items:center;flex:none}
+.opx:hover{background:var(--subtle);color:var(--text)}
+.opsbtns{display:flex;flex-wrap:wrap;gap:6px}
+.opbtn{height:26px;padding:0 9px;border:1px solid var(--border);border-radius:7px;background:var(--subtle);color:var(--text-2);font-size:11.5px;cursor:pointer;white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.opbtn:hover{color:var(--text);background:var(--subtle-2);border-color:color-mix(in srgb,var(--brand) 45%,var(--border))}
+.opbtn:active{border-color:var(--brand)}
+.opbtn.on{color:var(--brand);border-color:var(--brand);background:color-mix(in srgb,var(--brand) 12%,var(--panel));font-weight:650}
+.opbtn[aria-disabled="true"]{opacity:.42;cursor:not-allowed;background:transparent;border-style:dashed}
+.opbtn[aria-disabled="true"]:hover{color:var(--text-2);background:transparent;border-color:var(--border)}
+.opform{margin-top:8px;padding:9px 10px;border:1px solid var(--border);border-radius:9px;background:var(--bg);display:flex;flex-direction:column;gap:7px}
+.opfrow{display:flex;align-items:baseline;gap:7px;min-width:0}
+.opfrow b{font-size:12px;font-weight:650;color:var(--text);flex:none}
+.opfmeta{font:10.5px var(--mono);color:var(--text-3);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.opfield{display:flex;flex-direction:column;gap:4px;min-width:0}
+.opfield>span{font-size:10.5px;color:var(--text-3);letter-spacing:.03em}
+.opfield>em{font-style:normal;font-size:10.5px;line-height:1.5;color:var(--text-3)}
+.opfield input,.opfield select{height:30px;width:100%;padding:0 8px;border-radius:7px;border:1px solid var(--border);background:var(--panel);color:var(--text);font:12px var(--mono);outline:none}
+.opfield input{font-family:var(--font);font-size:12.5px}
+.opfield input::placeholder{color:var(--text-3);opacity:.75}
+.opfield input:focus,.opfield select:focus{border-color:var(--brand-2);box-shadow:0 0 0 3px color-mix(in srgb,var(--brand-2) 20%,transparent)}
+.opfield select:disabled{opacity:.6;cursor:default}
+.ophint{font-size:11.5px;line-height:1.6;color:var(--text-2)}
+.operr{font-size:11.5px;line-height:1.55;color:var(--err);word-break:break-word}
+.opcfm{font-size:11.5px;line-height:1.6;color:var(--text-2);padding:7px 9px;border-radius:7px;background:color-mix(in srgb,var(--brand) 9%,var(--panel));border:1px solid color-mix(in srgb,var(--brand) 30%,var(--border))}
+.oprow{display:flex;flex-wrap:wrap;align-items:center;gap:7px}
+.oprow .btn{height:28px;padding:0 11px;font-size:12px}
+.oprow .btn.primary:disabled{opacity:.55;cursor:default}
+
 /* ---------- 设置页 ---------- */
 .connbtn .cmod{font-size:11px;color:var(--text-3);padding-left:7px;border-left:1px solid var(--border);line-height:1.15}
 .modal.settings{width:min(640px,calc(100vw - 32px))}
