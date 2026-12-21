@@ -2,18 +2,28 @@ import './island.css';
 import './live.css';
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { liveCounts, liveGroupsHtml } from './live-ui.js';
+import { liveGroupsHtml, esc } from './live-ui.js';
+import { islandSummary, ringGeometry, RING_SMALL_R, RING_BIG_R } from './island-core.js';
 
-/* FlowLens 灵动岛：置顶悬浮小条 + 展开面板（共用主窗口的「活动会话」口径） */
+/* FlowLens 灵动岛：置顶悬浮小条 + 展开面板
+ * · 胶囊：完成进度环（done/total）+ 执行中数量 + 当前执行任务标题 + 阻塞 / 报错小圆点
+ * · 面板：顶部项目进度摘要 + 活动会话列表（live-ui.js，与主窗口侧栏同一套口径）
+ * 数据源：list_live（活动会话，原有）+ get_flow（看板，跟随主窗口 fl.v1 里的当前看板 / 项目）
+ */
 
 const $ = s => document.querySelector(s);
 const $wrap = $('#wrap'), $sum = $('#sum'), $body = $('#liveBody'), $pill = $('#pill');
+const $ring = $('#ring'), $ringFill = $('#ringFill'), $prog = $('#prog');
+const $phead = $('#progHead'), $ringBig = $('#ringBig'), $ringFillBig = $('#ringFillBig'), $phText = $('#phText');
 const W_COLLAPSED = 348; // 含 14px 外边距（留给投影）
 const W_EXPANDED = 408;
 
 let expanded = false;
 let active = false;
-let data = null;
+let data = null;        // list_live 返回（活动会话）
+let flow = null;        // get_flow 返回（当前看板 / 项目）
+let sel = null;         // { board, project } 当前跟随的看板 / 项目
+let selFor = null;      // sel 按哪份 fl.v1 选择（board|project）解析来的；null = 尚未解析成功（下拍重试）
 let polling = false;
 let selfMove = false;
 let lastSig = '';
@@ -33,11 +43,40 @@ function savePos() {
   try { localStorage.setItem('fl.island', JSON.stringify(pos)); } catch (e) { /* ignore */ }
 }
 
-function syncTheme() {
+/* 主窗口的持久状态（fl.v1）：主题 + 当前看板 / 项目。灵动岛只读，不写。 */
+function readState() {
   try {
     const s = JSON.parse(localStorage.getItem('fl.v1') || '{}');
-    document.documentElement.setAttribute('data-theme', s.theme === 'dark' ? 'dark' : 'light');
+    if (s && typeof s === 'object') return s;
   } catch (e) { /* ignore */ }
+  return {};
+}
+
+function syncTheme() {
+  const s = readState();
+  document.documentElement.setAttribute('data-theme', s.theme === 'dark' ? 'dark' : 'light');
+}
+
+/* 解析要跟随的看板 / 项目：fl.v1 里的选择优先（与主窗口一致）；
+   没有记录或已经失效时退回默认：dev 看板 → 第一个项目（与 main.js boot 的兜底一致） */
+async function resolveSel(want) {
+  try {
+    const boards = await invoke('list_boards');
+    const list = Array.isArray(boards) ? boards.filter(b => b && b.slug) : [];
+    if (!list.length) return null;
+    let board = want.board;
+    if (!board || !list.some(b => b.slug === board)) {
+      board = list.some(b => b.slug === 'dev') ? 'dev' : list[0].slug;
+    }
+    const projects = await invoke('list_projects', { board });
+    const ps = Array.isArray(projects) ? projects.filter(p => p && (p.id || p.slug)) : [];
+    if (!ps.length) return null;
+    let project = want.project;
+    if (!project || !ps.some(p => p.id === project)) project = ps[0].id || ps[0].slug;
+    return { board, project };
+  } catch (e) {
+    return null;
+  }
 }
 
 /* 把 DOM 自然高度 / 目标宽度交给 Rust 摆位（顶部居中吸附 or 记住的 x/y） */
@@ -74,32 +113,108 @@ function measureGrow() {
   if (Math.abs(h - lastH) > 1) applyLayout();
 }
 
-function render() {
-  const c = liveCounts(data);
-  let s;
-  if (!c.run && !c.err) {
-    s = '<span class="ld idle"></span><span class="idle-t">空闲 · 无运行中会话</span>';
-  } else {
-    const parts = [];
-    if (c.run) parts.push('<i class="ld run pulse"></i><b>' + c.run + '</b><span class="run-t">运行中</span>');
-    if (c.err) parts.push('<i class="ld err"></i><b>' + c.err + '</b><span class="err-t">报错</span>');
-    s = parts.join('<span class="sep"></span>');
+/* SVG 环：0..100% → stroke-dasharray / stroke-dashoffset（圆头端点，0% 时藏起来免得露一个点） */
+function paintRing(fill, host, pct, radius) {
+  const g = ringGeometry(pct, radius);
+  fill.setAttribute('stroke-dasharray', g.c.toFixed(2));
+  fill.setAttribute('stroke-dashoffset', g.offset.toFixed(2));
+  fill.style.opacity = pct > 0 ? '' : '0';
+  host.classList.toggle('full', pct >= 100);
+}
+
+/* 胶囊：进度环 + 「3/7」 + 当前执行任务标题 + 执行中数量 + 阻塞 / 报错小圆点 */
+function renderPill(s) {
+  $ring.hidden = !s.hasFlow;
+  $prog.hidden = !s.hasFlow;
+  if (s.hasFlow) {
+    const pctTxt = Math.round(s.pct);
+    paintRing($ringFill, $ring, s.pct, RING_SMALL_R);
+    $ring.setAttribute('title', '完成 ' + s.done + ' / 总 ' + s.total + '（' + pctTxt + '%）');
+    $prog.innerHTML = '<b>' + s.done + '</b><span class="of">/' + s.total + '</span>';
+    $prog.setAttribute('title', '完成 ' + s.done + ' 个 / 共 ' + s.total + ' 个（' + pctTxt + '%）');
   }
-  $sum.innerHTML = s;
+  const parts = [];
+  if (s.hasFlow && s.running > 0) {
+    parts.push('<span class="cnt" title="看板里 ' + s.running + ' 个任务执行中"><i class="ld run pulse"></i><b>' + s.running + '</b><span class="run-t">执行中</span></span>');
+  } else if (s.runningLive > 0) {
+    // 看板没取到、或看板里没有 running 任务时，退回活动会话口径（灵动岛原有显示）
+    parts.push('<span class="cnt" title="' + s.runningLive + ' 个活动会话运行中"><i class="ld run pulse"></i><b>' + s.runningLive + '</b><span class="run-t">运行中</span></span>');
+  }
+  if (s.blocked > 0) parts.push('<span class="cnt blk" title="' + s.blocked + ' 个任务阻塞，等人工处理"><i class="bd"></i><b>' + s.blocked + '</b></span>');
+  if (s.err > 0) parts.push('<span class="cnt errc" title="' + s.err + ' 个活动会话报错"><span class="bang">!</span><b>' + s.err + '</b></span>');
+  let head;
+  if (s.curTitle) {
+    head = '<span class="cur-t" title="当前执行：' + esc(s.curTitle) + '">' + esc(s.curTitle) + '</span>';
+  } else if (!parts.length) {
+    head = '<span class="idle-t"><i class="ld idle"></i>' + (s.hasFlow ? '空闲 · 无执行中任务' : '空闲 · 无运行中会话') + '</span>';
+  } else {
+    head = '<span class="cur-t"></span>'; // 占位：把计数推到右侧，紧挨展开箭头
+  }
+  $sum.innerHTML = head + parts.join('');
+}
+
+/* 展开面板顶部：大环 + 「3 完成 / 7 总 · 43%」+ 执行中 / 阻塞 / 僵尸 / 报错 / 会话摘要 */
+function renderPhead(s) {
+  $phead.hidden = !s.hasFlow;
+  if (!s.hasFlow) return;
+  paintRing($ringFillBig, $ringBig, s.pct, RING_BIG_R);
+  const bits = [];
+  if (s.running > 0) bits.push('<span class="run">执行中 ' + s.running + '</span>');
+  if (s.blocked > 0) bits.push('<span class="warn">阻塞 ' + s.blocked + '</span>');
+  if (s.zombie > 0) bits.push('<span class="warn">僵尸认领 ' + s.zombie + '</span>');
+  if (s.err > 0) bits.push('<span class="warn">报错会话 ' + s.err + '</span>');
+  if (s.runningLive > 0) bits.push('<span>活动会话 ' + s.runningLive + '</span>');
+  if (!bits.length) bits.push('<span>空闲 · 无执行中任务</span>');
+  $phText.innerHTML =
+    '<div class="phead-l1"><b>' + s.done + '</b> 完成 <span class="of">/ ' + s.total + ' 总</span><span class="pct">' + Math.round(s.pct) + '%</span></div>' +
+    '<div class="phead-l2">' + bits.join('<i class="dsep">·</i>') + '</div>';
+}
+
+function render(s) {
+  s = s || islandSummary(flow, data);
+  renderPill(s);
+  renderPhead(s);
   $body.innerHTML = liveGroupsHtml(data || { running: [], errors: [] }, { showEmptyErr: true });
-  lastSig = JSON.stringify(data || {});
   if (expanded) setTimeout(measureGrow, 0);
+}
+
+/* 帧签名：摘要数字 / 标题 / 会话列表任一变化才重绘（不用把整份 flow 序列化，太大） */
+function sigOf(s) {
+  return [
+    s.hasFlow, s.done, s.total, s.running, s.runningLive, s.blocked, s.zombie, s.err,
+    s.curTitle, s.curId, JSON.stringify(data || {})
+  ].join('|');
 }
 
 async function refresh() {
   if (!active || polling) return;
   polling = true;
   try {
-    const d = await invoke('list_live');
-    const sig = JSON.stringify(d);
-    if (sig !== lastSig) { data = d; render(); }
-  } catch (e) { /* 保留上一帧 */ }
-  finally { polling = false; }
+    // 主窗口切了看板 / 项目 → 跟随重解析；旧 flow 立刻作废，等新数据回来
+    const st = readState();
+    const want = { board: st.board || '', project: st.project || '' };
+    const wantKey = want.board + '|' + want.project;
+    if (selFor !== wantKey) {
+      const got = await resolveSel(want);
+      sel = got;
+      selFor = got ? wantKey : null;
+      flow = null;
+    }
+    const [liveRes, flowRes] = await Promise.all([
+      invoke('list_live').catch(() => undefined),
+      sel ? invoke('get_flow', { board: sel.board, project: sel.project }).catch(() => undefined)
+          : Promise.resolve(undefined),
+    ]);
+    if (liveRes != null) data = liveRes;
+    if (flowRes != null) flow = flowRes;
+    const s = islandSummary(flow, data);
+    const sig = sigOf(s);
+    if (sig !== lastSig) { lastSig = sig; render(s); }
+  } catch (e) {
+    /* 保留上一帧 */
+  } finally {
+    polling = false;
+  }
 }
 
 function setActive(v) {
@@ -137,7 +252,7 @@ function wire() {
 
   window.addEventListener('storage', e => {
     if (e.key === 'fl.mode') setActive(e.newValue === 'island');
-    else if (e.key === 'fl.v1') syncTheme();
+    else if (e.key === 'fl.v1') { syncTheme(); refresh(); } // 主题 / 当前看板项目都在这份状态里
   });
   window.addEventListener('blur', () => { if (expanded) setExpanded(false); });
   window.addEventListener('focus', refresh);
@@ -159,7 +274,9 @@ async function boot() {
   pollTimer = setInterval(refresh, 1500);
   if (active) refresh();
   window.__island = {
-    get data() { return data; }, get pos() { return pos; }, get expanded() { return expanded; },
+    get data() { return data; }, get flow() { return flow; }, get sel() { return sel; },
+    get summary() { return islandSummary(flow, data); },
+    get pos() { return pos; }, get expanded() { return expanded; },
     setExpanded, applyLayout, refresh
   };
 }

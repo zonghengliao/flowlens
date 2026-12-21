@@ -1,0 +1,209 @@
+// 灵动岛摘要纯函数 + 接线契约单测：node --test tests/（全部虚构数据，不读真实看板）
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import {
+  ringPct, ringGeometry, islandSummary, RING_SMALL_R, RING_BIG_R
+} from '../src/island-core.js';
+
+const near = (a, b, eps = 1e-6) => assert.ok(Math.abs(a - b) < eps, `${a} ≈ ${b}`);
+
+/* 虚构看板：5 个在范围内（done 2 / running 1 / blocked 1 / todo 1）+ archived 1 + boundary 1 + 僵尸(running+orphan) 1 */
+function flowFixture() {
+  return {
+    board: 'dev',
+    project: 'p1',
+    nodes: [
+      { id: 't_a', title: '完成 A', status: 'done', startedAt: 100, completedAt: 200 },
+      { id: 't_b', title: '完成 B', status: 'done', startedAt: 110, completedAt: 210 },
+      { id: 't_c', title: '正在跑 C', status: 'running', startedAt: 300, orphan: false },
+      { id: 't_d', title: '阻塞 D', status: 'blocked', startedAt: 120 },
+      { id: 't_e', title: '待办 E', status: 'todo' },
+      { id: 't_x', title: '归档 X', status: 'archived' },
+      { id: 'out', title: '项目外边界', status: 'running', boundary: true },
+      { id: 't_z', title: '僵尸 Z', status: 'running', orphan: true, startedAt: 900 },
+    ],
+    edges: [],
+  };
+}
+
+function liveFixture() {
+  return {
+    running: [
+      { state: 'running', title: '会话一', profile: 'frontend-developer', source: 'kanban', taskId: 't_c', startedAt: 1000 },
+      { state: 'running', title: '会话二', profile: 'backend-developer', source: 'local', startedAt: 900 },
+    ],
+    errors: [
+      { state: 'failed', title: '挂了', profile: 'researcher', source: 'cron', activityAt: 500 },
+    ],
+  };
+}
+
+/* ---------------- ringPct ---------------- */
+
+test('ringPct：0/0 无任务时是 0（不能是 NaN）', () => {
+  assert.equal(ringPct(0, 0), 0);
+  assert.equal(ringPct(0, 7), 0);
+});
+
+test('ringPct：半 / 满 / 常见分数', () => {
+  assert.equal(ringPct(1, 2), 50);
+  assert.equal(ringPct(3, 4), 75);
+  assert.equal(ringPct(7, 7), 100);
+  near(ringPct(3, 7), 300 / 7);
+});
+
+test('ringPct：done > total 夹紧到 100，不画超一圈', () => {
+  assert.equal(ringPct(9, 7), 100);
+  assert.equal(ringPct(1000, 1), 100);
+});
+
+test('ringPct：脏输入（负数 / 字符串 / null / NaN）', () => {
+  assert.equal(ringPct(-1, 7), 0);
+  assert.equal(ringPct(3, -7), 0);
+  assert.equal(ringPct(3, 0), 0);
+  assert.equal(ringPct('2', '4'), 50);       // 数字字符串照样能算
+  assert.equal(ringPct(null, null), 0);
+  assert.equal(ringPct(undefined, 10), 0);
+  assert.equal(ringPct(NaN, 10), 0);
+  assert.equal(ringPct(3, Infinity), 0);
+});
+
+/* ---------------- ringGeometry ---------------- */
+
+test('ringGeometry：周长 = 2πr，offset 跟百分比互余', () => {
+  const g0 = ringGeometry(0, RING_SMALL_R);
+  const g50 = ringGeometry(50, RING_SMALL_R);
+  const g100 = ringGeometry(100, RING_SMALL_R);
+  near(g0.c, 2 * Math.PI * RING_SMALL_R);
+  near(g0.offset, g0.c);                 // 0% → 整圈都藏在 offset 里
+  near(g50.offset, g50.c / 2);
+  near(g100.offset, 0);
+  assert.equal(g0.c, g100.c);
+});
+
+test('ringGeometry：越界 / 脏输入夹紧，默认半径与自定义半径', () => {
+  assert.equal(ringGeometry(150, RING_BIG_R).offset, 0);
+  assert.equal(ringGeometry(-20, RING_BIG_R).offset, ringGeometry(0, RING_BIG_R).c);
+  assert.equal(ringGeometry('abc', 10).offset, ringGeometry(0, 10).c);
+  assert.equal(ringGeometry(NaN).offset, ringGeometry(0).c);
+  near(ringGeometry(100, 12).c, 2 * Math.PI * 12);
+  // 半径非法时退回默认半径
+  near(ringGeometry(50, 0).c, 2 * Math.PI * RING_SMALL_R);
+});
+
+/* ---------------- islandSummary ---------------- */
+
+test('islandSummary：统计口径与体检一致（不含 archived / boundary；orphan 不算执行中）', () => {
+  const s = islandSummary(flowFixture(), liveFixture());
+  assert.equal(s.hasFlow, true);
+  assert.equal(s.total, 6);           // done 2 + running 1 + blocked 1 + todo 1 + 僵尸 1（archived / boundary 不算）
+  assert.equal(s.done, 2);
+  assert.equal(s.running, 1);         // 只算 t_c；t_z 是僵尸、out 是边界
+  assert.equal(s.blocked, 1);
+  assert.equal(s.zombie, 1);
+  assert.equal(s.runningLive, 2);
+  assert.equal(s.err, 1);
+  near(s.pct, ringPct(2, 6));
+  assert.equal(Math.round(s.pct), 33);
+});
+
+test('islandSummary：当前执行任务标题取最近开始的 running 任务', () => {
+  const f = flowFixture();
+  f.nodes.push({ id: 't_new', title: '新任务  ', status: 'running', startedAt: 500 });
+  const s = islandSummary(f, liveFixture());
+  assert.equal(s.curTitle, '新任务');  // 空白被压平
+  assert.equal(s.curId, 't_new');
+  assert.equal(s.running, 2);
+});
+
+test('islandSummary：看板没有 running 时标题退回活动会话；两者都没数据为空串', () => {
+  const f = flowFixture();
+  f.nodes = f.nodes.filter(n => n.id !== 't_c');
+  const s = islandSummary(f, liveFixture());
+  assert.equal(s.running, 0);
+  assert.equal(s.curTitle, '会话一');
+  assert.equal(s.curId, 't_c');
+
+  const none = islandSummary({ nodes: [] }, { running: [], errors: [] });
+  assert.equal(none.curTitle, '');
+  assert.equal(none.curId, '');
+  assert.equal(none.total, 0);
+  near(none.pct, 0);
+});
+
+test('islandSummary：flow 为 null（还没取到 / 读取失败）时退回活动会话口径', () => {
+  const s = islandSummary(null, liveFixture());
+  assert.equal(s.hasFlow, false);
+  assert.equal(s.total, 0);
+  assert.equal(s.done, 0);
+  assert.equal(s.pct, 0);
+  assert.equal(s.running, 0);
+  assert.equal(s.runningLive, 2);
+  assert.equal(s.err, 1);
+  assert.equal(s.curTitle, '会话一');
+});
+
+test('islandSummary：live 为 null 也能只靠看板出数', () => {
+  const s = islandSummary(flowFixture(), null);
+  assert.equal(s.hasFlow, true);
+  assert.equal(s.done, 2);
+  assert.equal(s.runningLive, 0);
+  assert.equal(s.err, 0);
+  assert.equal(s.curTitle, '正在跑 C');  // 看板自己就有标题
+  assert.equal(s.curId, 't_c');
+});
+
+test('islandSummary：脏数据不抛（nodes 里混 null / 缺 status）', () => {
+  const s = islandSummary({ nodes: [null, { id: 'a' }, { id: 'b', status: 'done' }] }, undefined);
+  assert.equal(s.hasFlow, true);
+  assert.equal(s.total, 2);
+  assert.equal(s.done, 1);
+  assert.equal(ringPct(s.done, s.total), 50);
+  // flow 不是对象但带 nodes（坏数据）→ hasFlow=false，不崩
+  assert.equal(islandSummary({}, null).hasFlow, false);
+  assert.equal(islandSummary({ nodes: 'x' }, null).hasFlow, false);
+});
+
+/* ---------------- 接线契约（不跑 Tauri，只查源码有没有接上） ---------------- */
+
+test('回归：灵动岛进度环 / 执行中数量 / 阻塞红点 接线', () => {
+  const html = fs.readFileSync(new URL('../island.html', import.meta.url), 'utf8');
+  const js = fs.readFileSync(new URL('../src/island.js', import.meta.url), 'utf8');
+  const css = fs.readFileSync(new URL('../src/island.css', import.meta.url), 'utf8');
+  const core = fs.readFileSync(new URL('../src/island-core.js', import.meta.url), 'utf8');
+  // 纯函数模块不引 Tauri / DOM，Node 可直接 import
+  assert.ok(!/from '@tauri-apps/.test(core) && !/document\./.test(core), 'island-core.js 保持纯函数（无 Tauri / DOM）');
+  // 数据：继续轮询 list_live，新增 get_flow（跟着 fl.v1 的当前看板项目）
+  assert.ok(js.includes("invoke('list_live')"), '保留活动会话轮询');
+  assert.ok(js.includes("invoke('get_flow'"), '新增 get_flow 取看板数据');
+  assert.ok(js.includes("invoke('list_boards')") && js.includes("invoke('list_projects'"), '无 fl.v1 选择时按 list_boards / list_projects 兜底');
+  assert.ok(js.includes("localStorage.getItem('fl.v1')"), '跟随主窗口当前看板 / 项目（fl.v1）');
+  assert.ok(js.includes('setInterval(refresh, 1500)'), '轮询节奏不变（1.5s）');
+  // 进度环：SVG circle + ringGeometry 写 dasharray/dashoffset
+  assert.ok(html.includes('id="ringFill"') && html.includes('id="ringFillBig"'), '胶囊小环 + 面板大环都有 SVG fill 圆');
+  assert.ok(html.includes('class="ring-bg"') && html.includes('class="ring-fg"') && html.includes('viewBox="0 0 18 18"') && html.includes('viewBox="0 0 30 30"'),
+    '进度环用 SVG circle（底环 + 进度环，两套尺寸）');
+  assert.ok(js.includes("setAttribute('stroke-dasharray'") && js.includes("setAttribute('stroke-dashoffset'"), '用 stroke-dasharray / dashoffset 画进度');
+  assert.ok(js.includes('ringGeometry(') && js.includes('islandSummary('), 'island.js 用纯函数算百分比与摘要');
+  // 数字与文案
+  assert.ok(html.includes('id="prog"') && js.includes('class="of"') && css.includes('.prog'), '胶囊有「3/7」完成/总数');
+  assert.ok(js.includes('完成 ') && js.includes('总 '), '展开面板用中文语义「N 完成 / M 总」');
+  assert.ok(js.includes('执行中') && js.includes('class="bd"'), '执行中数量 + 阻塞红点');
+  assert.ok(js.includes('class="bang"'), '报错会话红色徽标');
+  assert.ok(js.includes('cur-t') && js.includes('esc(s.curTitle)'), '当前执行任务标题（转义后输出，超长省略）');
+  assert.ok(js.includes('空闲 · 无执行中任务') && js.includes('空闲 · 无运行中会话'), '看板空态与原活动会话空态文案都在');
+  // 样式：新组件都落到 island.css，并用主题变量
+  for (const k of ['.ring{', '.ring.full', '.ring.big', '.prog{', '.sum .cur-t', '.sum .cnt', '.sum .bd', '.sum .bang', '.phead{', '.phead-l1', '.phead-l2']) {
+    assert.ok(css.includes(k), 'island.css 有 ' + k);
+  }
+  assert.ok(css.includes('var(--ok)') && css.includes('--ok:#4E9A6B') && css.includes('--ok:#5FB07F'), '完成率 100% 变绿，亮 / 暗主题都有 --ok');
+  assert.ok(css.includes('[hidden]{display:none !important}'), 'hidden 能压过 .ring / .phead 的 display');
+  // 不破坏原有窗口尺寸 / 拖动 / 点击行为
+  assert.ok(js.includes('const W_COLLAPSED = 348') && js.includes('const W_EXPANDED = 408'), '折叠 / 展开宽度不动');
+  assert.ok(html.includes('data-tauri-drag-region') && html.includes('id="chevBtn"') && html.includes('id="winBtn"') && html.includes('id="quitBtn"'), '拖动区与三个按钮都保留');
+  assert.ok(html.includes('id="liveBody"'), '活动会话面板保留（liveGroupsHtml 照旧渲染）');
+  assert.ok(js.includes('liveGroupsHtml(data || { running: [], errors: [] }, { showEmptyErr: true })'), '展开面板仍是同一套 live-ui 渲染');
+  assert.ok(js.includes("$wrap.classList.toggle('expanded', expanded)") && js.includes("invoke('island_layout'") && js.includes("invoke('island_after_move')"),
+    '展开逻辑 / 窗口摆位 / 拖动吸附都未动');
+});

@@ -7,7 +7,7 @@ html[data-theme="light"]{
   --border:#D9DFE3; --border-2:#B5C2CB;
   --text:#1B232B; --text-2:#4A5662; --text-3:#7B8794;
   --brand:#51697C;
-  --st-running:#E39B2E; --err:#C8503F;
+  --st-running:#E39B2E; --err:#C8503F; --ok:#4E9A6B;
   --glass:rgba(252,252,249,.93);
   /* 窗口比胶囊大 14px（wrap padding）：投影 blur 12 + offset 2 = 14，正好在窗口内淡出，不会被边界硬切 */
   --island-shadow:0 2px 12px rgba(25,35,45,.20),0 1px 2px rgba(25,35,45,.10);
@@ -17,11 +17,12 @@ html[data-theme="dark"]{
   --border:#2A3540; --border-2:#3C4B59;
   --text:#E8EDF1; --text-2:#A8B5C1; --text-3:#798896;
   --brand:#7FA0B8;
-  --st-running:#F2B14B; --err:#E06B5A;
+  --st-running:#F2B14B; --err:#E06B5A; --ok:#5FB07F;
   --glass:rgba(22,29,37,.93);
   --island-shadow:0 2px 12px rgba(0,0,0,.55),0 1px 2px rgba(0,0,0,.35);
 }
 *{box-sizing:border-box}
+[hidden]{display:none !important}   /* .ring / .prog / .phead 都是 flex/grid，hidden 要能压过它们 */
 html,body{margin:0;padding:0;background:transparent;overflow:hidden}
 body{
   font-family:var(--font); font-size:12.5px; color:var(--text);
@@ -32,7 +33,7 @@ button{font:inherit;color:inherit}
 #wrap{width:100%; padding:14px; display:flex; flex-direction:column}
 
 .pill{
-  height:40px; flex:none; display:flex; align-items:center; gap:8px;
+  height:40px; flex:none; display:flex; align-items:center; gap:6px;
   padding:0 6px 0 9px; border-radius:20px;
   background:var(--glass); border:1px solid var(--border);
   box-shadow:var(--island-shadow);
@@ -45,12 +46,36 @@ button{font:inherit;color:inherit}
   grid-template-rows:repeat(3,3px); gap:2px 3px; place-content:center; opacity:.55;
 }
 .grip i{width:3px;height:3px;border-radius:50%;background:var(--text-3)}
+
+/* 完成进度环：胶囊里 18px 小环 + 展开面板 30px 大环，同一套 circle 样式；
+   dasharray / dashoffset 由 island.js 按 ringGeometry() 算好写进属性（12 点方向起笔） */
+.ring{width:18px;height:18px;flex:none;display:grid;place-items:center}
+.ring svg{display:block;transform:rotate(-90deg)}
+.ring circle{fill:none;stroke-width:2.4}
+.ring .ring-bg{stroke:var(--border-2);opacity:.45}
+.ring .ring-fg{stroke:var(--brand);stroke-linecap:round;transition:stroke-dashoffset .35s ease}
+.ring.full .ring-fg{stroke:var(--ok)}   /* 全部完成转绿 */
+.ring.big{width:30px;height:30px}
+.ring.big circle{stroke-width:3}
+/* 「3/7」：完成数 / 总数（全称在悬停 title 与展开面板里） */
+.prog{flex:none;display:inline-flex;align-items:baseline;font-size:11.5px;color:var(--text-2);font-variant-numeric:tabular-nums;white-space:nowrap}
+.prog b{font-weight:700;color:var(--text);font-size:12px}
+.prog .of{color:var(--text-3)}
+
 .sum{flex:1; min-width:0; display:flex; align-items:center; gap:6px; white-space:nowrap; overflow:hidden; font-size:12px; color:var(--text-2)}
 .sum b{font-weight:700; color:var(--text); font-variant-numeric:tabular-nums}
 .sum .run-t{color:var(--st-running)}
 .sum .err-t{color:var(--err)}
-.sum .sep{width:1px;height:12px;background:var(--border-2);opacity:.6;flex:none}
-.sum .idle-t{color:var(--text-3)}
+.sum .idle-t{color:var(--text-3); display:inline-flex; align-items:center; gap:6px}
+.sum .cur-t{flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; color:var(--text); font-weight:500}
+.sum .cnt{flex:none; display:inline-flex; align-items:center; gap:3px; font-variant-numeric:tabular-nums}
+.sum .cnt b{font-weight:700}
+/* 阻塞小圆点（blocked > 0）：红点 + 数字 */
+.sum .bd{width:6px;height:6px;flex:none;border-radius:50%;background:var(--err);box-shadow:0 0 0 3px rgba(200,80,63,.16)}
+.sum .cnt.blk b{color:var(--err)}
+/* 报错会话：红色「!」徽标 + 数字 */
+.sum .bang{width:12px;height:12px;flex:none;border-radius:50%;background:var(--err);color:#fff;font-size:8.5px;font-weight:800;line-height:12px;text-align:center}
+.sum .cnt.errc b{color:var(--err)}
 .chev{
   width:26px; height:26px; flex:none; border:0; border-radius:50%; background:transparent;
   display:grid; place-items:center; cursor:pointer; color:var(--text-3);
@@ -66,6 +91,17 @@ button{font:inherit;color:inherit}
   max-height:400px; overflow-y:auto; overscroll-behavior:contain;
 }
 #wrap.expanded .panel{display:block}
+/* 展开面板顶部：项目进度（大环 + 「3 完成 / 7 总 · 43%」+ 执行中/阻塞/报错摘要） */
+.phead{display:flex; align-items:center; gap:10px; padding:2px 2px 9px; margin-bottom:9px; border-bottom:1px solid var(--border)}
+.phead-t{min-width:0; display:flex; flex-direction:column; gap:2px}
+.phead-l1{font-size:11.5px; color:var(--text-2); white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+.phead-l1 b{font-size:13.5px; font-weight:700; color:var(--text); font-variant-numeric:tabular-nums}
+.phead-l1 .of{color:var(--text-3)}
+.phead-l1 .pct{margin-left:6px; font-weight:700; color:var(--brand); font-variant-numeric:tabular-nums}
+.phead-l2{font-size:10.5px; color:var(--text-3); display:flex; align-items:center; gap:5px; flex-wrap:wrap}
+.phead-l2 .run{color:var(--st-running); font-weight:600}
+.phead-l2 .warn{color:var(--err); font-weight:600}
+.phead-l2 .dsep{font-style:normal; opacity:.5}
 .panel .lv-body{gap:10px}
 .panel .lv-card{padding:8px 9px 8px 13px}
 .panel .lv-ttl{font-size:12px}
