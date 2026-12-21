@@ -760,3 +760,17 @@ test('normalizeReason：去掉 URL / 日期时刻 / id / 数字，保留原因�
   assert.equal(normalizeReason('   '), '');
   assert.equal(normalizeReason(null), '');
 });
+
+test('回归：体检趋势区块接线（7/30 天切换 + 周期中位数 + 积压折线 + fl.trendDays）', () => {
+  const fs = require('node:fs');
+  const js = fs.readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
+  const css = fs.readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  assert.ok(js.includes('trendSectionHtml(T, C, BL)'), '趋势区块要由 trendSectionHtml 渲染');
+  assert.ok(js.includes('cycleStats(D.nodes || [], TREND_DAYS, nowMs)'), '要按窗口算完成周期中位数');
+  assert.ok(js.includes('backlogSeries(D.nodes || [], TREND_DAYS, nowMs)'), '要按窗口算积压曲线');
+  assert.ok(js.includes("'fl.trendDays'"), '窗口偏好存本机 fl.trendDays');
+  assert.ok(js.includes('data-tdays'), '切换按钮要带 data-tdays 供委托');
+  assert.ok(js.includes('完成周期中位数') && js.includes('积压（未完成数）'), '中文标签');
+  assert.ok(js.includes('<polyline class="bline"'), '积压用 SVG polyline');
+  assert.ok(css.includes('.tseg.on') && css.includes('.tchart.dense'), '切换按钮与 30 天密集柱样式');
+});

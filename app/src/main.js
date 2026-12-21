@@ -7,7 +7,7 @@ import { exportDiagram, exportSvg, exportMarkdown, exportMermaid, exportCsv } fr
 import { computeInsights, computeBottlenecks, fmtDur as fmtDurMs, aggregateUsage, fmtTokens, fmtCost, fmtChipCost, sumCostUsd } from './insights.js';
 import { diffAlerts, mergeAlerts, fmtAgo } from './alerts.js';
 import { gitSectionHtml, hasWorkspace } from './gitinfo.js';
-import { computeTrends, makeSnapshot, parseSnapshots, pushSnapshot, snapshotsFor, diffSnapshot, sameMetrics, SNAPSHOTS_KEY } from './trends.js';
+import { computeTrends, cycleStats, backlogSeries, makeSnapshot, parseSnapshots, pushSnapshot, snapshotsFor, diffSnapshot, sameMetrics, SNAPSHOTS_KEY, TREND_DAY_OPTIONS } from './trends.js';
 import { RULES_KEY, parseRules, upsertRule, removeRule, matchRules, ruleText } from './rules.js';
 import { collapseChain as foldChain, aggExpandIds } from './fold.js';
 import { VIEWS_KEY, WATCH_KEY, parseViews, cleanView, viewSummary, watchKey, parseWatch, cleanWatch, flattenRows, searchRows, upsertWatch, removeWatch } from './views.js';
@@ -36,6 +36,13 @@ const st = {
 };
 let LIVE = null, liveSig = '', livePolling = false;
 let gitTok = 0; /* 工作区 git 现场请求序号：丢弃过期返回 */
+/* 体检趋势时间窗口：7 / 30 天可切，本机偏好存 fl.trendDays，默认 7 天 */
+let TREND_DAYS = 7;
+try { if (Number(localStorage.getItem('fl.trendDays')) === 30) TREND_DAYS = 30; } catch (_) {}
+function setTrendDays(d) {
+  TREND_DAYS = Number(d) === 30 ? 30 : 7;
+  try { localStorage.setItem('fl.trendDays', String(TREND_DAYS)); } catch (_) {}
+}
 /* ---------- 保存视图 / 关注任务 / 跨项目搜索（全在本机，不写 Hermes） ---------- */
 let VIEWS = [], WATCH = [], GS_ROWS = [], GS_HITS = [], gsLoading = false, gsCache = null, gsToken = 0;
 let RULES = [], SNAPS = [];
@@ -2444,6 +2451,44 @@ function bottleneckSectionHtml(B) {
   h += '</div>';
   return h;
 }
+/* 体检 · 趋势：近 N 天吞吐柱 + 完成周期中位数 / P90 + 积压（未完成数）折线，N 可在 7 / 30 天切换。
+   数据全部来自 trends.js 纯函数（computeTrends / cycleStats / backlogSeries），只读。 */
+function trendSectionHtml(T, C, BL) {
+  const d = T.days, dense = d > 7;
+  const seg = TREND_DAY_OPTIONS.map(n => '<button class="tseg' + (n === d ? ' on' : '') + '" data-tdays="' + n + '"' +
+    ' aria-pressed="' + (n === d ? 'true' : 'false') + '" title="按近 ' + n + ' 天统计">' + n + '天</button>').join('');
+  let h = '<div class="isec trsec"><h4>近 ' + d + ' 天完成吞吐 <em>' + T.totalDone + ' 个</em>' +
+    '<span class="tsegw" role="group" aria-label="趋势时间窗口">' + seg + '</span></h4>';
+  h += '<div class="tchart' + (dense ? ' dense' : '') + '">' + T.buckets.map((b, i) => {
+    const showLabel = !dense || i % 5 === 0 || i === T.buckets.length - 1;
+    return '<div class="tbar" title="' + esc(b.key + '：完成 ' + b.count + ' 个') + '">' + (dense ? '' : '<b>' + b.count + '</b>') +
+      '<div class="tcol"><i style="height:' + Math.round(b.count / T.maxDay * 100) + '%"></i></div>' +
+      '<small>' + (showLabel ? esc(b.label) : '') + '</small></div>';
+  }).join('') + '</div>';
+  h += '<div class="cstat">' +
+    '<div class="cbox"><label>完成周期中位数</label><b>' + (C.medianMs != null ? fsDur(C.medianMs) : '—') + '</b>' +
+    '<small>' + (C.completed ? C.completed + ' 个完成样本（开始 → 完成）' : '窗口内没有含起止时间的完成样本') + '</small></div>' +
+    '<div class="cbox"><label>完成周期 P90</label><b>' + (C.p90Ms != null ? fsDur(C.p90Ms) : '—') + '</b>' +
+    '<small>' + (C.completed ? '90% 的完成样本快于此值' : '暂无 P90') + '</small></div></div>';
+  const n = BL.length;
+  const maxOpen = Math.max(0, ...BL.map(p => p.open));
+  const curOpen = n ? BL[n - 1].open : 0;
+  const W = 300, H = 56;
+  const px = i => (n > 1 ? (i / (n - 1)) * W : 0);
+  const py = v => H - 1 - (maxOpen ? (v / maxOpen) * (H - 6) : 0);
+  h += '<h4 class="bserieshd">积压（未完成数）<em>当前 ' + curOpen + ' 个 · 峰值 ' + maxOpen + ' 个</em></h4>';
+  h += '<div class="bsvgw"><svg class="bsvg" viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none" role="img" aria-label="近 ' +
+    d + ' 天积压曲线：当前 ' + curOpen + ' 个，峰值 ' + maxOpen + ' 个">' +
+    '<line class="baxis" x1="0" y1="' + (H - 1) + '" x2="' + W + '" y2="' + (H - 1) + '"/>' +
+    '<polyline class="bline" points="' + BL.map((p, i) => px(i).toFixed(1) + ',' + py(p.open).toFixed(1)).join(' ') + '"/>' +
+    BL.map((p, i) => '<circle class="bdot" cx="' + px(i).toFixed(1) + '" cy="' + py(p.open).toFixed(1) + '" r="1.6">' +
+      '<title>' + esc(p.day.slice(5) + ' 结束：未完成 ' + p.open + ' 个') + '</title></circle>').join('') +
+    '</svg></div>';
+  if (n) h += '<div class="baxisx"><span>' + esc(BL[0].day.slice(5)) + '</span><span>' + esc(BL[n - 1].day.slice(5)) + '</span></div>';
+  if (!maxOpen) h += '<div class="iempty">近 ' + d + ' 天每天结束时都没有未完成任务</div>';
+  h += '</div>';
+  return h;
+}
 function openInsights() {
   if (!D) { toast('数据还没加载好'); return; }
   closeMenu();
@@ -2457,7 +2502,11 @@ function openInsights() {
   let snapped = false;
   if (!prev || !sameMetrics(prev, snap)) { SNAPS = pushSnapshot(SNAPS, snap); saveSnaps(); snapped = true; }
   const hist = snapshotsFor(SNAPS, curBoard, curProj).slice(0, 5);
-  const T = computeTrends(D, nowMs, 7);
+  const T = computeTrends(D, nowMs, TREND_DAYS);
+  const C = cycleStats(D.nodes || [], TREND_DAYS, nowMs);
+  const BL = backlogSeries(D.nodes || [], TREND_DAYS, nowMs);
+  // 切窗口是整块重渲染：弹窗已开着时保留滚动位置，重新打开则回到顶部
+  const prevScroll = ($('#insightMask') && !$('#insightMask').hidden && $('#insightBody')) ? $('#insightBody').scrollTop : 0;
   const sub = (D.board || st.board || '') + ' / ' + ((D.project && D.project.name) || st.project || '') +
     ' · 共 ' + I.total + ' 个任务（不含归档 · 不含项目外）' + (lastSyncAt ? ' · 更新于 ' + rel(lastSyncAt) : '');
   $('#insightSub').textContent = sub;
@@ -2480,11 +2529,9 @@ function openInsights() {
   h += '<div class="itile' + (I.maxRun != null ? ' warn' : '') + '"><label>最长执行中</label><b>' + (I.maxRun != null ? fsDur(I.maxRun) : '—') + '</b><small>' + (I.runningCount ? I.runningCount + ' 个任务正在执行' : '当前没有执行中任务') + '</small></div>';
   h += '<div class="itile' + (I.retryCount ? ' bad' : '') + '"><label>返工热点</label><b>' + I.retryCount + ' 个</b><small>累计失败 run ' + I.retryRuns + ' 次</small></div>';
   h += '</div>';
-  h += '<div class="isec"><h4>近 7 天完成吞吐 <em>' + T.totalDone + ' 个</em></h4><div class="tchart">' +
-    T.buckets.map(b => '<div class="tbar" title="' + esc(b.key + '：完成 ' + b.count) + '"><b>' + b.count + '</b><div class="tcol"><i style="height:' + Math.round(b.count / T.maxDay * 100) + '%"></i></div><small>' + esc(b.label) + '</small></div>').join('') +
-    '</div></div>';
+  h += trendSectionHtml(T, C, BL);
   h += '<div class="isec"><h4>负责人负载 <em>' + T.owners.length + ' 人</em></h4>' + (T.owners.length
-    ? T.owners.slice(0, 10).map(o => '<div class="towner"><div class="tname">' + esc(o.name) + '</div><div class="tmeta">执行 ' + o.running + ' · 阻塞 ' + o.blocked + ' · 待办 ' + o.pending + ' · 7 天完成 ' + o.done7d + '</div><div class="tspark">' +
+    ? T.owners.slice(0, 10).map(o => '<div class="towner"><div class="tname">' + esc(o.name) + '</div><div class="tmeta">执行 ' + o.running + ' · 阻塞 ' + o.blocked + ' · 待办 ' + o.pending + ' · ' + T.days + ' 天完成 ' + o.done7d + '</div><div class="tspark">' +
       o.daily.map((c, i) => '<i style="height:' + Math.max(8, Math.round(c / T.maxOwnerDay * 100)) + '%" title="' + esc(T.buckets[i].label + '：' + c) + '"></i>').join('') + '</div></div>').join('')
     : '<div class="iempty">没有可统计的负责人数据</div>') + '</div>';
   h += '<div class="isec"><h4>正在执行 <em>' + I.running.length + '</em></h4>' + rows(I.running.slice(0, 5), n =>
@@ -2516,7 +2563,14 @@ function openInsights() {
   h += '<div class="isec"><h4>下一步可开工 <em>' + I.next.length + '</em></h4>' + rows(I.next, n =>
     '<button class="irow" data-jump="' + esc(n.id) + '"><span class="idot" style="--ic:var(--st-' + n.status + ')"></span><span class="iid">' + esc(n.id) + '</span><span class="ititle">' + esc(n.title) + '</span><span class="imeta">' + esc(statusLabel(n)) + ' · ' + (n.pending.length ? ('等 ' + n.pending.length + ' 个上游') : '上游已满足') + '</span></button>', '没有待办任务') + '</div>';
   $('#insightBody').innerHTML = h;
+  if (prevScroll) $('#insightBody').scrollTop = prevScroll;
   lastInsights = I;
+  $$('#insightBody [data-tdays]').forEach(b => b.addEventListener('click', () => {
+    const want = Number(b.dataset.tdays) === 30 ? 30 : 7;
+    if (want === TREND_DAYS) return;
+    setTrendDays(want);
+    openInsights();
+  }));
   const sc = $('#snapClear');
   if (sc) sc.addEventListener('click', () => {
     SNAPS = SNAPS.filter(s => !(s.board === curBoard && s.project === curProj));
@@ -2536,6 +2590,13 @@ function insightsSummaryText(I) {
   const B = computeBottlenecks(D, Date.now());
   if (B.blocked.length) lines.push('瓶颈原因：' + B.blocked.map(b => b.reason + ' ×' + b.count + '（平均 ' + fsDur(b.avgWaitMs) + '）').join('；'));
   if (B.reworks.length) lines.push('返工聚类：' + B.reworks.map(r => r.id + ' 运行 ' + r.runs + ' 次 / 失败 ' + r.failures + ' 次' + (r.topErr ? '（' + r.topErr + '）' : '')).join('；'));
+  const tNow = Date.now();
+  const TS = computeTrends(D, tNow, TREND_DAYS);
+  const CS = cycleStats((D && D.nodes) || [], TREND_DAYS, tNow);
+  const BS = backlogSeries((D && D.nodes) || [], TREND_DAYS, tNow);
+  lines.push('近 ' + TS.days + ' 天趋势：完成 ' + TS.totalDone + ' 个' +
+    (CS.medianMs != null ? ' · 周期中位数 ' + fsDur(CS.medianMs) + (CS.p90Ms != null ? '（P90 ' + fsDur(CS.p90Ms) + '）' : '') : '') +
+    ' · 当前积压 ' + (BS.length ? BS[BS.length - 1].open : 0) + ' 个');
   if (I.critical.length > 1) lines.push('关键路径：' + I.critical.ids.join(' → '));
   if (I.next.length) lines.push('下一步：' + I.next.map(n => n.id + ' ' + n.title).join('；'));
   if (I.anomalies.length) lines.push('数据检查：' + I.anomalies.map(a => a.text).join('；'));

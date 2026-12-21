@@ -616,6 +616,30 @@ input:focus-visible{outline:none}
 .tcol{flex:1;width:100%;max-width:30px;min-height:30px;display:flex;align-items:flex-end;border-radius:5px;background:var(--subtle);overflow:hidden}
 .tcol i{display:block;width:100%;min-height:2px;border-radius:5px;background:var(--st-done);opacity:.85}
 .tbar small{font-size:10px;color:var(--text-3);white-space:nowrap}
+/* 体检趋势：7 / 30 天切换 + 完成周期 + 积压折线 */
+.trsec h4{flex-wrap:wrap}
+.tsegw{display:inline-flex;gap:0;margin-left:auto;border:1px solid var(--border);border-radius:7px;overflow:hidden;background:var(--subtle)}
+.tseg{height:20px;padding:0 8px;border:0;background:transparent;color:var(--text-3);font:inherit;font-size:10.5px;cursor:pointer;line-height:20px}
+.tseg+.tseg{border-left:1px solid var(--border)}
+.tseg:hover{color:var(--text)}
+.tseg.on{background:var(--brand);color:#fff;font-weight:650}
+.tchart.dense{gap:2px;padding:10px 2px 0}
+.tchart.dense .tcol{max-width:none;border-radius:2px;min-height:24px}
+.tchart.dense .tcol i{border-radius:2px}
+.tchart.dense .tbar small{font-size:8.5px}
+.cstat{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px}
+.cbox{border:1px solid var(--border);border-radius:9px;background:var(--subtle);padding:8px 10px;min-width:0}
+.cbox label{display:block;font-size:10.5px;color:var(--text-3);letter-spacing:.03em}
+.cbox b{display:block;font-size:17px;font-weight:700;color:var(--text);margin:3px 0 2px;font-variant-numeric:tabular-nums}
+.cbox small{display:block;font-size:10.5px;color:var(--text-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bserieshd{margin:12px 0 4px;font-size:11px;font-weight:650;letter-spacing:.04em;color:var(--text-3);display:flex;align-items:center;gap:6px}
+.bserieshd em{font-style:normal;font:10.5px var(--mono);color:var(--text-3);background:var(--subtle);border-radius:99px;padding:1px 6px}
+.bsvgw{border:1px solid var(--border);border-radius:9px;background:var(--subtle);padding:6px 8px 4px}
+.bsvg{display:block;width:100%;height:64px;overflow:visible}
+.bsvg .baxis{stroke:var(--border);stroke-width:1;vector-effect:non-scaling-stroke}
+.bsvg .bline{fill:none;stroke:var(--brand);stroke-width:1.8;stroke-linejoin:round;stroke-linecap:round;vector-effect:non-scaling-stroke}
+.bsvg .bdot{fill:var(--brand);opacity:.85}
+.baxisx{display:flex;justify-content:space-between;font-size:10px;color:var(--text-3);padding:2px 2px 0}
 .towner{display:grid;grid-template-columns:minmax(70px,130px) 1fr 88px;align-items:center;gap:8px;padding:5px 0;border-bottom:1px dashed var(--border);font-size:12px}
 .towner:last-child{border-bottom:0}
 .tname{font-weight:600;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
