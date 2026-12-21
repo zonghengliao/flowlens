@@ -845,6 +845,51 @@ await step('只读查询台（FlowLens-48）：打开 → SELECT 出表格 → �
   return { rows: first.rows, stat: first.stat, guard, projStat, closed };
 });
 
+await step('搜索操作符（FlowLens-49）：status: / priority: / 取反 / 非法按文本 / 提示下拉 Tab 补全', async () => {
+  const probe = (q) => page.evaluate(async (q) => {
+    const inp = document.querySelector('#q');
+    inp.focus();
+    inp.value = q;
+    inp.dispatchEvent(new Event('input', { bubbles: true }));
+    await new Promise(r => setTimeout(r, 90));
+    const D = window.__flow.data;
+    const byId = new Map(D.nodes.map(n => [n.id, n]));
+    /* 画布上真正渲染的节点（不含聚合节点），与 applySearch 的计数范围一致 */
+    const vis = [...document.querySelectorAll('.node')].map(e => byId.get(e.dataset.id)).filter(n => n && !n.agg);
+    const cnt = (fn) => vis.filter(fn).length;
+    const tip = document.querySelector('#qTip');
+    const parse = window.__flow.search.parse(q);
+    return { qc: document.querySelector('#qCount').textContent, total: vis.length,
+      sum: document.querySelector('#qCount').title, tipOpen: !tip.hidden,
+      val: inp.value, ops: parse.ops.length, text: parse.text,
+      expBlocked: cnt(n => n.status === 'blocked'),
+      expPrio: cnt(n => Number(n.priority || 0) >= 2),
+      expNotDone: cnt(n => n.status !== 'done'),
+      expCost: cnt(n => n.usage && Number(n.usage.costUsd) > 1) };
+  }, q);
+  const a = await probe('status:blocked');
+  const b = await probe('priority:>=2');
+  const c = await probe('-status:done');
+  const d = await probe('foo:bar');
+  const e = await probe('cost:>1');
+  const f = await probe('sta');
+  await page.focus('#q');
+  await page.keyboard.press('Tab');
+  const g = await page.evaluate(() => ({ val: document.querySelector('#q').value, rows: [...document.querySelectorAll('#qTip .qtip-row b')].map(x => x.textContent), open: !document.querySelector('#qTip').hidden }));
+  await page.keyboard.press('Escape');
+  const h = await page.evaluate(() => ({ val: document.querySelector('#q').value, open: !document.querySelector('#qTip').hidden, qc: document.querySelector('#qCount').textContent }));
+  const ok = a.sum === 'status blocked' && Number(a.qc) === a.expBlocked && a.expBlocked > 0
+    && b.sum === 'priority≥2' && Number(b.qc) === b.expPrio
+    && c.sum === '非 status done' && Number(c.qc) === c.expNotDone && c.expNotDone < c.total
+    && d.ops === 0 && d.text[0] === 'foo:bar' && d.sum === '文本「foo:bar」'
+    && e.sum === 'cost>1' && Number(e.qc) === e.expCost
+    && f.tipOpen && f.val === 'sta'
+    && g.val === 'status:' && g.open && g.rows.includes('status:running')
+    && h.val === '' && !h.open && h.qc === '';
+  if (!ok) throw new Error('搜索操作符断言失败 ' + JSON.stringify({ a, b, c, d, e, f, g, h }));
+  return { blocked: a.qc + '/' + a.total, prio: b.qc, notDone: c.qc + '/' + c.total, cost: e.qc, tab: g.val, cleared: h.qc === '' };
+});
+
 const failed = results.filter(r => !r.ok);
 const summary = {
   at: new Date().toISOString(),

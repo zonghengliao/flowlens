@@ -42,6 +42,7 @@ import { stallSummary, stallChipText, stallTone, stallLevelLabel, stallMeta, sta
 import { sigSummary, sigCopyText, sigOutcomeLabel, sigAgo } from './errorsig.js';
 import { buildTimeline as buildReplayTimeline, replayRange, snapshotAt, recentAt, replaySummary, nextSpeed, fmtClock as fmtReplayClock, tToPos, posToT, blockedEdges as replayBlockedEdges } from './replay.js';
 import { QUERY_TARGETS, queryTemplates, queryTemplate, querySummary, queryErrorText, queryCsv, queryCsvName, queryHint, queryColKind, queryHistAdd } from './query.js';
+import { parseSearch, matchSearch, searchSummary, searchSuggest } from './searchops.js';
 
 /* ---------- tiny dom helpers ---------- */
 const $ = (s, r) => (r || document).querySelector(s);
@@ -2447,13 +2448,20 @@ function bind() {
     copyText(insightsSummaryText(lastInsights)).then(() => toast('摘要已复制到剪贴板')).catch(e => toast('复制失败：' + msgOf(e)));
   });
   $('#insightMask').addEventListener('pointerdown', e => { if (e.target === $('#insightMask')) closeInsights(); });
+  bindSearchTip();
   $('#q').addEventListener('input', e => {
-    st.q = e.target.value.trim().toLowerCase();
+    st.q = e.target.value.trim();
     applySearch();
+    paintQTip();
   });
   $('#q').addEventListener('keydown', e => {
     if (e.key === 'Enter') { e.preventDefault(); jumpFirstMatch(); }
-    else if (e.key === 'Escape' && e.target.value) { e.target.value = ''; st.q = ''; applySearch(); e.stopPropagation(); }
+    else if ((e.key === 'Tab' || e.key === 'ArrowDown') && !e.shiftKey) { if (acceptQTip()) e.preventDefault(); }
+    else if (e.key === 'Escape' && e.target.value) {
+      e.target.value = ''; st.q = ''; applySearch();
+      const tip = $('#qTip'); if (tip) { tip.hidden = true; tip.innerHTML = ''; }
+      e.stopPropagation();
+    }
   });
   window.addEventListener('keydown', e => {
     const tag = (e.target.tagName || '').toLowerCase();
@@ -2493,9 +2501,39 @@ function bind() {
   const fbtn = $('#focusBtn'); if (fbtn) fbtn.addEventListener('click', () => clearFocus());
   window.addEventListener('focus', () => { if (!isPollPaused(st.pollMs)) { poll(true); pollLive(); pollStall(true); } });
 }
+/* 搜索匹配（FlowLens-49）：带操作符时按 parseSearch/matchSearch 判定，纯文本照旧看标题 / 编号 / 负责人；
+   同一搜索串只解析一次（节点多、applySearch 每节点都调）。 */
+let SP = { q: null, p: null };
+function searchParsed(q) {
+  if (SP.q !== q) { SP.q = q; SP.p = parseSearch(q); }
+  return SP.p;
+}
 function matchNode(n, q) {
   if (!q) return true;
-  return (n.title || '').toLowerCase().includes(q) || String(n.id).toLowerCase().includes(q) || String(n.assignee || '').toLowerCase().includes(q);
+  return matchSearch(n, searchParsed(q));
+}
+function paintQTip() {
+  const q = $('#q'), tip = $('#qTip'); if (!q || !tip) return;
+  const items = searchSuggest(q.value);
+  if (!items.length) { tip.hidden = true; tip.innerHTML = ''; return; }
+  tip.innerHTML = items.map((x, i) => '<button type="button" class="qtip-row' + (i === 0 ? ' on' : '') + '" data-ins="' + esc(x.text) + '" title="' + esc(x.hint || '') + '"><b>' + esc(x.label) + '</b><span>' + esc(x.hint || '') + '</span></button>').join('');
+  tip.hidden = false;
+}
+function acceptQTip() {
+  const tip = $('#qTip'); if (!tip || tip.hidden) return false;
+  const b = tip.querySelector('.qtip-row'); if (!b) return false;
+  const q = $('#q'); if (!q) return false;
+  q.value = b.dataset.ins; st.q = q.value.trim(); applySearch(); paintQTip();
+  return true;
+}
+function bindSearchTip() {
+  const q = $('#q'), tip = $('#qTip'); if (!q || !tip) return;
+  tip.addEventListener('mousedown', e => {
+    const b = e.target.closest('.qtip-row'); if (!b) return;
+    e.preventDefault();
+    q.value = b.dataset.ins; st.q = q.value.trim(); applySearch(); paintQTip(); q.focus();
+  });
+  q.addEventListener('blur', () => { setTimeout(() => { const t = $('#qTip'); if (t) t.hidden = true; }, 130); });
 }
 function applySearch() {
   let hits = 0;
@@ -2508,7 +2546,7 @@ function applySearch() {
     if (st.q && hit) hits++;
   }
   const qc = $('#qCount');
-  if (qc) { qc.textContent = st.q ? String(hits) : ''; qc.classList.toggle('none', !!st.q && !hits); }
+  if (qc) { qc.textContent = st.q ? String(hits) : ''; qc.classList.toggle('none', !!st.q && !hits); qc.title = st.q ? searchSummary(searchParsed(st.q)) : ''; }
   if (st.view === 'timeline') renderTimeline();
   if (st.view === 'table') renderTableView();
 }
@@ -5026,5 +5064,6 @@ function bindQueryUi() {
   }
 }
 
-window.__flow = { st: st, L: () => L, fit: fit, selectNode: selectNode, relayout: relayout, focusRunning: focusRunning, poll: poll, pollNow: refreshNow, poller: poller, openPollMenu: openPollMenu, exportPng: exportPng, exportSvgDiagram: exportSvgDiagram, exportMarkdownReport: exportMarkdownReport, exportMermaidDiagram: exportMermaidDiagram, exportCsvTable: exportCsvTable, exportHtmlReport: exportHtmlReport, openInsights: openInsights, closeInsights: closeInsights, openAlerts: openAlerts, openStall: openStall, closeStall: closeStall, pollStall: pollStall, pollFailsig: pollFailsig, focusFailGroup: focusFailGroup, clearFocus: clearFocus, openPortfolio: openPortfolio, jumpToNode: jumpToNode, setMinimap: setMinimap, setView: setView, renderTimeline: renderTimeline, setLayout: setLayout, generateBrief: generateBrief, maybeAutoBrief: maybeAutoBrief, replay: { enter: enterReplay, exit: exitReplay, seek: replaySeek, toggle: replayToggle, timeline: () => RP.timeline, snap: () => RP.snap, state: () => ({ on: RP.on, t: RP.t, playing: RP.playing, speed: RP.speed, min: RP.range.min, max: RP.range.max, n: RP.timeline.length }) }, query: { open: openQuery, close: closeQuery, run: runQueryNow, state: () => ({ open: !!($('#queryMask') && !$('#queryMask').hidden), target: queryTarget(), res: QRES }) }, lkState: () => ({ dragging: !!LK, pop: LKC ? { kind: LKC.kind, parent: LKC.parent, child: LKC.child, busy: LKC.busy, err: LKC.err } : null }), get data() { return D; } };
+window.__flow = { st: st, L: () => L, fit: fit, selectNode: selectNode, relayout: relayout, focusRunning: focusRunning, poll: poll, pollNow: refreshNow, poller: poller, openPollMenu: openPollMenu, exportPng: exportPng, exportSvgDiagram: exportSvgDiagram, exportMarkdownReport: exportMarkdownReport, exportMermaidDiagram: exportMermaidDiagram, exportCsvTable: exportCsvTable, exportHtmlReport: exportHtmlReport, openInsights: openInsights, closeInsights: closeInsights, openAlerts: openAlerts, openStall: openStall, closeStall: closeStall, pollStall: pollStall, pollFailsig: pollFailsig, focusFailGroup: focusFailGroup, clearFocus: clearFocus, openPortfolio: openPortfolio, jumpToNode: jumpToNode, setMinimap: setMinimap, setView: setView, renderTimeline: renderTimeline, setLayout: setLayout, generateBrief: generateBrief, maybeAutoBrief: maybeAutoBrief, replay: { enter: enterReplay, exit: exitReplay, seek: replaySeek, toggle: replayToggle, timeline: () => RP.timeline, snap: () => RP.snap, state: () => ({ on: RP.on, t: RP.t, playing: RP.playing, speed: RP.speed, min: RP.range.min, max: RP.range.max, n: RP.timeline.length }) }, search: { parse: parseSearch, match: (n, q) => matchSearch(n, parseSearch(q)), summary: q => searchSummary(parseSearch(q)) },
+  query: { open: openQuery, close: closeQuery, run: runQueryNow, state: () => ({ open: !!($('#queryMask') && !$('#queryMask').hidden), target: queryTarget(), res: QRES }) }, lkState: () => ({ dragging: !!LK, pop: LKC ? { kind: LKC.kind, parent: LKC.parent, child: LKC.child, busy: LKC.busy, err: LKC.err } : null }), get data() { return D; } };
 boot();

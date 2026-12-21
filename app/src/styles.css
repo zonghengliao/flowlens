@@ -96,7 +96,7 @@ svg{display:block}
 .chip.on{border-color:color-mix(in srgb,var(--c) 50%,var(--border));background:color-mix(in srgb,var(--c) 11%,var(--panel));color:var(--text)}
 .chip:not(.on){opacity:.5;background:transparent}
 .chip:not(.on) .cd{background:transparent;border:1.5px solid var(--c)}
-.search{display:flex;align-items:center;gap:6px;height:29px;padding:0 10px;border-radius:8px;border:1px solid var(--border);background:var(--panel);width:212px}
+.search{position:relative;display:flex;align-items:center;gap:6px;height:29px;padding:0 10px;border-radius:8px;border:1px solid var(--border);background:var(--panel);width:212px}
 .search svg{color:var(--text-3);flex:none}
 .search input{border:0;outline:0;background:transparent;font:inherit;font-size:12px;color:var(--text);width:100%}
 .search input::placeholder{color:var(--text-3)}
@@ -1203,3 +1203,11 @@ body:has(.drawer.open) .rpside{right:402px}
 .modal.query .qtable td.qempty{text-align:center;color:var(--muted-foreground);padding:18px 10px}
 .modal.query .qerr{padding:14px 12px;font-size:12.5px;color:#c0504d;white-space:pre-wrap;word-break:break-word}
 .modal.query .qstat:empty{display:none}
+
+/* ===== 搜索操作符提示（FlowLens-49） ===== */
+.search .qtip{position:absolute;top:33px;right:0;width:min(360px,80vw);max-height:230px;overflow:auto;background:var(--card);border:1px solid var(--border);border-radius:9px;box-shadow:0 8px 22px rgba(0,0,0,.18);padding:4px;z-index:60}
+.search .qtip-row{display:flex;align-items:baseline;gap:8px;width:100%;text-align:left;border:0;background:transparent;padding:5px 8px;border-radius:6px;cursor:pointer;color:var(--foreground)}
+.search .qtip-row:hover,.search .qtip-row.on{background:var(--accent);color:var(--card)}
+.search .qtip-row b{font:600 11.5px var(--mono);white-space:nowrap}
+.search .qtip-row span{font-size:11px;color:var(--muted-foreground);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.search .qtip-row:hover span,.search .qtip-row.on span{color:inherit;opacity:.85}

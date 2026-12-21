@@ -81,8 +81,9 @@
     <button class="btn ibtn" id="queryBtn" title="只读查询台：对看板库 / 项目库执行单条 SELECT（本机，最多 200 行，2 秒超时）">⌗</button>
     <label class="search">
       <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-      <input id="q" placeholder="搜索标题 / 编号 / 责任人（回车定位）" autocomplete="off" spellcheck="false">
+      <input id="q" placeholder="搜索标题 / 编号 / 责任人 · status:running assignee:manong priority:>=2" autocomplete="off" spellcheck="false">
       <span class="qcount" id="qCount"></span>
+      <div class="qtip" id="qTip" hidden role="listbox" aria-label="搜索操作符提示"></div>
     </label>
     <button class="btn" id="focusRun" title="聚焦执行中任务（R）"><span style="color:var(--st-running)">◎</span> 聚焦执行中 <kbd>R</kbd></button>
     <button class="btn primary" id="newTaskBtn" title="新建 kanban 任务：填写对话框，由本机 Hermes 写入当前看板（C）"><span>＋</span> 新建任务 <kbd>C</kbd></button>
