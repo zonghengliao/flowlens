@@ -28,6 +28,10 @@ import {
   ACTION_LABELS, BLOCK_KIND_OPTIONS, actionMatrix, gateFor, buildActionPayload, confirmText,
   priorityChoices, priorityDefault, assigneeChoices, modelSelectOptions, actionDoneText
 } from './task-actions.js';
+import {
+  validateLink, validateUnlink, linkBlockedReason,
+  linkConfirm, unlinkConfirm, linkDoneText, unlinkDoneText, draftPath
+} from './links.js';
 
 /* ---------- tiny dom helpers ---------- */
 const $ = (s, r) => (r || document).querySelector(s);
@@ -76,6 +80,8 @@ let L = { w: 0, h: 0, pos: {}, mode: 'chain' };
 const els = new Map();
 const edgeEls = new Map();
 let menuEl = null;
+/* 画布拖拽连边：LK = 正在拖的临时连线；LKC = 待确认的依赖弹层（新建 / 删除共用） */
+let LK = null, LKC = null;
 
 /* ---------- 动态提醒（纯本地存储，不写 Hermes） ---------- */
 let ALERTS = [], alertUnread = 0, alertsEnabled = true, alertStaleMin = 60;
@@ -609,10 +615,13 @@ function nodeHTML(n) {
     feed = '<div class="feed">' + tail.map(fiRow).join('') + liveRow() + '</div>';
     more = '<div class="nmore"><span>共 ' + ACT.total + ' 条执行记录</span><b>查看全部 →</b></div>';
   }
+  /* 连接点：hover 显示的圆点，按住拖到另一个节点上建立依赖（本机模式；远程模式置灰并给提示） */
+  const lkWhy = linkLockReason();
+  const dot = '<div class="lkdot' + (lkWhy ? ' off' : '') + '" title="' + esc(lkWhy || '按住拖到另一个节点：把当前任务设为对方的父任务') + '" aria-hidden="true"></div>';
   return '<div class="nh"><span class="pill"><i class="pdot"></i>' + esc(lbl) + '</span><span class="nid">' + esc(n.id) + '</span>' +
     (dur ? '<span class="ndur" data-since="' + (run ? n.startedAt : '') + '" data-until="' + (run ? '' : (n.completedAt || '')) + '">' + dur + '</span>' : '') + '</div>' +
     '<div class="ntitle">' + esc(n.title) + '</div>' +
-    '<div class="nmeta">' + meta + '</div>' + feed + more;
+    '<div class="nmeta">' + meta + '</div>' + feed + more + dot;
 }
 function buildNodes() {
   const layer = $('#nodes');
@@ -627,6 +636,12 @@ function buildNodes() {
     el.setAttribute('role', 'button');
     el.setAttribute('aria-label', statusLabel(n) + ' ' + n.id + ' ' + n.title);
     el.addEventListener('click', ev => { ev.stopPropagation(); selectNode(n.id); });
+    /* 连接点：pointerdown 起手拖连线，拦住冒泡（别触发选中 / 画布平移），click 也别让节点收走 */
+    const dot = el.querySelector('.lkdot');
+    if (dot) {
+      dot.addEventListener('pointerdown', ev => { ev.stopPropagation(); ev.preventDefault(); beginLink(n.id, ev); });
+      dot.addEventListener('click', ev => { ev.stopPropagation(); ev.preventDefault(); });
+    }
     el.addEventListener('keydown', ev => {
       if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); ev.stopPropagation(); jumpToNode(n.id); }
       else if (ev.key === 'Escape') { closeDrawer(); }
@@ -710,6 +725,7 @@ function drawEdges(es) {
     '<marker id="m-active" class="m-active" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1.2 1.2 6.6 4 1.2 6.8"/></marker>' +
     '<marker id="m-muted" class="m-muted" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1.2 1.2 6.6 4 1.2 6.8"/></marker>' +
     '</defs>';
+  const canEdit = linkEditsAllowed();
   for (const e of es) {
     const s = L.pos[e.source], d = L.pos[e.target];
     if (!s || !d) continue;
@@ -721,11 +737,40 @@ function drawEdges(es) {
     else if (tn.status === 'done') { cls += ' done'; }
     if (e.boundary) { cls += ' bdry'; m = tn.status === 'done' ? 'm-muted' : m; }
     const g = edgeD(s, d, L.mode);
-    html += '<path class="' + cls + '" d="' + g.d + '" marker-end="url(#' + m + ')" data-src="' + e.source + '" data-tgt="' + e.target + '"/>';
+    /* 本机模式：给真实任务之间的边加一条透明宽命中区，hover 时浮出 × 删除按钮；聚合节点/折叠边不给删 */
+    const liveEnds = !String(e.source).startsWith('agg:') && !String(e.target).startsWith('agg:') && NM.has(e.source) && NM.has(e.target);
+    const hit = canEdit && liveEnds ? '<path class="edgehit" d="' + g.d + '"/>' : '';
+    html += '<g class="edgeg' + (hit ? '' : ' noedit') + '" data-src="' + e.source + '" data-tgt="' + e.target + '">' + hit +
+      '<path class="' + cls + '" d="' + g.d + '" marker-end="url(#' + m + ')" data-src="' + e.source + '" data-tgt="' + e.target + '"/></g>';
   }
   svg.innerHTML = html;
   edgeEls.clear();
-  $$('#edges path').forEach(p => edgeEls.set(p.dataset.src + '>' + p.dataset.tgt, p));
+  $$('#edges path.edge').forEach(p => edgeEls.set(p.dataset.src + '>' + p.dataset.tgt, p));
+  if (canEdit) placeEdgeDeletes();
+}
+/* 给每条可删的边在路径中点挂一个 × 按钮（SVG 的 getPointAtLength 拿真实曲线中点，不走形） */
+function placeEdgeDeletes() {
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  $$('#edges .edgeg').forEach(g => {
+    if (g.classList.contains('noedit')) return;
+    const p = g.querySelector('path.edge');
+    if (!p || !p.getTotalLength) return;
+    let x = 0, y = 0;
+    try {
+      const len = p.getTotalLength();
+      const pt = p.getPointAtLength(len / 2);
+      x = pt.x; y = pt.y;
+    } catch (_) { return; }
+    const src = g.dataset.src, tgt = g.dataset.tgt;
+    const del = document.createElementNS(SVG_NS, 'g');
+    del.setAttribute('class', 'edel');
+    del.setAttribute('data-src', src);
+    del.setAttribute('data-tgt', tgt);
+    del.setAttribute('transform', 'translate(' + x.toFixed(1) + ' ' + y.toFixed(1) + ')');
+    del.setAttribute('aria-label', '删除依赖 ' + src + ' → ' + tgt);
+    del.innerHTML = '<title>删除依赖：' + esc(src) + ' → ' + esc(tgt) + '</title><circle r="9"/><path d="M-3.2-3.2 3.2 3.2M3.2-3.2-3.2 3.2"/>';
+    g.appendChild(del);
+  });
 }
 /* ---------- 折叠已完成区段（仅线性链） ---------- */
 function collapseChain(vis, es) {
@@ -937,6 +982,162 @@ function renderTimeline() {
     setView('flow');
     jumpToNode(id);
   }));
+}
+
+/* ---------- 画布拖拽连边（改任务依赖，仅本机模式） ---------- */
+/* 本机 / 远程写入口径与抽屉「操作」区一致：isTauri 且非远程；远程模式禁用并给中文提示 */
+function linkLockReason() {
+  const cb = $('#connBtn');
+  return linkBlockedReason({ tauri: isTauri, mode: CUR_MODE, remote: !!(cb && cb.classList.contains('remote')) });
+}
+function linkEditsAllowed() { return linkLockReason() === ''; }
+/* 屏幕坐标 → 世界坐标（#viewport 的 translate/scale 反算） */
+function worldXY(clientX, clientY) {
+  const r = $('#canvas').getBoundingClientRect();
+  return { x: (clientX - r.left - st.tx) / st.k, y: (clientY - r.top - st.ty) / st.k };
+}
+/* 起点锚点：节点右侧中点（连接点圆心的位置）；优先用 DOM 实际尺寸（执行中卡片更宽、聚合卡片更窄） */
+function linkAnchor(id) {
+  const p = L.pos[id], el = els.get(id);
+  const w = el && el.offsetWidth ? el.offsetWidth : (p && p.w != null ? p.w : 216);
+  const h = el && el.offsetHeight ? el.offsetHeight : (p && p.h != null ? p.h : 104);
+  return { x: p.x + w, y: p.y + h / 2 };
+}
+function linkDropTargetAt(cx, cy) {
+  const el = document.elementFromPoint(cx, cy);
+  const n = el && el.closest ? el.closest('.node') : null;
+  return n && n.dataset.id ? n.dataset.id : '';
+}
+/* 连边手势收尾时浏览器还会补发一个 click（按在圆点上、松在同一张卡片里就会命中节点 → 误开抽屉）：
+ * 在捕获阶段吞掉这一次，pointerup 之后的下一个 tick 自动卸掉 */
+function swallowLinkClick(e) {
+  e.stopPropagation();
+  e.preventDefault();
+  window.removeEventListener('click', swallowLinkClick, true);
+}
+function beginLink(fromId, ev) {
+  if (ev && ev.button != null && ev.button !== 0) return;
+  const why = linkLockReason();
+  if (why) { toast(why); return; }
+  if (!D || !NM.get(fromId) || !L.pos[fromId]) return;
+  closeLkPop();
+  cancelLink();
+  const a = linkAnchor(fromId), p = worldXY(ev.clientX, ev.clientY);
+  LK = { from: fromId, x: p.x, y: p.y, x0: ev.clientX, y0: ev.clientY, moved: false };
+  const svg = $('#lkSvg');
+  if (svg) {
+    svg.setAttribute('width', L.w); svg.setAttribute('height', L.h);
+    svg.setAttribute('viewBox', '0 0 ' + L.w + ' ' + L.h);
+    svg.innerHTML = '<path class="lktmp" d="' + draftPath(a.x, a.y, p.x, p.y) + '"/>';
+  }
+  const src = els.get(fromId); if (src) src.classList.add('lksrc');
+  const cv = $('#canvas'); if (cv) cv.classList.add('linking');
+  window.addEventListener('pointermove', onLinkMove);
+  window.addEventListener('pointerup', onLinkUp);
+  window.addEventListener('pointercancel', onLinkCancel);
+  window.addEventListener('blur', onLinkCancel);
+  window.addEventListener('click', swallowLinkClick, true);
+}
+function onLinkMove(ev) {
+  if (!LK) return;
+  const p = worldXY(ev.clientX, ev.clientY);
+  LK.x = p.x; LK.y = p.y;
+  if (Math.abs(ev.clientX - LK.x0) + Math.abs(ev.clientY - LK.y0) > 3) LK.moved = true;
+  const a = linkAnchor(LK.from);
+  const path = $('#lkSvg path.lktmp');
+  if (path) path.setAttribute('d', draftPath(a.x, a.y, p.x, p.y));
+  const tgt = linkDropTargetAt(ev.clientX, ev.clientY);
+  for (const [nid, el] of els) el.classList.toggle('lktgt', !!tgt && nid === tgt && nid !== LK.from);
+}
+function endLink() {
+  window.removeEventListener('pointermove', onLinkMove);
+  window.removeEventListener('pointerup', onLinkUp);
+  window.removeEventListener('pointercancel', onLinkCancel);
+  window.removeEventListener('blur', onLinkCancel);
+  setTimeout(() => window.removeEventListener('click', swallowLinkClick, true), 0);
+  LK = null;
+  const svg = $('#lkSvg'); if (svg) svg.innerHTML = '';
+  const cv = $('#canvas'); if (cv) cv.classList.remove('linking');
+  for (const [, el] of els) el.classList.remove('lksrc', 'lktgt');
+}
+function cancelLink() { if (LK) endLink(); }
+function onLinkCancel() { if (LK) endLink(); }
+function onLinkUp(ev) {
+  if (!LK) return;
+  const job = LK;
+  const tgt = linkDropTargetAt(ev.clientX, ev.clientY);
+  endLink();
+  if (!tgt) {
+    toast(job.moved ? '已取消连线：没有落在另一个节点上' : '按住节点右侧的圆点，拖到另一个节点上松开即可建立依赖');
+    return;
+  }
+  const v = validateLink((D && D.edges) || [], job.from, tgt);
+  if (!v.ok) { toast(v.reason); return; }
+  openLkPop('link', job.from, tgt, ev.clientX, ev.clientY);
+}
+/* 依赖确认弹层：新建（把 A 设为 B 的父任务）与删除（删 A→B 这条边）共用 */
+function openLkPop(kind, parentId, childId, cx, cy) {
+  const pn = NM.get(parentId) || { id: parentId, title: '' };
+  const cn = NM.get(childId) || { id: childId, title: '' };
+  const txt = kind === 'unlink' ? unlinkConfirm(pn, cn) : linkConfirm(pn, cn);
+  LKC = { kind: kind, parent: parentId, child: childId, err: '', busy: false, x: cx, y: cy, txt: txt };
+  renderLkPop();
+}
+function renderLkPop() {
+  const box = $('#lkPop'); if (!box) return;
+  if (!LKC) { box.hidden = true; box.innerHTML = ''; return; }
+  const t = LKC.txt;
+  box.dataset.kind = LKC.kind;
+  box.innerHTML = '<div class="lkq">' + esc(t.title) + '</div><div class="lksub">' + esc(t.note) + '</div>' +
+    (LKC.err ? '<div class="lkerr" role="alert">' + esc(LKC.err) + '</div>' : '') +
+    '<div class="lkrow"><button class="btn primary" id="lkOk"' + (LKC.busy ? ' disabled' : '') + '>' + esc(LKC.busy ? '写入中…' : t.ok) + '</button>' +
+    '<button class="btn" id="lkCancel"' + (LKC.busy ? ' disabled' : '') + '>' + esc(t.cancel) + '</button></div>';
+  box.hidden = false;
+  const bw = box.offsetWidth, bh = box.offsetHeight;
+  const vw = window.innerWidth, vh = window.innerHeight;
+  const left = Math.min(Math.max(8, LKC.x + 14), Math.max(8, vw - bw - 8));
+  const top = Math.min(Math.max(8, LKC.y + 12), Math.max(8, vh - bh - 8));
+  box.style.left = Math.round(left) + 'px'; box.style.top = Math.round(top) + 'px';
+  const ok = $('#lkOk'); if (ok) ok.addEventListener('click', lkConfirmRun);
+  const cc = $('#lkCancel'); if (cc) cc.addEventListener('click', closeLkPop);
+  if (ok && !LKC.busy) ok.focus();
+}
+function hideLkPop() {
+  LKC = null;
+  const box = $('#lkPop'); if (box) { box.hidden = true; box.innerHTML = ''; }
+}
+function closeLkPop() {
+  if (LKC && LKC.busy) return;   /* 写入中不关弹层，避免用户以为没生效 */
+  hideLkPop();
+}
+/* 确认后真正写入：先本地再校验一遍（弹层停留期间数据可能变了），再 invoke，失败原样显示后端错误 */
+async function lkConfirmRun() {
+  if (!LKC || LKC.busy) return;
+  const job = LKC;
+  const why = linkLockReason();
+  if (why) { job.err = why; renderLkPop(); return; }
+  if (!NM.get(job.parent) || !NM.get(job.child)) { job.err = '节点已不在当前画布（可能刚切了看板或被筛掉）'; renderLkPop(); return; }
+  const v = job.kind === 'unlink'
+    ? validateUnlink((D && D.edges) || [], job.parent, job.child)
+    : validateLink((D && D.edges) || [], job.parent, job.child);
+  if (!v.ok) { job.err = v.reason; renderLkPop(); return; }
+  job.busy = true; job.err = '';
+  renderLkPop();
+  let out = '';
+  try {
+    out = job.kind === 'unlink'
+      ? await invoke('task_unlink', { board: st.board, parent: job.parent, child: job.child })
+      : await invoke('task_link', { board: st.board, parent: job.parent, child: job.child });
+  } catch (e) {
+    if (LKC === job) { job.busy = false; job.err = msgOf(e); renderLkPop(); }
+    return;
+  }
+  if (LKC === job) hideLkPop();
+  toast(job.kind === 'unlink' ? unlinkDoneText(job.parent, job.child, out) : linkDoneText(job.parent, job.child, out));
+  let ok = await poll(true);
+  if (!ok && polling) { await new Promise(r => setTimeout(r, 350)); ok = await poll(true); }
+  await pollLive();
+  if (!ok) toast('依赖已写入，但画布刷新失败：稍后会自动刷新，或点 ⟳ 立即刷新');
 }
 
 /* ---------- selection & drawer ---------- */
@@ -1791,6 +1992,30 @@ function bind() {
     else fit();
   });
 
+  /* 连线上的 × 按钮（SVG 里动态生成，走事件委托）：
+     按下就拦住画布平移 / 关抽屉；点 × 弹「删除依赖」确认 */
+  const edSvg = $('#edges');
+  edSvg.addEventListener('pointerdown', e => {
+    const hit = e.target.closest && e.target.closest('.edgeg');
+    if (!hit) return;
+    e.stopPropagation();
+    if (e.target.closest('.edel')) e.preventDefault();
+  });
+  edSvg.addEventListener('click', e => {
+    const del = e.target.closest && e.target.closest('.edel');
+    if (!del) return;
+    e.stopPropagation();
+    const why = linkLockReason();
+    if (why) { toast(why); return; }
+    openLkPop('unlink', del.dataset.src, del.dataset.tgt, e.clientX, e.clientY);
+  });
+  /* 点弹层外面收起依赖确认（写入中不关） */
+  document.addEventListener('pointerdown', e => {
+    if (!LKC || LKC.busy) return;
+    if (e.target.closest && e.target.closest('#lkPop')) return;
+    hideLkPop();
+  }, true);
+
   $('#zIn').addEventListener('click', () => { const c = canvas.getBoundingClientRect(); zoomAt(c.width / 2, c.height / 2, 1.18); });
   $('#zOut').addEventListener('click', () => { const c = canvas.getBoundingClientRect(); zoomAt(c.width / 2, c.height / 2, 1 / 1.18); });
   $('#zFit').addEventListener('click', fit);
@@ -2017,7 +2242,7 @@ function bind() {
       else if (e.key === 'Enter') { e.preventDefault(); palRun(); }
       return;
     }
-    if (e.key === 'Escape') { if (!$('#palMask').hidden) closePalette(); else if (!$('#allBoardsMask').hidden) closeAllBoards(); else if (!$('#newBoardMask').hidden) closeNewBoard(); else if (!$('#newMask').hidden) closeNewTask(); else if (!$('#insightMask').hidden) closeInsights(); else if (!$('#alertMask').hidden) closeAlerts(); else if (!$('#portMask').hidden) closePortfolio(); else if (!$('#gsMask').hidden) closeGlobalSearch(); else if (!$('#watchMask').hidden) closeWatch(); else if (!$('#viewMask').hidden) closeSaveView(); else if (!$('#helpMask').hidden) closeHelp(); else if (!$('#connMask').hidden) closeConn(); else if ($('#filterPop') && !$('#filterPop').hidden) closeFilterPop(); else if (menuEl) closeMenu(); else closeDrawer(); }
+    if (e.key === 'Escape') { if (LKC) closeLkPop(); else if (!$('#palMask').hidden) closePalette(); else if (!$('#allBoardsMask').hidden) closeAllBoards(); else if (!$('#newBoardMask').hidden) closeNewBoard(); else if (!$('#newMask').hidden) closeNewTask(); else if (!$('#insightMask').hidden) closeInsights(); else if (!$('#alertMask').hidden) closeAlerts(); else if (!$('#portMask').hidden) closePortfolio(); else if (!$('#gsMask').hidden) closeGlobalSearch(); else if (!$('#watchMask').hidden) closeWatch(); else if (!$('#viewMask').hidden) closeSaveView(); else if (!$('#helpMask').hidden) closeHelp(); else if (!$('#connMask').hidden) closeConn(); else if ($('#filterPop') && !$('#filterPop').hidden) closeFilterPop(); else if (menuEl) closeMenu(); else closeDrawer(); }
     else if (e.key === '?') { openHelp(); }
     else if (e.key === 'g' || e.key === 'G') { openGlobalSearch(); }
     else if (e.key === 'w' || e.key === 'W') { openWatch(); }
@@ -2101,6 +2326,7 @@ function buildLegend() {
   if (c.todo) items.push('<span><i class="lg-dot" style="background:var(--st-todo)"></i>待办 ' + c.todo + '</span>');
   if (c.archived) items.push('<span><i class="lg-dot" style="background:var(--st-archived)"></i>已归档 ' + c.archived + '</span>');
   items.push('<span><i class="lg-line"></i>执行中依赖</span>');
+  if (linkEditsAllowed()) items.push('<span><i class="lg-lk"></i>拖节点右侧圆点连依赖</span>');
   items.push('<span><i class="lg-dot" style="background:transparent;border:1.5px dashed var(--text-3)"></i>项目外</span>');
   $('#legend').innerHTML = items.join('');
 }
@@ -2115,7 +2341,7 @@ async function switchBoard(slug) {
   st.board = slug;
   try { projects = await invoke('list_projects', { board: slug }); } catch (e) { projects = []; }
   st.project = projects.length ? projects[0].id : null;
-  st.selected = null; closeDrawer(); closeMenu();
+  st.selected = null; closeDrawer(); closeMenu(); cancelLink(); hideLkPop();
   saveState();
   if (!st.project) { showEmptyBoard(slug); return; }
   clearFatal();
@@ -2123,7 +2349,7 @@ async function switchBoard(slug) {
 }
 async function switchProject(id) {
   st.project = id;
-  st.selected = null; closeDrawer();
+  st.selected = null; closeDrawer(); cancelLink(); hideLkPop();
   saveState();
   await loadFlow(true);
 }
@@ -2137,6 +2363,8 @@ function apply(d, refit) {
   const prev = D, prevAt = lastSyncAt;
   D = d;
   NM = new Map(D.nodes.map(n => [n.id, n]));
+  /* 数据刷新后依赖弹层指向的节点没了（切了看板/被筛掉/归档）：自动收起，别让用户对着空气点确认 */
+  if (LKC && !LKC.busy && (!NM.get(LKC.parent) || !NM.get(LKC.child))) hideLkPop();
   D.counts = recount();
   refreshWatchFromFlow();
   ACT = D.activity;
@@ -2257,6 +2485,7 @@ function showEmptyBoard(slug) {
   clearFatal();
   D = { board: slug, project: { id: '', slug: '', name: '（无项目）' }, nodes: [], edges: [], activity: null };
   NM = new Map(); els.clear(); ACT = null; rev = '';
+  cancelLink(); hideLkPop();
   D.counts = recount();
   syncTrayTitle();
   buildTop(); buildChips(); buildNodes(); buildLegend();
@@ -3644,5 +3873,5 @@ function copyText(text) {
   });
 }
 
-window.__flow = { st: st, L: () => L, fit: fit, selectNode: selectNode, relayout: relayout, focusRunning: focusRunning, poll: poll, pollNow: refreshNow, poller: poller, openPollMenu: openPollMenu, exportPng: exportPng, exportSvgDiagram: exportSvgDiagram, exportMarkdownReport: exportMarkdownReport, exportMermaidDiagram: exportMermaidDiagram, exportCsvTable: exportCsvTable, openInsights: openInsights, closeInsights: closeInsights, openAlerts: openAlerts, openPortfolio: openPortfolio, jumpToNode: jumpToNode, setMinimap: setMinimap, setView: setView, renderTimeline: renderTimeline, setLayout: setLayout, generateBrief: generateBrief, maybeAutoBrief: maybeAutoBrief, get data() { return D; } };
+window.__flow = { st: st, L: () => L, fit: fit, selectNode: selectNode, relayout: relayout, focusRunning: focusRunning, poll: poll, pollNow: refreshNow, poller: poller, openPollMenu: openPollMenu, exportPng: exportPng, exportSvgDiagram: exportSvgDiagram, exportMarkdownReport: exportMarkdownReport, exportMermaidDiagram: exportMermaidDiagram, exportCsvTable: exportCsvTable, openInsights: openInsights, closeInsights: closeInsights, openAlerts: openAlerts, openPortfolio: openPortfolio, jumpToNode: jumpToNode, setMinimap: setMinimap, setView: setView, renderTimeline: renderTimeline, setLayout: setLayout, generateBrief: generateBrief, maybeAutoBrief: maybeAutoBrief, lkState: () => ({ dragging: !!LK, pop: LKC ? { kind: LKC.kind, parent: LKC.parent, child: LKC.child, busy: LKC.busy, err: LKC.err } : null }), get data() { return D; } };
 boot();

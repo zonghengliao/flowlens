@@ -907,3 +907,38 @@ body.poll-paused .upd i{background:var(--st-blocked)}
 @media (max-width:1400px){.topbar .obar{width:96px}}
 @media (max-width:1330px){.topbar .pollbtn svg{display:none}.topbar .obar{width:60px}}
 @media (max-width:1250px){.topbar #refreshBtn{display:none}.topbar .obar{width:40px}}
+
+/* ---------- 画布拖拽连边 / 边悬停删除依赖 ---------- */
+#lkSvg{position:absolute;left:0;top:0;overflow:visible;pointer-events:none}
+.lktmp{fill:none;stroke:var(--brand-2);stroke-width:2;stroke-dasharray:7 5;stroke-linecap:round}
+.canvas.linking{cursor:crosshair}
+.canvas.linking .node{cursor:crosshair}
+/* 节点右侧的连接点：平时隐形，hover / 拖拽起点时浮出 */
+.node .lkdot{position:absolute;right:-8px;top:50%;width:14px;height:14px;margin-top:-7px;border-radius:50%;border:1.5px solid var(--brand-2);background:var(--panel);box-shadow:0 1px 4px rgba(25,35,45,.18);cursor:crosshair;opacity:0;transition:opacity .14s,transform .14s,background .14s;touch-action:none}
+.node:hover .lkdot,.node.lksrc .lkdot,.node:focus-visible .lkdot{opacity:1}
+.node .lkdot:hover{transform:scale(1.25);background:color-mix(in srgb,var(--brand-2) 40%,var(--panel))}
+.node.lksrc .lkdot{opacity:1;background:var(--brand-2)}
+.node .lkdot.off{border-color:var(--border-2);border-style:dashed;background:var(--subtle);cursor:not-allowed}
+.node:hover .lkdot.off{opacity:.7}
+/* 拖拽时悬停的落点节点高亮 + 小标签 */
+.node.lktgt{border-color:var(--brand-2);box-shadow:0 0 0 3px color-mix(in srgb,var(--brand-2) 30%,transparent),var(--shadow-2);z-index:6}
+.node.lktgt::after{content:"松开放这里";position:absolute;right:12px;top:-19px;padding:1px 6px;border-radius:6px;background:var(--brand-2);color:#fff;font-size:10px;font-weight:650;letter-spacing:.02em;white-space:nowrap;pointer-events:none}
+/* 边的透明宽命中区 + 中点 × 按钮（默认隐形，hover 边或按钮时显示） */
+#edges .edgehit{fill:none;stroke:transparent;stroke-width:16;pointer-events:stroke;cursor:pointer}
+#edges .edel{opacity:0;pointer-events:none;transition:opacity .12s;cursor:pointer}
+#edges .edgeg:hover .edel{opacity:1;pointer-events:all}
+#edges .edel circle{fill:var(--panel);stroke:var(--border-2);stroke-width:1.2}
+#edges .edel path{fill:none;stroke:var(--text-2);stroke-width:1.7;stroke-linecap:round}
+#edges .edel:hover circle{fill:var(--st-blocked);stroke:var(--st-blocked)}
+#edges .edel:hover path{stroke:#fff}
+/* 依赖确认弹层（新建 / 删除共用） */
+.lkpop{position:fixed;z-index:75;width:310px;max-width:calc(100vw - 16px);background:var(--panel);border:1px solid var(--border);border-radius:12px;box-shadow:var(--shadow-2);padding:11px 13px 12px}
+.lkpop[hidden]{display:none}
+.lkpop .lkq{font-size:12.5px;font-weight:650;line-height:1.5;color:var(--text);word-break:break-word}
+.lkpop .lksub{margin-top:5px;font-size:11.5px;line-height:1.5;color:var(--text-2);word-break:break-word}
+.lkpop .lkerr{margin-top:7px;padding:6px 8px;border-radius:8px;background:color-mix(in srgb,var(--st-blocked) 14%,transparent);color:var(--st-blocked-ink);font-size:11.5px;line-height:1.45;word-break:break-word}
+.lkpop .lkrow{display:flex;gap:8px;justify-content:flex-end;margin-top:11px}
+.lkpop .btn{height:28px;padding:0 11px;font-size:12px}
+.lkpop .btn:disabled{opacity:.55;cursor:default}
+/* 图例里的连边提示点 */
+.lg-lk{width:11px;height:11px;border-radius:50%;border:1.5px solid var(--brand-2);background:color-mix(in srgb,var(--brand-2) 25%,transparent);display:inline-block;vertical-align:-1px}

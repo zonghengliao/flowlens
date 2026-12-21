@@ -97,6 +97,7 @@
     <div class="canvas" id="canvas">
       <div class="viewport" id="viewport">
         <svg id="edges" xmlns="http://www.w3.org/2000/svg"></svg>
+        <svg id="lkSvg" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"></svg>
         <div id="nodes"></div>
       </div>
     </div>
@@ -555,6 +556,7 @@
     <div class="mf"><span class="ihint">↑↓ 选择 · Enter 执行 · Esc 关闭</span><span class="spacer"></span><span class="ihint" id="palCount"></span></div>
   </div>
 </div>
+<div class="lkpop" id="lkPop" role="dialog" aria-label="依赖确认" hidden></div>
 <div class="toast" id="toast"></div>
 <script type="module" src="/src/main.js"></script>
 </body>
