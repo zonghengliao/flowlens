@@ -13,6 +13,7 @@ pub mod notify;
 pub mod project_add;
 pub mod remote;
 pub mod settings;
+pub mod task_action;
 pub mod task_create;
 pub mod text;
 pub mod usage;
@@ -121,6 +122,30 @@ fn create_board(slug: String, name: Option<String>) -> Result<board_add::Created
         return Err("远程模式下不支持新建看板（仅本地模式可用）".to_string());
     }
     board_add::create(&slug, &name.unwrap_or_default())
+}
+
+/// 抽屉任务轻操作（解除阻塞 / 标记阻塞 / 重试 / 改派 / 改模型 / 改优先级 / 归档）
+/// 的本地守卫（纯判断，便于单测）：远程模式一律拒绝，统一文案「仅本机模式支持写入」。
+fn task_action_local_only(s: &settings::Settings) -> Result<(), String> {
+    if s.mode == "remote" {
+        return Err("仅本机模式支持写入".to_string());
+    }
+    Ok(())
+}
+
+/// 抽屉任务轻操作：只通过本机 Hermes 官方 kanban CLI 写入（不直接碰 SQLite），仅本机模式。
+/// `action` 取值与 `payload` 字段见 [`task_action::build_args`] 的对照表；
+/// 成功返回 CLI 的 stdout 摘要，失败返回 stderr 截断（≤500 字）。
+#[tauri::command]
+fn task_action(
+    board: String,
+    task_id: String,
+    action: String,
+    payload: serde_json::Value,
+) -> Result<String, String> {
+    task_action_local_only(&settings::load())?;
+    remote_or_none()?;
+    task_action::run(&board, &task_id, &action, &payload)
 }
 
 /// 可选模型清单（自然语言建卡的模型下拉框用）：读本机 Hermes 配置。
@@ -1027,6 +1052,7 @@ pub fn run() {
             flow_rev,
             create_task,
             create_board,
+            task_action,
             list_models,
             git_info,
             board_window::open_board_window,
@@ -1398,6 +1424,39 @@ mod export_tests {
         for name in ["notify_get,", "notify_set,", "notify_test,", "notify_send,"] {
             assert!(h.contains(name), "invoke_handler 缺 {name}");
         }
+    }
+
+    /// 任务轻操作守卫（FlowLens-21）：仅本机模式；远程模式统一报「仅本机模式支持写入」，
+    /// 并且 invoke_handler 里确实注册了 task_action。
+    #[test]
+    fn task_action_rejects_remote_mode() {
+        use super::{settings::Settings, task_action_local_only};
+        let mut s = Settings::default();
+        assert_eq!(s.mode, "local");
+        assert!(task_action_local_only(&s).is_ok());
+        s.mode = "remote".to_string();
+        assert_eq!(
+            task_action_local_only(&s).unwrap_err(),
+            "仅本机模式支持写入"
+        );
+        // 远程模式即使地址没配全，也是这句文案（先判 mode，再走 remote_or_none）
+        let src = include_str!("lib.rs");
+        assert!(
+            src.contains("task_action_local_only(&settings::load())?;"),
+            "task_action 命令应先过本地守卫"
+        );
+        let h = &src[src
+            .find("generate_handler!")
+            .expect("应有 generate_handler!")..];
+        assert!(h.contains("task_action,"), "invoke_handler 缺 task_action");
+        assert!(
+            src.contains("fn task_action("),
+            "应有 #[tauri::command] fn task_action"
+        );
+        assert!(
+            src.contains("pub mod task_action;"),
+            "应声明 pub mod task_action"
+        );
     }
 
     /// 托盘接线契约（FlowLens-20：常驻菜单 + 执行中数量标题）。
