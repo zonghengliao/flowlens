@@ -839,7 +839,7 @@ fn write_png_export(
     write_export_file(bytes, file_name, "png", "FlowLens_export", home_override)
 }
 
-/// 写文本导出；只接受 `.svg` / `.md` / `.mmd` / `.csv`，内容非空且 ≤ 8MB。
+/// 写文本导出；只接受 `.svg` / `.md` / `.mmd` / `.csv` / `.html`，内容非空且 ≤ 8MB。
 fn write_text_export(
     text: &str,
     file_name: &str,
@@ -860,8 +860,10 @@ fn write_text_export(
         "mmd"
     } else if lower.ends_with(".csv") {
         "csv"
+    } else if lower.ends_with(".html") {
+        "html"
     } else {
-        return Err("不支持的导出格式（只支持 .svg / .md / .mmd / .csv）".to_string());
+        return Err("不支持的导出格式（只支持 .svg / .md / .mmd / .csv / .html）".to_string());
     };
     write_export_file(
         text.as_bytes(),
@@ -1302,18 +1304,29 @@ mod export_tests {
             Some(std::ffi::OsStr::new("report.md"))
         );
         assert_eq!(std::fs::read_to_string(&m).unwrap(), md);
-        // 路径穿越 + 少见扩展：净化后仍落 Downloads；扩展名白名单拒绝其它类型
-        let evil = write_text_export("x", "../../evil.html", Some(&home));
-        assert!(evil.is_err());
-        let bad_ext = write_text_export("x", "run.sh", Some(&home));
+        // 路径穿越 + 允许的扩展：净化后仍落 Downloads，文件名不含目录分隔符
+        let evil = write_text_export("x", "../../evil.html", Some(&home)).unwrap();
+        let ep = std::path::Path::new(&evil);
+        assert_eq!(ep.parent(), Some(home.join("Downloads").as_path()));
+        assert_eq!(ep.file_name(), Some(std::ffi::OsStr::new("evil.html")));
+        let bad_ext = write_text_export("x", "../../run.sh", Some(&home));
         assert!(bad_ext.is_err());
+        // HTML 项目报告：中文项目名保留，落盘内容原样
+        let html_doc = "<!doctype html><html lang=\"zh-CN\"><body>报告</body></html>";
+        let report =
+            write_text_export(html_doc, "FlowLens-云枢-20261221-1215.html", Some(&home)).unwrap();
+        assert_eq!(
+            std::path::Path::new(&report).file_name(),
+            Some(std::ffi::OsStr::new("FlowLens-云枢-20261221-1215.html"))
+        );
+        assert_eq!(std::fs::read_to_string(&report).unwrap(), html_doc);
         let mm = write_text_export("flowchart LR", "g.mmd", Some(&home)).unwrap();
         assert!(mm.ends_with("g.mmd"));
         let csv = write_text_export("a,b\n1,2\n", "t.csv", Some(&home)).unwrap();
         assert!(csv.ends_with("t.csv"));
         let bad = write_text_export("x", "a.exe", Some(&home));
         assert!(bad.is_err());
-        let empty = write_text_export("   ", "a.svg", Some(&home));
+        let empty = write_text_export("   ", "a.html", Some(&home));
         assert!(empty.is_err());
         // 错误消息不泄露具体内容
         let _ = std::fs::remove_dir_all(&home);

@@ -3,7 +3,7 @@ import './live.css';
 import { startConstellation } from './stars.js';
 import { invoke } from '@tauri-apps/api/core';
 import { liveCounts, liveGroupsHtml } from './live-ui.js';
-import { exportDiagram, exportSvg, exportMarkdown, exportMermaid, exportCsv } from './export.js';
+import { exportDiagram, exportSvg, exportMarkdown, exportMermaid, exportCsv, exportHtml, htmlFileName } from './export.js';
 import { computeInsights, computeBottlenecks, fmtDur as fmtDurMs, aggregateUsage, fmtTokens, fmtCost, fmtChipCost, sumCostUsd, criticalPathSet } from './insights.js';
 import { diffAlerts, mergeAlerts, fmtAgo } from './alerts.js';
 import { gitSectionHtml, hasWorkspace } from './gitinfo.js';
@@ -1867,7 +1867,7 @@ function paletteCommands() {
     { id: 'search', label: '全局搜索', hint: '在当前看板的所有项目里搜任务', keywords: ['搜索', '查找', 'search', 'global', 'find'], run: () => openGlobalSearch() },
     { id: 'settings', label: '打开设置', hint: '连接 Hermes（本地 / 远程）· Harness 接入', keywords: ['设置', '连接', '远程', 'settings', 'config', 'harness'], run: () => openConn() },
     { id: 'help', label: '查看快捷键帮助', hint: '全部快捷键与操作说明', keywords: ['帮助', '快捷键', 'help'], run: () => openHelp() },
-    { id: 'export', label: '导出流程图', hint: 'PNG / SVG / Markdown / Mermaid / CSV', keywords: ['导出', 'export', 'png', 'svg', 'markdown', 'csv', 'mermaid'], run: () => openExportMenu() },
+    { id: 'export', label: '导出流程图', hint: 'PNG / SVG / Markdown / HTML 报告 / Mermaid / CSV', keywords: ['导出', 'export', 'png', 'svg', 'markdown', 'html', '报告', 'report', 'csv', 'mermaid'], run: () => openExportMenu() },
     { id: 'focus:running', label: '聚焦执行中', hint: '跳到第一个执行中的任务', keywords: ['聚焦', '执行中', '运行中', 'running', 'focus'], run: () => focusRunning() },
     { id: 'fit', label: '适应画布', hint: '把所有节点缩放到可见范围', keywords: ['适应', '画布', '缩放', 'fit', 'zoom'], run: () => fit() }
   );
@@ -3499,6 +3499,28 @@ function exportCsvTable() {
     }).catch(e => toast('导出失败：' + msgOf(e)));
   } catch (e) { toast('导出失败：' + msgOf(e)); }
 }
+/* 单文件 HTML 项目报告：概览 + 体检摘要 + 任务清单 + 内联流程图，纯本地生成文本，远程模式同样可用 */
+function exportHtmlReport() {
+  try {
+    if (!D || !D.nodes || !D.nodes.length) { toast('还没有可导出的任务'); return; }
+    const labels = {};
+    for (const n of D.nodes) labels[n.id] = statusLabel(n);
+    const d = new Date();
+    const nowMs = d.getTime();
+    const cur = collectVisibleExport();
+    const diagram = cur && L && L.w
+      ? { W: L.w, H: L.h, pos: L.pos, mode: L.mode, nodes: cur.vis, edges: cur.es, labels: cur.labels }
+      : null;
+    const project = (D.project && D.project.name) || st.project || '';
+    exportHtml({
+      board: D.board || st.board || '', project: project,
+      nodes: D.nodes, edges: D.edges || [], labels: labels,
+      insights: computeInsights(D, nowMs), bottlenecks: computeBottlenecks(D, nowMs),
+      diagram: diagram, nowMs: nowMs,
+      fileName: htmlFileName(project, d), invoke: isTauri ? invoke : null, toast: toast
+    }).catch(e => toast('导出失败：' + msgOf(e)));
+  } catch (e) { toast('导出失败：' + msgOf(e)); }
+}
 function openExportMenu() {
   const anchor = $('#exportBtn');
   if (!anchor) return;
@@ -3506,11 +3528,13 @@ function openExportMenu() {
     { fmt: 'png', html: '<div class="mwrap"><b>PNG 图片</b><span class="msub">位图，适合直接发群 / 贴周报</span></div><span class="kbd">E</span>' },
     { fmt: 'svg', html: '<div class="mwrap"><b>SVG 矢量图</b><span class="msub">文字可编辑、无损放大</span></div><span class="kbd">⇧E</span>' },
     { fmt: 'md', html: '<div class="mwrap"><b>Markdown 项目快照</b><span class="msub">执行中 / 阻塞 / 下一步 / 全部任务表格</span></div><span class="kbd">⇧M</span>' },
+    { fmt: 'html', html: '<div class="mwrap"><b>HTML 报告</b><span class="msub">单文件自包含：概览 + 体检摘要 + 任务清单 + 流程图</span></div><span class="kbd">.html</span>' },
     { fmt: 'mmd', html: '<div class="mwrap"><b>Mermaid 流程源码</b><span class="msub">可贴进 GitHub / Obsidian / 文档渲染</span></div><span class="kbd">.mmd</span>' },
     { fmt: 'csv', html: '<div class="mwrap"><b>CSV 任务明细</b><span class="msub">一行一任务，带耗时 / 上游依赖，Excel 可开</span></div><span class="kbd">.csv</span>' }
   ], it => {
     if (it.fmt === 'svg') exportSvgDiagram();
     else if (it.fmt === 'md') exportMarkdownReport();
+    else if (it.fmt === 'html') exportHtmlReport();
     else if (it.fmt === 'mmd') exportMermaidDiagram();
     else if (it.fmt === 'csv') exportCsvTable();
     else exportPng();
@@ -4020,5 +4044,5 @@ function copyText(text) {
   });
 }
 
-window.__flow = { st: st, L: () => L, fit: fit, selectNode: selectNode, relayout: relayout, focusRunning: focusRunning, poll: poll, pollNow: refreshNow, poller: poller, openPollMenu: openPollMenu, exportPng: exportPng, exportSvgDiagram: exportSvgDiagram, exportMarkdownReport: exportMarkdownReport, exportMermaidDiagram: exportMermaidDiagram, exportCsvTable: exportCsvTable, openInsights: openInsights, closeInsights: closeInsights, openAlerts: openAlerts, openPortfolio: openPortfolio, jumpToNode: jumpToNode, setMinimap: setMinimap, setView: setView, renderTimeline: renderTimeline, setLayout: setLayout, generateBrief: generateBrief, maybeAutoBrief: maybeAutoBrief, lkState: () => ({ dragging: !!LK, pop: LKC ? { kind: LKC.kind, parent: LKC.parent, child: LKC.child, busy: LKC.busy, err: LKC.err } : null }), get data() { return D; } };
+window.__flow = { st: st, L: () => L, fit: fit, selectNode: selectNode, relayout: relayout, focusRunning: focusRunning, poll: poll, pollNow: refreshNow, poller: poller, openPollMenu: openPollMenu, exportPng: exportPng, exportSvgDiagram: exportSvgDiagram, exportMarkdownReport: exportMarkdownReport, exportMermaidDiagram: exportMermaidDiagram, exportCsvTable: exportCsvTable, exportHtmlReport: exportHtmlReport, openInsights: openInsights, closeInsights: closeInsights, openAlerts: openAlerts, openPortfolio: openPortfolio, jumpToNode: jumpToNode, setMinimap: setMinimap, setView: setView, renderTimeline: renderTimeline, setLayout: setLayout, generateBrief: generateBrief, maybeAutoBrief: maybeAutoBrief, lkState: () => ({ dragging: !!LK, pop: LKC ? { kind: LKC.kind, parent: LKC.parent, child: LKC.child, busy: LKC.busy, err: LKC.err } : null }), get data() { return D; } };
 boot();

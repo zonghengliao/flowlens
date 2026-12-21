@@ -1,4 +1,4 @@
-import { fmtDur, toMs } from './insights.js';
+import { fmtDur, toMs, computeInsights, computeBottlenecks } from './insights.js';
 import { edgePath } from './layout.js';
 
 // 整张流程图的 SVG 构建 + PNG 光栅化。
@@ -465,4 +465,262 @@ export async function exportCsv(opts) {
   downloadText(text, opts.fileName, 'text/csv;charset=utf-8');
   opts.toast('已导出 CSV：' + opts.fileName);
   return opts.fileName;
+}
+
+/* ---------- 单文件 HTML 项目报告（纯函数，便于单测） ---------- */
+
+const HTML_STATUS = {
+  triage: '待分诊', todo: '待办', scheduled: '已排期', ready: '就绪', running: '执行中',
+  blocked: '阻塞', review: '待审', done: '已完成', archived: '已归档'
+};
+const HTML_STATUS_COLOR = {
+  triage: '#9a8c7a', todo: '#7d8794', scheduled: '#7c6aa8', ready: '#5a7fa8', running: '#3b78b8',
+  blocked: '#c0564a', review: '#a57a3a', done: '#2f7d5b', archived: '#9aa0a6'
+};
+const HTML_STATUS_ORDER = ['running', 'blocked', 'review', 'ready', 'todo', 'scheduled', 'triage', 'done'];
+
+/** HTML 转义：文本节点与属性值都走这里（& < > " ' 全部转成实体，注入 <script> 也变纯文本）。 */
+export function escHtml(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+/** 本地时间 YYYY-MM-DD HH:mm（非法 / 空值返回 ''）。 */
+function htmlTime(ms) {
+  const m = toMs(ms);
+  if (!m) return '';
+  const d = new Date(m), p = x => String(x).padStart(2, '0');
+  return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+}
+
+/** 报告文件名：FlowLens-<project>-YYYYMMDD-HHmm.html（项目名只留文字 / 数字 / _ -，避免路径字符）。 */
+export function htmlFileName(project, date) {
+  const d = date instanceof Date && !isNaN(date.getTime()) ? date : new Date(date == null ? Date.now() : date);
+  const p2 = x => String(x).padStart(2, '0');
+  const stamp = d.getFullYear() + p2(d.getMonth() + 1) + p2(d.getDate()) + '-' + p2(d.getHours()) + p2(d.getMinutes());
+  const safe = String(project == null ? '' : project)
+    .replace(/[^\p{L}\p{N}_-]+/gu, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40) || 'flow';
+  return 'FlowLens-' + safe + '-' + stamp + '.html';
+}
+
+// 内联 SVG 兜底净化：报告承诺「无脚本」，调用方传进来的 svg 里若有 script / on* 事件 / javascript: 链接一律剔除。
+function htmlSvgSafe(svg) {
+  return String(svg == null ? '' : svg)
+    .replace(/<script[\s\S]*?<\/script\s*>/gi, '')
+    .replace(/<script[^>]*>/gi, '')
+    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/(href\s*=\s*["']?)\s*javascript:[^"'\s>]*/gi, '$1#');
+}
+
+function htmlStatus(n, labels) {
+  const txt = (labels && labels[n.id]) || (n.orphan ? '异常运行中' : (HTML_STATUS[n.status] || n.status || '未知'));
+  const color = n.orphan ? HTML_STATUS_COLOR.archived : (HTML_STATUS_COLOR[n.status] || HTML_STATUS_COLOR.archived);
+  return { text: txt, color };
+}
+
+function htmlBadge(n, labels) {
+  const s = htmlStatus(n, labels);
+  return '<span class="badge" style="color:' + s.color + ';background:' + s.color + '1a">' + escHtml(s.text) + '</span>';
+}
+
+const HTML_REPORT_CSS = [
+  ':root{--bg:#f5f5f1;--card:#fff;--bd:#e2e2db;--tx:#1f211d;--tx2:#575b54;--tx3:#8b8f87;--mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace}',
+  '*{box-sizing:border-box}',
+  'body{margin:0;background:var(--bg);color:var(--tx);font:14px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Segoe UI",system-ui,sans-serif;-webkit-font-smoothing:antialiased}',
+  '.wrap{max-width:1080px;margin:0 auto;padding:28px 24px 40px}',
+  '.hd{margin-bottom:20px}',
+  '.brand{font-size:12px;font-weight:700;letter-spacing:.08em;color:var(--tx3)}',
+  'h1{margin:6px 0 8px;font-size:26px;line-height:1.25;letter-spacing:-.01em;word-break:break-word}',
+  '.meta{color:var(--tx2);font-size:13px;word-break:break-word}',
+  '.meta b{font-weight:600;color:var(--tx)}',
+  'section{background:var(--card);border:1px solid var(--bd);border-radius:14px;padding:18px 20px;margin-top:16px}',
+  'h2{margin:0 0 12px;font-size:16px;display:flex;align-items:baseline;gap:8px}',
+  'h2 .cnt{font-size:12px;font-weight:500;color:var(--tx3)}',
+  'h3{margin:16px 0 8px;font-size:13px;color:var(--tx2);display:flex;align-items:baseline;gap:8px}',
+  'h3 .cnt{font-size:11px;font-weight:500;color:var(--tx3)}',
+  '.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}',
+  '.stat{border:1px solid var(--bd);border-radius:10px;padding:10px 12px;background:#fbfbf9}',
+  '.stat label{display:block;font-size:11px;color:var(--tx3);margin-bottom:2px}',
+  '.stat b{display:block;font-size:22px;line-height:1.2;font-variant-numeric:tabular-nums}',
+  '.stat small{display:block;font-size:11px;color:var(--tx3);margin-top:2px}',
+  'table{width:100%;border-collapse:collapse;font-size:13px}',
+  'th{text-align:left;font-size:11px;font-weight:600;color:var(--tx3);padding:6px 8px;border-bottom:1px solid var(--bd);white-space:nowrap}',
+  'td{padding:7px 8px;border-bottom:1px solid #efefe9;vertical-align:top;word-break:break-word}',
+  'tbody tr:last-child td{border-bottom:none}',
+  'tbody tr:nth-child(even){background:#fbfbf9}',
+  '.tid{font-family:var(--mono);font-size:11.5px;color:var(--tx3);margin-right:6px}',
+  '.tm{font-family:var(--mono);font-size:12px;color:var(--tx2);white-space:nowrap}',
+  '.tm.trange{white-space:normal}',
+  '.badge{display:inline-block;padding:1px 8px;border-radius:9px;font-size:11.5px;font-weight:600;white-space:nowrap}',
+  '.tag{display:inline-block;margin-left:6px;padding:0 5px;border:1px solid var(--bd);border-radius:4px;font-size:10.5px;color:var(--tx3)}',
+  '.empty{color:var(--tx3);font-size:13px;margin:4px 0}',
+  '.cpath{display:flex;flex-wrap:wrap;align-items:center;gap:6px}',
+  '.cs{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--bd);border-radius:8px;padding:4px 8px;font-size:12px;background:#fbfbf9}',
+  '.cs b{font-family:var(--mono);font-size:11.5px;font-weight:600}',
+  '.arw{color:var(--tx3);font-size:12px}',
+  '.diagram{margin-top:4px;border:1px solid var(--bd);border-radius:10px;overflow:auto;background:#fff}',
+  '.diagram svg{display:block;max-width:100%;height:auto;margin:0 auto}',
+  '.note{font-size:11.5px;color:var(--tx3);margin-top:8px}',
+  'footer{margin-top:18px;font-size:11.5px;color:var(--tx3);text-align:center}',
+  '@media print{body{background:#fff}.wrap{max-width:none;padding:0}section{border-color:#ccc;break-inside:avoid}tr{break-inside:avoid}}'
+].join('');
+
+/**
+ * 单文件 HTML 项目报告：内联 CSS、内联 SVG、无脚本、无外链资源。
+ * opt: { board, project, nodes, edges, insights, bottlenecks, svg, nowMs, labels? }
+ * insights / bottlenecks 缺省时按 insights.js 同一口径现算；所有动态文本经 escHtml 转义。
+ */
+export function buildHtmlReport(opt) {
+  const o = opt || {};
+  const nodes = Array.isArray(o.nodes) ? o.nodes.filter(n => n && typeof n === 'object') : [];
+  const edges = Array.isArray(o.edges) ? o.edges : [];
+  const labels = o.labels || {};
+  const nowMs = toMs(o.nowMs) || Date.now();
+  const I = (o.insights && typeof o.insights === 'object') ? o.insights : computeInsights({ nodes: nodes, edges: edges }, nowMs);
+  const B = (o.bottlenecks && typeof o.bottlenecks === 'object') ? o.bottlenecks : computeBottlenecks({ nodes: nodes }, nowMs);
+  const num = v => (Number.isFinite(Number(v)) ? Number(v) : 0);
+  const byId = new Map(nodes.map(n => [n.id, n]));
+  const board = o.board == null || o.board === '' ? '—' : String(o.board);
+  const project = o.project == null || o.project === '' ? '—' : String(o.project);
+  const timeText = htmlTime(nowMs) || '—';
+
+  // 概览统计
+  const stats = [
+    { k: '完成率', v: num(I.pct) + '%', s: num(I.done) + ' / ' + num(I.total) + ' 已完成 · 待审 ' + num(I.review) },
+    { k: '执行中', v: String(num(I.runningCount)), s: num(I.runningCount) ? (num(I.runningCount) + ' 个任务正在执行') : '当前没有执行中任务' },
+    { k: '阻塞 / 卡点', v: String(num(I.blockedCount)), s: num(I.blockedCount) ? '需要人工处理' : '没有阻塞任务' },
+    { k: '返工热点', v: num(I.retryCount) + ' 个', s: '累计失败 run ' + num(I.retryRuns) + ' 次' },
+    { k: '平均交付耗时', v: I.avgDur != null ? (fmtDur(I.avgDur) || '—') : '—', s: '已完成且含起止时间的任务' },
+    { k: '最长执行中', v: I.maxRun != null ? (fmtDur(I.maxRun) || '—') : '—', s: '按已运行时长' }
+  ];
+  const statsHtml = '<div class="stats">' + stats.map(x =>
+    '<div class="stat"><label>' + escHtml(x.k) + '</label><b>' + escHtml(x.v) + '</b><small>' + escHtml(x.s) + '</small></div>'
+  ).join('') + '</div>';
+
+  // 关键路径
+  const crit = (I.critical && Array.isArray(I.critical.ids)) ? I.critical.ids : [];
+  const critHtml = crit.length
+    ? '<div class="cpath">' + crit.map(id => {
+      const n = byId.get(id);
+      return '<span class="cs"><b>' + escHtml(id) + '</b>' +
+        (n ? htmlBadge(n, labels) + '<span>' + escHtml(n.title || '') + '</span>' : '') + '</span>';
+    }).join('<span class="arw">→</span>') + '</div>'
+    : '<p class="empty">没有剩余未完成任务，关键路径为空。</p>';
+
+  // 阻塞 / 卡点
+  const blocked = Array.isArray(I.blocked) ? I.blocked.slice(0, 10) : [];
+  const blockedHtml = blocked.length
+    ? '<table><thead><tr><th>任务</th><th>原因</th><th>已卡</th><th>影响</th></tr></thead><tbody>' + blocked.map(n =>
+      '<tr><td><span class="tid">' + escHtml(n.id) + '</span>' + escHtml(n.title || '') + '</td>' +
+      '<td>' + escHtml(n.reason || '等待处理') + '</td>' +
+      '<td class="tm">' + escHtml(n.since != null ? ('已卡 ' + (fmtDur(n.since) || '—')) : '—') + '</td>' +
+      '<td>' + escHtml(n.impact ? ('影响 ' + num(n.impact) + ' 下游') : '—') + '</td></tr>'
+    ).join('') + '</tbody></table>'
+    : '<p class="empty">没有阻塞任务 ✓</p>';
+
+  // 瓶颈：原因聚类 + 返工热点
+  const Bb = Array.isArray(B.blocked) ? B.blocked : [];
+  const Br = Array.isArray(B.reworks) ? B.reworks : [];
+  const bBlockedHtml = Bb.length
+    ? '<table><thead><tr><th>原因</th><th>次数</th><th>平均等待</th></tr></thead><tbody>' + Bb.map(x =>
+      '<tr><td>' + escHtml(x.reason || '—') + '</td><td>' + num(x.count) + '</td><td class="tm">' + escHtml(fmtDur(x.avgWaitMs) || '—') + '</td></tr>'
+    ).join('') + '</tbody></table>'
+    : '<p class="empty">暂无阻塞 / 失败类事件记录</p>';
+  const bReworkHtml = Br.length
+    ? '<table><thead><tr><th>任务</th><th>运行</th><th>失败</th><th>最近错误</th></tr></thead><tbody>' + Br.map(x =>
+      '<tr><td><span class="tid">' + escHtml(x.id) + '</span>' + escHtml(x.title || '') + '</td>' +
+      '<td>' + num(x.runs) + '</td><td>' + num(x.failures) + '</td>' +
+      '<td>' + escHtml(x.topErr || '—') + '</td></tr>'
+    ).join('') + '</tbody></table>'
+    : '<p class="empty">没有返工任务</p>';
+
+  // 任务清单：状态排序与 Markdown 快照一致，归档不入表，项目外节点打标
+  const list = nodes.filter(n => n.status !== 'archived').slice().sort((a, b) => {
+    const ia = HTML_STATUS_ORDER.indexOf(a.status), ib = HTML_STATUS_ORDER.indexOf(b.status);
+    const ra = ia < 0 ? 99 : ia, rb = ib < 0 ? 99 : ib;
+    if (ra !== rb) return ra - rb;
+    const x = String(a.id), y = String(b.id);
+    return x < y ? 1 : x > y ? -1 : 0;
+  });
+  const taskRows = list.map(n => {
+    const span = (htmlTime(n.startedAt) || '—') + ' → ' + (htmlTime(n.completedAt) || '—');
+    return '<tr><td><span class="tid">' + escHtml(n.id) + '</span>' + escHtml(n.title || '') +
+      (n.boundary ? '<span class="tag">项目外</span>' : '') + '</td>' +
+      '<td>' + htmlBadge(n, labels) + '</td>' +
+      '<td>' + escHtml(n.assignee || '—') + '</td>' +
+      '<td class="tm trange">' + escHtml(span) + '</td></tr>';
+  }).join('');
+  const tasksHtml = list.length
+    ? '<table><thead><tr><th>任务</th><th>状态</th><th>负责人</th><th>起止</th></tr></thead><tbody>' + taskRows + '</tbody></table>'
+    : '<p class="empty">没有可列出的任务</p>';
+
+  // 流程图（调用方传入现成的 SVG，经 htmlSvgSafe 净化后内联）
+  const svgRaw = htmlSvgSafe(o.svg).trim();
+  const inlineSvg = /^<svg[\s>]/i.test(svgRaw) ? svgRaw : '';
+  const diagramHtml = inlineSvg
+    ? '<div class="diagram">' + inlineSvg + '</div><div class="note">' + escHtml(list.length + ' 个任务 / ' + edges.length + ' 条依赖 · 与画布当前视图一致（含折叠聚合）') + '</div>'
+    : '<p class="empty">当前没有可导出的流程图（请先打开一个有节点的项目）。</p>';
+
+  return [
+    '<!doctype html>',
+    '<html lang="zh-CN">',
+    '<head>',
+    '<meta charset="utf-8">',
+    '<meta name="viewport" content="width=device-width, initial-scale=1">',
+    '<title>FlowLens 项目报告 · ' + escHtml(project) + '</title>',
+    '<style>' + HTML_REPORT_CSS + '</style>',
+    '</head>',
+    '<body>',
+    '<div class="wrap">',
+    '<header class="hd">',
+    '<div class="brand">FlowLens · 项目报告</div>',
+    '<h1>' + escHtml(project) + '</h1>',
+    '<div class="meta"><b>看板：</b>' + escHtml(board) + ' · <b>项目：</b>' + escHtml(project) + ' · <b>时间：</b>' + escHtml(timeText) + '</div>',
+    '</header>',
+    '<main>',
+    '<section id="overview"><h2>概览 <span class="cnt">' + escHtml(num(I.total) + ' 个项目内任务') + '</span></h2>' + statsHtml + '</section>',
+    '<section id="insights"><h2>体检摘要 <span class="cnt">关键路径 / 阻塞 / 瓶颈</span></h2>',
+    '<h3>关键路径 <span class="cnt">剩余最长链 · ' + crit.length + ' 步</span></h3>' + critHtml,
+    '<h3>阻塞 / 卡点 <span class="cnt">' + num(I.blockedCount) + '</span></h3>' + blockedHtml,
+    '<h3>瓶颈原因 <span class="cnt">' + Bb.length + '</span></h3>' + bBlockedHtml,
+    '<h3>返工热点 <span class="cnt">' + Br.length + '</span></h3>' + bReworkHtml,
+    '</section>',
+    '<section id="tasks"><h2>任务清单 <span class="cnt">' + list.length + ' 个（不含归档）</span></h2>' + tasksHtml + '</section>',
+    '<section id="diagram"><h2>流程图</h2>' + diagramHtml + '</section>',
+    '</main>',
+    '<footer>由 FlowLens 生成 · ' + escHtml(list.length + ' 个任务 / ' + edges.length + ' 条依赖') + '</footer>',
+    '</div>',
+    '</body>',
+    '</html>',
+    ''
+  ].join('\n');
+}
+
+/**
+ * 导出单文件 HTML 项目报告。
+ * opts: 报告字段（board/project/nodes/edges/labels/insights/bottlenecks/nowMs）
+ *     + 可选 diagram（{W,H,pos,mode,nodes,edges,labels}：用 buildDiagramSvg 现画内联 SVG）
+ *     + fileName / invoke（Tauri 保存）/ toast。纯本地生成文本，远程模式同样可用。
+ */
+export async function exportHtml(opts) {
+  const nowMs = toMs(opts.nowMs) || Date.now();
+  const fileName = opts.fileName || htmlFileName(opts.project, new Date(nowMs));
+  let svg = opts.svg || '';
+  if (!svg && opts.diagram) {
+    const dg = opts.diagram;
+    svg = buildDiagramSvg(Object.assign({}, dg, {
+      C: opts.C || readColors(), measure: opts.measure || measureFactory(),
+      board: opts.board || '', project: opts.project || '', exportedAt: htmlTime(nowMs) || ''
+    }));
+  }
+  const html = buildHtmlReport(Object.assign({}, opts, { nowMs: nowMs, svg: svg }));
+  if (opts.invoke) {
+    const path = await opts.invoke('save_text_export', { text: html, fileName: fileName });
+    opts.toast('已导出 HTML 报告：' + path);
+    return path;
+  }
+  downloadText(html, fileName, 'text/html;charset=utf-8');
+  opts.toast('已导出 HTML 报告：' + fileName);
+  return fileName;
 }
