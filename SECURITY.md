@@ -60,3 +60,11 @@ You can expect an initial reply within a few days. Please give us a reasonable w
 - 远程模式体检只调用远程只读接口 `GET /api/plugins/kanban/board?board=X&include_archived=1`（10 秒超时），仅取状态计数与延迟；不写任何远端数据、不读本机数据库 / 日志 / 磁盘。
 - 远程不可得的项（僵尸 claim、孤儿 run、Gateway、磁盘）在界面上明确标「远程不可用」，不给假值、不参与健康分；远程模式其余只读守卫不变。
 
+## FlowLens-56 ~ 60（2026-12-21）只读与数据边界
+
+- 56 自适应卡死阈值：只读本机 `kanban.db` 的 `task_runs`（`outcome='completed'`、正时长、每人最近 30 条）算 P90，不写库、不改任何数据；阈值上下限写死，避免极端样本放大误报。
+- 57 交付预测 / 回归检测：纯前端计算（`app/src/forecast.js`），输入仅当前 flow 内存数据 + 已拉取的趋势统计，不发网络请求、不落盘。
+- 58 远程活跃 worker 停滞：只读 `GET /api/plugins/kanban/workers/active?board=<board>`（10 秒超时，仅本机模式触发体检时调用；远程模式下体检由配置的远程 API 自身提供）；接口失败标 `na` 不计分；没有心跳字段时明确声明「无心跳」，不推断。
+- 59 告警确认：确认表只存本机 `localStorage`（`fl.acks.v1`，仅告警 key → 到期毫秒数，不含正文/凭据）；远程模式不外发。
+- 60 体检摘要复制：文本只由当前体检报告拼出（健康分 + 异常项，detail 截断），只走剪贴板，不写文件、不联网。
+- 写入侧功能（一键重派 / 急救）本轮明确不做，只读边界不变。

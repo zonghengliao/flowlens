@@ -151,7 +151,7 @@ PNG（`E`）、SVG（`⇧E`）、Markdown 快照（`⇧M`）、Mermaid（`.mmd`�
 ## 质量与测试
 
 - `app/src-tauri/tests/probe_fixture.rs` 在临时目录里搭一棵脱敏的 Hermes 数据树（看板库 + projects.db + state.db），经 `FLOWLENS_HOME` 驱动 `flowlens-probe` 做端到端断言（流程拓扑、边界/孤儿节点、执行流、活动会话、指纹、只读不落盘）。不依赖本机任何真实数据。
-- 单元测试基线（2026-12-21 实测）：前端 `cd app && node --check src/main.js && node --test tests/` → **374 passed / 0 failed**；Rust `cd app/src-tauri && cargo fmt && cargo test --lib` → **180 passed / 0 failed / 3 ignored**。前端纯函数模块（`app/src/*.js`）与 `app/tests/*.test.mjs` 一一对应。
+- 单元测试基线（2026-12-21 实测）：前端 `cd app && node --check src/main.js && node --test tests/` → **383 passed / 0 failed**；Rust `cd app/src-tauri && cargo fmt && cargo test --lib` → **185 passed / 0 failed / 3 ignored**。前端纯函数模块（`app/src/*.js`）与 `app/tests/*.test.mjs` 一一对应。
 - **逐页点击走查**：`cd app && node e2e/clickthrough.mjs --out <输出目录>`（需要本机 Chrome；可选 `FLOWLENS_PW` 指定 playwright 路径）——起本地静态服务指向 `app/dist`，起只读桥 `flowlens-bridge`（`app/src-tauri/src/bin/bridge.rs`，同名同参只读命令，写命令一律返回错误，窗口 / 托盘副作用为空桩）替前端 `invoke` 供真实本机看板数据，在 headless Chrome 里跑 51 步逐页点击，逐步记耗时 / 信息 / 错误，产出 `report.json` 与截图；全程不写任何看板数据。
 - **静态防回归**：`app/tests/imports.test.mjs` 校验 `main.js` 从本地 `./*.js` 导入的名字必须在该模块里有 `export`，且模块导出了而 `main.js` 在用却没 import 的名字也会报错（`cleanUiPrefs` 漏 import 这类构建期不报、运行期才炸的问题不再复发）。
 - GitHub Actions：前端构建 + macOS / Ubuntu / Windows 三平台 `cargo test --release --locked` + `cargo fmt --check`。
@@ -168,6 +168,7 @@ M0–M3 主体与 M4 的远程节点、轻干预、多项目总览均已落地�
 - **M3 剩余**：macOS 签名 / 公证（公开发布二进制时再做）；README 截图。
 - **跨平台实机验收**：`.github/workflows/bundle.yml` 三平台 job 已实跑全绿（macOS / Ubuntu / Windows 产物），但尚未在 Windows / Linux 真机上安装走查。
 - **远程模式差集**：远程接口不提供 git 现场、抽屉任务操作、AI 周报、失败回合明细与部分用量字段，界面在这些位置给空态 / 拒绝提示（口径见 `docs/07-连接本地与远程-Hermes.md`）。
+- **第六批增强（FlowLens-56 ~ 60）**：56 自适应卡死阈值（按负责人历史完成 P90，样本不足回默认，reason 写明判定依据）；57 交付预测 ETA + 指标回归检测（体检弹窗「交付预测 & 回归检测」）；58 远程体检「活跃 worker 停滞」近似判定（无心跳字段如实声明）；59 告警「知晓」确认（2 小时内同条不重复提醒，状态变化重新提醒）；60 体检摘要一键复制。均只读，设计见 `docs/04-路线图与验收.md`「第六批」。
 - **第三批新功能（FlowLens-44 起）**：设计见 `docs/04-路线图与验收.md`「第三批新功能推荐与设计」；**44 卡死雷达（build36）、46 失败指纹聚类（build37）、45 费用归因（build38）、47 时间线回放（build39）、48 只读查询台（build40）、49 搜索操作符（build41）、50 操作审计（build42）、51 通知与告警增强（build43）、52 大看板性能（build44）、53 简报归档与周对比（build45）、54 灵动岛 2.0（build46）、55 远程模式体检轻量版（build47）已实施**，路线图 55 项全部交付。
 
 ## 许可
