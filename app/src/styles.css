@@ -1009,6 +1009,10 @@ button.trow:hover{background:color-mix(in srgb,var(--text) 5%,transparent)}
 .docdetail{font-size:11.5px;color:var(--text-2);line-height:1.5;word-break:break-word}
 .dochint{font-size:11px;color:var(--text-3);margin-top:2px;line-height:1.5}
 .docrow.bad .dochint{color:var(--err)}
+/* FlowLens-55：远程轻量体检里「远程不可用」的项——灰点、不抢眼、不扣分 */
+.docrow.na{opacity:.62;border-style:dashed}
+.docrow.na .docdot{background:var(--muted,#8a8f98)}
+.docscore.lite{font-size:12px}
 /* 依赖链体检（FlowLens-33） */
 .chainsec .igrid{margin-bottom:8px}
 .itile.ok b{color:#2f7a4b}.itile.warn b{color:#9a6a12}.itile.bad b{color:var(--err)}

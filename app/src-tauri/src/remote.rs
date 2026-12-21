@@ -1059,6 +1059,64 @@ pub fn list_live(r: &Remote, boards: &[String]) -> Result<LiveData, String> {
     })
 }
 
+/// 远程轻量体检（FlowLens-55）：一次性读看板接口，回报延迟 + 各状态任务计数。
+/// 只读；不碰本机数据库/日志。字段与本地 `doctor` 的队列口径一致（ready = ready/todo）。
+#[derive(Serialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardProbe {
+    pub latency_ms: u64,
+    pub total: i64,
+    pub running: i64,
+    pub blocked: i64,
+    pub ready: i64,
+    pub done: i64,
+    pub cancelled: i64,
+    pub archived: i64,
+    pub other: i64,
+}
+
+/// 从看板接口响应里数状态（纯函数，便于单测）。
+pub fn count_board_payload(v: &Value) -> BoardProbe {
+    let mut p = BoardProbe::default();
+    if let Some(cols) = v.get("columns").and_then(|c| c.as_array()) {
+        for c in cols {
+            if let Some(tasks) = c.get("tasks").and_then(|t| t.as_array()) {
+                for t in tasks {
+                    let row = parse_row(t);
+                    if row.id.is_empty() {
+                        continue;
+                    }
+                    p.total += 1;
+                    match row.status.as_str() {
+                        "running" => p.running += 1,
+                        "blocked" => p.blocked += 1,
+                        "ready" | "todo" => p.ready += 1,
+                        "done" => p.done += 1,
+                        "cancelled" => p.cancelled += 1,
+                        "archived" => p.archived += 1,
+                        _ => p.other += 1,
+                    }
+                }
+            }
+        }
+    }
+    p
+}
+
+pub fn board_probe(r: &Remote, board: &str) -> Result<BoardProbe, String> {
+    let t0 = std::time::Instant::now();
+    let v = r.get(
+        &format!(
+            "/api/plugins/kanban/board?board={}&include_archived=1",
+            enc(board)
+        ),
+        Some(Duration::from_secs(10)),
+    )?;
+    let mut p = count_board_payload(&v);
+    p.latency_ms = t0.elapsed().as_millis() as u64;
+    Ok(p)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1121,5 +1179,36 @@ mod tests {
         // 字符串数字也认（与 ji 口径一致）
         let v = serde_json::json!({"id":"t4","title":"任务","status":"todo","priority":"9"});
         assert_eq!(parse_row(&v).priority, 9);
+    }
+
+    #[test]
+    fn board_probe_counts_statuses() {
+        let v = serde_json::json!({"columns": [
+            {"name": "todo", "tasks": [
+                {"id": "a", "status": "ready"},
+                {"id": "b", "status": "todo"},
+                {"id": "c", "status": "running"},
+                {"id": "d", "status": "blocked"}
+            ]},
+            {"name": "done", "tasks": [
+                {"id": "e", "status": "done"},
+                {"id": "f", "status": "cancelled"},
+                {"id": "g", "status": "scheduled"}
+            ]},
+            {"name": "archived", "tasks": [
+                {"id": "h", "status": "archived"},
+                {"title": "没有 id 的行忽略"}
+            ]}
+        ]});
+        let p = count_board_payload(&v);
+        assert_eq!(p.total, 8);
+        assert_eq!(p.running, 1);
+        assert_eq!(p.blocked, 1);
+        assert_eq!(p.ready, 2);
+        assert_eq!(p.done, 1);
+        assert_eq!(p.cancelled, 1);
+        assert_eq!(p.archived, 1);
+        assert_eq!(p.other, 1, "scheduled 归 other，不混进 ready");
+        assert_eq!(count_board_payload(&serde_json::json!({})).total, 0);
     }
 }

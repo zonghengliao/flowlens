@@ -22,6 +22,9 @@ pub struct DocItem {
 pub struct DoctorReport {
     pub score: i64,
     pub at: i64,
+    /// 远程轻量体检（FlowLens-55）：true 表示只含远程可读项（API/队列），其余项 level=na。
+    #[serde(default)]
+    pub lite: bool,
     pub items: Vec<DocItem>,
 }
 
@@ -273,6 +276,7 @@ pub fn report(board: &str) -> DoctorReport {
         return DoctorReport {
             score: 0,
             at: now,
+            lite: false,
             items: vec![item(
                 "board",
                 "看板参数",
@@ -445,6 +449,115 @@ pub fn report(board: &str) -> DoctorReport {
     DoctorReport {
         score,
         at: now,
+        lite: false,
+        items,
+    }
+}
+
+/// 远程模式轻量体检（FlowLens-55）：远程 API 可得的「API 可达 / 看板数据库可读性 / 任务队列」，
+/// 其余需直读本机数据库、日志、磁盘的项一律标 `na`「远程不可用」，不编造数据；`na` 不参与扣分。
+pub fn remote_report(r: &crate::remote::Remote, board: &str) -> DoctorReport {
+    let now = now_sec();
+    let b = board.trim();
+    if !valid_board(b) {
+        return DoctorReport {
+            score: 0,
+            at: now,
+            lite: true,
+            items: vec![item(
+                "board",
+                "看板参数",
+                "bad",
+                "看板标识不合法",
+                "刷新后重试",
+            )],
+        };
+    }
+    let mut items: Vec<DocItem> = Vec::new();
+    match crate::remote::board_probe(r, b) {
+        Ok(p) => {
+            items.push(item(
+                "remote_api",
+                "远程 API",
+                "ok",
+                &format!("可达 · 看板 {b} 读取耗时 {}ms", p.latency_ms),
+                "正常",
+            ));
+            let db_level = if p.total == 0 { "warn" } else { "ok" };
+            items.push(item(
+                "board_db",
+                "看板数据库（远程可读）",
+                db_level,
+                &format!(
+                    "通过远程 API 读到 {} 个任务（完成 {} · 已归档 {}）",
+                    p.total, p.done, p.archived
+                ),
+                if db_level == "ok" {
+                    "远程可读；体积/文件检查需本机模式"
+                } else {
+                    "接口通了但没读到任务，确认看板 slug 是否正确"
+                },
+            ));
+            let q_level = if p.blocked > 0 { "warn" } else { "ok" };
+            items.push(item(
+                "queue",
+                "任务队列",
+                q_level,
+                &format!(
+                    "运行中 {} · 阻塞 {} · 待办 {}（远程 API 口径 · 不含最久阻塞时长）",
+                    p.running, p.blocked, p.ready
+                ),
+                if p.blocked > 0 {
+                    "有阻塞任务，打开看板查看原因"
+                } else {
+                    "队列正常"
+                },
+            ));
+        }
+        Err(e) => {
+            items.push(item(
+                "remote_api",
+                "远程 API",
+                "bad",
+                &e,
+                "确认远程 Hermes 在线，并在「连接设置」里检查地址与令牌",
+            ));
+            items.push(item(
+                "board_db",
+                "看板数据库（远程可读）",
+                "warn",
+                "远程 API 不可达，读不到看板",
+                "API 恢复后点「重新巡检」",
+            ));
+            items.push(item(
+                "queue",
+                "任务队列",
+                "warn",
+                "远程 API 不可达，读不到队列",
+                "API 恢复后点「重新巡检」",
+            ));
+        }
+    }
+    for (id, label) in [
+        ("zombie_claims", "僵尸 claim"),
+        ("orphan_runs", "孤儿 run"),
+        ("gateway", "Gateway 状态"),
+        ("gateway_errors", "Gateway 错误"),
+        ("disk", "磁盘空间"),
+    ] {
+        items.push(item(
+            id,
+            label,
+            "na",
+            "远程不可用（需本机直读看板数据库 / 日志 / 磁盘）",
+            "",
+        ));
+    }
+    let score = score_of(&items);
+    DoctorReport {
+        score,
+        at: now,
+        lite: true,
         items,
     }
 }
@@ -538,5 +651,102 @@ mod tests {
         assert!(!fresh2);
         assert!(age2 >= 59);
         let _ = std::fs::remove_file(&p);
+    }
+
+    /// 起一个只回一次的本机 HTTP 假服务，返回端口与响应体是否成功的句柄。
+    fn one_shot_http(body: &'static str) -> (u16, std::thread::JoinHandle<()>) {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let h = std::thread::spawn(move || {
+            if let Ok((mut s, _)) = l.accept() {
+                let mut buf = [0u8; 2048];
+                let _ = s.read(&mut buf);
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = s.write_all(resp.as_bytes());
+            }
+        });
+        (port, h)
+    }
+
+    fn item_of<'a>(rep: &'a DoctorReport, id: &str) -> &'a DocItem {
+        rep.items
+            .iter()
+            .find(|x| x.id == id)
+            .unwrap_or_else(|| panic!("缺巡检项 {id}"))
+    }
+
+    #[test]
+    fn remote_report_uses_api_items_and_marks_rest_na() {
+        let (port, h) = one_shot_http(
+            r#"{"columns":[{"tasks":[{"id":"a","status":"running"},{"id":"b","status":"blocked"},{"id":"c","status":"ready"},{"id":"d","status":"done"}]}]}"#,
+        );
+        let r = crate::remote::Remote::new(&format!("http://127.0.0.1:{port}"), "tok").unwrap();
+        let rep = remote_report(&r, "dev");
+        h.join().unwrap();
+        assert!(rep.lite);
+        assert_eq!(item_of(&rep, "remote_api").level, "ok");
+        assert!(item_of(&rep, "remote_api").detail.contains("可达"));
+        assert_eq!(item_of(&rep, "board_db").level, "ok");
+        assert!(item_of(&rep, "board_db").detail.contains("4 个任务"));
+        let q = item_of(&rep, "queue");
+        assert_eq!(q.level, "warn", "有阻塞任务就 warn");
+        assert!(
+            q.detail.contains("运行中 1")
+                && q.detail.contains("阻塞 1")
+                && q.detail.contains("待办 1")
+        );
+        for id in [
+            "zombie_claims",
+            "orphan_runs",
+            "gateway",
+            "gateway_errors",
+            "disk",
+        ] {
+            assert_eq!(item_of(&rep, id).level, "na", "{id} 应标远程不可用");
+            assert!(item_of(&rep, id).detail.contains("远程不可用"));
+        }
+        assert_eq!(rep.score, 92, "只有 queue warn 扣 8；na 不扣分");
+    }
+
+    #[test]
+    fn remote_report_api_down_marks_bad_and_warn_but_not_fake() {
+        // 绑定后立刻释放：端口没人听 → 连接失败
+        let port = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let r = crate::remote::Remote::new(&format!("http://127.0.0.1:{port}"), "").unwrap();
+        let rep = remote_report(&r, "dev");
+        assert!(rep.lite);
+        assert_eq!(item_of(&rep, "remote_api").level, "bad");
+        assert_eq!(item_of(&rep, "board_db").level, "warn");
+        assert_eq!(item_of(&rep, "queue").level, "warn");
+        assert!(item_of(&rep, "queue").detail.contains("读不到队列"));
+        assert_eq!(item_of(&rep, "disk").level, "na");
+        assert_eq!(rep.score, 100 - 20 - 8 - 8);
+    }
+
+    #[test]
+    fn remote_report_empty_board_warns_and_bad_board_rejected() {
+        let (port, h) = one_shot_http(r#"{"columns":[]}"#);
+        let r = crate::remote::Remote::new(&format!("http://127.0.0.1:{port}"), "").unwrap();
+        let rep = remote_report(&r, "dev");
+        h.join().unwrap();
+        assert_eq!(
+            item_of(&rep, "board_db").level,
+            "warn",
+            "读到 0 个任务要提示"
+        );
+        let bad = remote_report(&r, "../etc");
+        assert!(bad.lite);
+        assert_eq!(bad.items.len(), 1);
+        assert_eq!(bad.items[0].id, "board");
+        assert_eq!(bad.items[0].level, "bad");
+        assert_eq!(bad.score, 0);
     }
 }

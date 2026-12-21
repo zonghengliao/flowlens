@@ -238,20 +238,23 @@ fn task_log(
 /// 环境巡检（只读）：看板 DB / 僵尸 claim / 孤儿 run / 队列 / gateway / 磁盘。
 #[tauri::command]
 fn run_doctor(board: String) -> doctor::DoctorReport {
-    if let Err(e) = require_local_mode("环境巡检") {
-        return doctor::DoctorReport {
+    // FlowLens-55：远程模式跑轻量体检（只用远程 API 可读项，其余标 na）；本机模式照旧全量。
+    match remote_or_none() {
+        Ok(Some(r)) => doctor::remote_report(&r, &board),
+        Ok(None) => doctor::report(&board),
+        Err(e) => doctor::DoctorReport {
             score: 0,
             at: doctor::now_sec(),
+            lite: true,
             items: vec![doctor::item(
                 "remote",
-                "远程模式",
+                "远程连接",
                 "bad",
                 &e,
-                "切回本机模式后重试",
+                "在「连接设置」里补全远程地址与令牌",
             )],
-        };
+        },
     }
-    doctor::report(&board)
 }
 
 /// 失败指纹聚类（只读）：失败 run 的 error 文本 / 日志尾部归一化成签名后聚合。

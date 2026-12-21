@@ -15,7 +15,7 @@
 
 **2026-12-21 逐页走查修复（build35）**：用 headless Chrome + 只读命令桥 `flowlens-bridge` 对真实 `dist` 产物 + 真实看板数据跑 38 步逐页点击走查（`app/e2e/clickthrough.mjs`），修掉 3 个真 bug——设置「界面」页签点不动（手写映射漏了 `ui`）、`cleanUiPrefs` 漏 import 导致设置页运行期报错、日志页签「筛选后 N 行」不随搜索 / 仅看错误刷新；新增静态防回归单测 `app/tests/imports.test.mjs`。当前实测基线：前端 `node --test tests/` **308 通过 / 0 失败**，走查 **40/40 通过 / 控制台 0 报错**，Rust `cargo test --lib` **149 通过 / 0 失败 / 3 ignored**，`cargo fmt` 干净，`pnpm build` 通过，`pnpm tauri build --bundles app` 成功并部署。
 
-**2026-12-21 第三批（build36–38）**：① **FlowLens-44 卡死雷达**（build36）——只读巡检执行中任务的心跳 / 事件 / 日志 mtime / worker pid / 孤儿 run，顶栏 chip + 体检区块 + 清单弹窗；② **FlowLens-46 失败指纹聚类 + 顶栏分组重排**（build37）——失败 run 按归一化指纹聚类（`failsig.rs` / `errorsig.js` 双端同规则），体检面板「失败指纹」区块可聚焦 / 复制；顶栏从 14 个平铺控件改为「状态文本 + 运行态势 / 视图控制两枚分组胶囊」；③ **FlowLens-45 费用归因**（build38）——体检「费用归因」四 Tab（日趋势 / 按负责人 / 按模型 / 按项目）+ 无效开销 Top 10 + CSV，各维求和 = 日趋势合计。④ **FlowLens-47 时间线回放**（build39）——纯前端 `snapshotAt` 内存重建任意时刻的任务状态，底部时间滑块 + 播放/倍速 + 节点按当时状态着色 + 被阻塞的边标红 + 右侧该时刻事件（≤20 条），Esc 退出还原，只读不写；事件新增 `st` 字段（Rust `model::event_status`）。⑤ **FlowLens-48 只读查询台**（build40）——筛选栏 `⌗` 打开，针对当前看板库 / 项目库执行单条 SELECT：只读连接、禁 PRAGMA/ATTACH/写关键字、200 行硬上限、2 秒看门狗打断、远程模式隐藏；结果表可导出 CSV。⑥ **FlowLens-49 搜索操作符**（build41）——搜索框支持 `status:running`、`assignee:manong`、`priority:>=2`、`cost:>1`、`failed:>0`、`has:logerr`，前缀 `-` 取反，写错按普通文本；输入时给语法下拉（Tab 接受）。⑦ **FlowLens-50 操作审计**（build42）——写操作（新建/抽屉动作/建链/通知/AI 摘要）落本机 `audit.jsonl`，设置 → 审计页可看、可导出 CSV、可清空，保留 200 条；⑧ **FlowLens-51 通知与告警增强**（build43）——规则命中历史（本机 200 条，可回看 / 重推 / 定位）、macOS 原生通知点击聚焦主窗并定位任务（未授权回退系统脚本通知）、灵动岛胶囊显示卡死数；⑨ **FlowLens-52 大看板性能**（build44）——节点 >400 时自动把已完成 / 已归档老任务聚合成可展开的簇（每状态各留最近 40 张），日志页签改增量尾读（记 offset 只追加新字节，内存上限 512KB），事件流每帧 ≤200 条分批渲染；600 节点 fixture 首屏 29.4ms；⑩ **FlowLens-53 简报归档与周对比**（build45）——每次生成简报记一条本机历史（最多 30 条，含正文可展开回看），体检弹窗新增「本周 vs 上周」吞吐/积压/成本对比；⑪ **FlowLens-54 灵动岛 2.0**（build46）——胶囊优先显示卡死 / 阻塞项（孤儿 run 最急、其次停滞按时长、最后阻塞），展开面板列出告警清单，点条目直达主窗并打开该任务抽屉；拖动位置按显示器分别记忆（每块屏各记各的，新屏默认吸顶居中）。当前实测基线：前端 **374 通过 / 0 失败**，走查 **50/50 通过 / 控制台 0 报错**，Rust `cargo test --lib` **176 通过 / 0 失败 / 3 ignored**。
+**2026-12-21 第三批（build36–38）**：① **FlowLens-44 卡死雷达**（build36）——只读巡检执行中任务的心跳 / 事件 / 日志 mtime / worker pid / 孤儿 run，顶栏 chip + 体检区块 + 清单弹窗；② **FlowLens-46 失败指纹聚类 + 顶栏分组重排**（build37）——失败 run 按归一化指纹聚类（`failsig.rs` / `errorsig.js` 双端同规则），体检面板「失败指纹」区块可聚焦 / 复制；顶栏从 14 个平铺控件改为「状态文本 + 运行态势 / 视图控制两枚分组胶囊」；③ **FlowLens-45 费用归因**（build38）——体检「费用归因」四 Tab（日趋势 / 按负责人 / 按模型 / 按项目）+ 无效开销 Top 10 + CSV，各维求和 = 日趋势合计。④ **FlowLens-47 时间线回放**（build39）——纯前端 `snapshotAt` 内存重建任意时刻的任务状态，底部时间滑块 + 播放/倍速 + 节点按当时状态着色 + 被阻塞的边标红 + 右侧该时刻事件（≤20 条），Esc 退出还原，只读不写；事件新增 `st` 字段（Rust `model::event_status`）。⑤ **FlowLens-48 只读查询台**（build40）——筛选栏 `⌗` 打开，针对当前看板库 / 项目库执行单条 SELECT：只读连接、禁 PRAGMA/ATTACH/写关键字、200 行硬上限、2 秒看门狗打断、远程模式隐藏；结果表可导出 CSV。⑥ **FlowLens-49 搜索操作符**（build41）——搜索框支持 `status:running`、`assignee:manong`、`priority:>=2`、`cost:>1`、`failed:>0`、`has:logerr`，前缀 `-` 取反，写错按普通文本；输入时给语法下拉（Tab 接受）。⑦ **FlowLens-50 操作审计**（build42）——写操作（新建/抽屉动作/建链/通知/AI 摘要）落本机 `audit.jsonl`，设置 → 审计页可看、可导出 CSV、可清空，保留 200 条；⑧ **FlowLens-51 通知与告警增强**（build43）——规则命中历史（本机 200 条，可回看 / 重推 / 定位）、macOS 原生通知点击聚焦主窗并定位任务（未授权回退系统脚本通知）、灵动岛胶囊显示卡死数；⑨ **FlowLens-52 大看板性能**（build44）——节点 >400 时自动把已完成 / 已归档老任务聚合成可展开的簇（每状态各留最近 40 张），日志页签改增量尾读（记 offset 只追加新字节，内存上限 512KB），事件流每帧 ≤200 条分批渲染；600 节点 fixture 首屏 29.4ms；⑩ **FlowLens-53 简报归档与周对比**（build45）——每次生成简报记一条本机历史（最多 30 条，含正文可展开回看），体检弹窗新增「本周 vs 上周」吞吐/积压/成本对比；⑪ **FlowLens-54 灵动岛 2.0**（build46）——胶囊优先显示卡死 / 阻塞项（孤儿 run 最急、其次停滞按时长、最后阻塞），展开面板列出告警清单，点条目直达主窗并打开该任务抽屉；拖动位置按显示器分别记忆（每块屏各记各的，新屏默认吸顶居中）；⑫ **FlowLens-55 远程模式体检轻量版**（build47）——远程模式也能体检：只用远程 API 实读「API 可达 / 看板数据库可读性 / 任务队列」，其余项（僵尸 claim、孤儿 run、Gateway、磁盘）标「远程不可用」且不参与扣分，不编造数据。当前实测基线：前端 **374 通过 / 0 失败**，走查 **51/51 通过 / 控制台 0 报错**，Rust `cargo test --lib` **180 通过 / 0 失败 / 3 ignored**。
 
 ```bash
 cd app
@@ -151,8 +151,8 @@ PNG（`E`）、SVG（`⇧E`）、Markdown 快照（`⇧M`）、Mermaid（`.mmd`�
 ## 质量与测试
 
 - `app/src-tauri/tests/probe_fixture.rs` 在临时目录里搭一棵脱敏的 Hermes 数据树（看板库 + projects.db + state.db），经 `FLOWLENS_HOME` 驱动 `flowlens-probe` 做端到端断言（流程拓扑、边界/孤儿节点、执行流、活动会话、指纹、只读不落盘）。不依赖本机任何真实数据。
-- 单元测试基线（2026-12-21 实测）：前端 `cd app && node --check src/main.js && node --test tests/` → **354 passed / 0 failed**；Rust `cd app/src-tauri && cargo fmt && cargo test --lib` → **172 passed / 0 failed / 3 ignored**。前端纯函数模块（`app/src/*.js`）与 `app/tests/*.test.mjs` 一一对应。
-- **逐页点击走查**：`cd app && node e2e/clickthrough.mjs --out <输出目录>`（需要本机 Chrome；可选 `FLOWLENS_PW` 指定 playwright 路径）——起本地静态服务指向 `app/dist`，起只读桥 `flowlens-bridge`（`app/src-tauri/src/bin/bridge.rs`，同名同参只读命令，写命令一律返回错误，窗口 / 托盘副作用为空桩）替前端 `invoke` 供真实本机看板数据，在 headless Chrome 里跑 45 步逐页点击，逐步记耗时 / 信息 / 错误，产出 `report.json` 与截图；全程不写任何看板数据。
+- 单元测试基线（2026-12-21 实测）：前端 `cd app && node --check src/main.js && node --test tests/` → **374 passed / 0 failed**；Rust `cd app/src-tauri && cargo fmt && cargo test --lib` → **180 passed / 0 failed / 3 ignored**。前端纯函数模块（`app/src/*.js`）与 `app/tests/*.test.mjs` 一一对应。
+- **逐页点击走查**：`cd app && node e2e/clickthrough.mjs --out <输出目录>`（需要本机 Chrome；可选 `FLOWLENS_PW` 指定 playwright 路径）——起本地静态服务指向 `app/dist`，起只读桥 `flowlens-bridge`（`app/src-tauri/src/bin/bridge.rs`，同名同参只读命令，写命令一律返回错误，窗口 / 托盘副作用为空桩）替前端 `invoke` 供真实本机看板数据，在 headless Chrome 里跑 51 步逐页点击，逐步记耗时 / 信息 / 错误，产出 `report.json` 与截图；全程不写任何看板数据。
 - **静态防回归**：`app/tests/imports.test.mjs` 校验 `main.js` 从本地 `./*.js` 导入的名字必须在该模块里有 `export`，且模块导出了而 `main.js` 在用却没 import 的名字也会报错（`cleanUiPrefs` 漏 import 这类构建期不报、运行期才炸的问题不再复发）。
 - GitHub Actions：前端构建 + macOS / Ubuntu / Windows 三平台 `cargo test --release --locked` + `cargo fmt --check`。
 - 安全口径见 [SECURITY.md](SECURITY.md)：默认只读、无遥测、写入仅本机模式、令牌只落本机 600 权限文件（macOS 走 Keychain）。
@@ -163,12 +163,12 @@ PNG（`E`）、SVG（`⇧E`）、Markdown 快照（`⇧M`）、Mermaid（`.mmd`�
 
 ## 下一步
 
-M0–M3 主体与 M4 的远程节点、轻干预、多项目总览均已落地，FlowLens-01～54 全量交付（功能清单见上「功能一览」，勾选记录见 `docs/04-路线图与验收.md`）。构建期剩余事项：
+M0–M3 主体与 M4 的远程节点、轻干预、多项目总览均已落地，FlowLens-01～55 全量交付（功能清单见上「功能一览」，勾选记录见 `docs/04-路线图与验收.md`）。构建期剩余事项：
 
 - **M3 剩余**：macOS 签名 / 公证（公开发布二进制时再做）；README 截图。
 - **跨平台实机验收**：`.github/workflows/bundle.yml` 三平台 job 已实跑全绿（macOS / Ubuntu / Windows 产物），但尚未在 Windows / Linux 真机上安装走查。
 - **远程模式差集**：远程接口不提供 git 现场、抽屉任务操作、AI 周报、失败回合明细与部分用量字段，界面在这些位置给空态 / 拒绝提示（口径见 `docs/07-连接本地与远程-Hermes.md`）。
-- **第三批新功能（FlowLens-44 起）**：设计见 `docs/04-路线图与验收.md`「第三批新功能推荐与设计」；**44 卡死雷达（build36）、46 失败指纹聚类（build37）、45 费用归因（build38）、47 时间线回放（build39）、48 只读查询台（build40）、49 搜索操作符（build41）、50 操作审计（build42）、51 通知与告警增强（build43）、52 大看板性能（build44）、53 简报归档与周对比（build45）、54 灵动岛 2.0（build46）已实施**。其余 55（P2）待实施。
+- **第三批新功能（FlowLens-44 起）**：设计见 `docs/04-路线图与验收.md`「第三批新功能推荐与设计」；**44 卡死雷达（build36）、46 失败指纹聚类（build37）、45 费用归因（build38）、47 时间线回放（build39）、48 只读查询台（build40）、49 搜索操作符（build41）、50 操作审计（build42）、51 通知与告警增强（build43）、52 大看板性能（build44）、53 简报归档与周对比（build45）、54 灵动岛 2.0（build46）、55 远程模式体检轻量版（build47）已实施**，路线图 55 项全部交付。
 
 ## 许可
 

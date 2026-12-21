@@ -4824,9 +4824,11 @@ function doctorInnerHtml() {
   if (!R) return '<div class="iempty">正在巡检…</div>';
   if (R.score === 0 && R.items && R.items.length === 1 && R.items[0].id === 'err') return '<div class="iempty">' + esc(R.items[0].detail || '巡检失败') + '</div>';
   const cls = R.score >= 85 ? 'ok' : (R.score >= 60 ? 'warn' : 'bad');
-  let h = '<div class="dochead"><span class="docscore ' + cls + '">健康分 <b>' + R.score + '</b> / 100</span><span class="diagtip">只读巡检 · 最后 ' + esc(rel((R.at || 0) * 1000 || Date.now())) + '</span></div><div class="doclist">';
+  /* FlowLens-55：远程轻量体检——只含远程 API 可读项（API/DB 可读性/队列），其余项 level=na 标「远程不可用」，不参与扣分 */
+  let h = '<div class="dochead"><span class="docscore ' + cls + (R.lite ? ' lite' : '') + '">' + (R.lite ? '轻量健康分' : '健康分') + ' <b>' + R.score + '</b> / 100</span><span class="diagtip">' + (R.lite ? '远程轻量体检 · 仅远程可读项计分，其余标「远程不可用」' : '只读巡检') + ' · 最后 ' + esc(rel((R.at || 0) * 1000 || Date.now())) + '</span></div><div class="doclist">';
   for (const it of (R.items || [])) {
-    h += '<div class="docrow ' + esc(it.level || 'ok') + '"><i class="docdot"></i><div class="docmain"><div class="doclabel">' + esc(it.label || it.id || '') + '</div><div class="docdetail">' + esc(it.detail || '') + '</div>' + (it.hint && it.level !== 'ok' ? '<div class="dochint">' + esc(it.hint) + '</div>' : '') + '</div></div>';
+    const lv = it.level === 'na' ? 'na' : (it.level || 'ok');
+    h += '<div class="docrow ' + esc(lv) + '"><i class="docdot"></i><div class="docmain"><div class="doclabel">' + esc(it.label || it.id || '') + '</div><div class="docdetail">' + esc(it.detail || '') + '</div>' + (it.hint && it.level !== 'ok' && lv !== 'na' ? '<div class="dochint">' + esc(it.hint) + '</div>' : '') + '</div></div>';
   }
   h += '</div>';
   return h;
@@ -4834,8 +4836,8 @@ function doctorInnerHtml() {
 function paintDoctor() { const box = $('#docBox'); if (box) box.innerHTML = doctorInnerHtml(); }
 let doctorBusy = false;
 async function loadDoctor() {
-  if (!isTauri || CUR_MODE === 'remote') {
-    DOCTOR = { score: 0, at: 0, items: [{ id: 'err', label: '模式', level: 'bad', detail: '环境巡检只在本机模式可用', hint: '' }] };
+  if (!isTauri) {
+    DOCTOR = { score: 0, at: 0, items: [{ id: 'err', label: '模式', level: 'bad', detail: '浏览器预览不巡检（需 Tauri 运行环境）', hint: '' }] };
     paintDoctor(); return;
   }
   if (doctorBusy) return;
@@ -5291,7 +5293,7 @@ function bindQueryUi() {
 window.__flow = { st: st, L: () => L, fit: fit, selectNode: selectNode, relayout: relayout, focusRunning: focusRunning, poll: poll, pollNow: refreshNow, poller: poller, openPollMenu: openPollMenu, exportPng: exportPng, exportSvgDiagram: exportSvgDiagram, exportMarkdownReport: exportMarkdownReport, exportMermaidDiagram: exportMermaidDiagram, exportCsvTable: exportCsvTable, exportHtmlReport: exportHtmlReport, openInsights: openInsights, closeInsights: closeInsights, openAlerts: openAlerts, openStall: openStall, closeStall: closeStall, pollStall: pollStall, pollFailsig: pollFailsig, focusFailGroup: focusFailGroup, clearFocus: clearFocus, openPortfolio: openPortfolio, jumpToNode: jumpToNode, setMinimap: setMinimap, setView: setView, renderTimeline: renderTimeline, setLayout: setLayout, generateBrief: generateBrief, maybeAutoBrief: maybeAutoBrief, replay: { enter: enterReplay, exit: exitReplay, seek: replaySeek, toggle: replayToggle, timeline: () => RP.timeline, snap: () => RP.snap, state: () => ({ on: RP.on, t: RP.t, playing: RP.playing, speed: RP.speed, min: RP.range.min, max: RP.range.max, n: RP.timeline.length }) }, search: { parse: parseSearch, match: (n, q) => matchSearch(n, parseSearch(q)), summary: q => searchSummary(parseSearch(q)) },
   audit: { list: () => AUDIT_LIST, reload: loadAudit },
   hits: { list: () => HITS, clear: () => { HITS = []; saveHits(); renderHits(); }, render: renderHits, load: arr => { HITS = parseHits(arr); renderHits(); } },
-  week: { compare: () => weekCompare(D ? D.nodes : [], Date.now()), hist: () => BRIEF_HIST, pushHist: rec => { BRIEF_HIST = pushBriefHist(BRIEF_HIST, rec); saveBriefHist(); renderBriefHist(); return BRIEF_HIST; }, setHist: arr => { BRIEF_HIST = parseBriefHist(arr); saveBriefHist(); renderBriefHist(); return BRIEF_HIST; } },
+  doctor: { html: () => doctorInnerHtml(), set: r => { DOCTOR = r; paintDoctor(); }, reload: loadDoctor }, week: { compare: () => weekCompare(D ? D.nodes : [], Date.now()), hist: () => BRIEF_HIST, pushHist: rec => { BRIEF_HIST = pushBriefHist(BRIEF_HIST, rec); saveBriefHist(); renderBriefHist(); return BRIEF_HIST; }, setHist: arr => { BRIEF_HIST = parseBriefHist(arr); saveBriefHist(); renderBriefHist(); return BRIEF_HIST; } },
   perf: {
     measure: d => { const t0 = performance.now(); apply(d, true); const ms = performance.now() - t0; return { ms: Math.round(ms * 10) / 10, vis: (L.vis || []).length, bigAgg: (L.bigAgg || 0), collapsed: (L.collapsed || 0) }; },
     state: () => ({ total: D ? D.nodes.length : 0, vis: (L.vis || []).length, bigAgg: (L.bigAgg || 0), collapsed: (L.collapsed || 0) })

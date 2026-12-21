@@ -1131,6 +1131,43 @@ await step('灵动岛 2.0（FlowLens-54）：告警优先显示 + 点击直达�
   return { pill: pill.alertTxt, lays: lays.map(l => (l.args.snap ? 'snap' : l.args.x + ',' + l.args.y)).join(' → '), alerts: al.map(a => a.id).join(','), opened: opened[0].args.id };
 });
 
+await step('远程模式体检轻量版（FlowLens-55）：远程可读项计分，其余标「远程不可用」不编数', async () => {
+  const lite = { score: 92, at: Math.floor(Date.now() / 1000), lite: true, items: [
+    { id: 'remote_api', label: '远程 API', level: 'ok', detail: '可达 · 看板 dev 读取耗时 12ms', hint: '正常' },
+    { id: 'board_db', label: '看板数据库（远程可读）', level: 'ok', detail: '通过远程 API 读到 44 个任务（完成 16 · 已归档 0）', hint: '远程可读；体积/文件检查需本机模式' },
+    { id: 'queue', label: '任务队列', level: 'warn', detail: '运行中 1 · 阻塞 1 · 待办 3（远程 API 口径 · 不含最久阻塞时长）', hint: '有阻塞任务，打开看板查看原因' },
+    { id: 'zombie_claims', label: '僵尸 claim', level: 'na', detail: '远程不可用（需本机直读看板数据库 / 日志 / 磁盘）', hint: '' },
+    { id: 'orphan_runs', label: '孤儿 run', level: 'na', detail: '远程不可用（需本机直读看板数据库 / 日志 / 磁盘）', hint: '' },
+    { id: 'gateway', label: 'Gateway 状态', level: 'na', detail: '远程不可用（需本机直读看板数据库 / 日志 / 磁盘）', hint: '' },
+    { id: 'disk', label: '磁盘空间', level: 'na', detail: '远程不可用（需本机直读看板数据库 / 日志 / 磁盘）', hint: '' },
+  ] };
+  await page.evaluate(r => window.__flow.doctor.set(r), lite);
+  const v = await page.evaluate(() => {
+    const box = document.querySelector('#docBox');
+    const t = box ? box.innerText.replace(/\s+/g, ' ') : '';
+    return {
+      t,
+      na: box ? box.querySelectorAll('.docrow.na').length : 0,
+      naHints: box ? box.querySelectorAll('.docrow.na .dochint').length : 0,
+      okRows: box ? box.querySelectorAll('.docrow.ok').length : 0,
+      warnRows: box ? box.querySelectorAll('.docrow.warn').length : 0,
+      liteCls: box && box.querySelector('.docscore') ? box.querySelector('.docscore').className : '',
+    };
+  });
+  must(v.t.includes('轻量健康分 92') && v.t.includes('远程轻量体检'), '远程轻量体检标题/标记不对：' + v.t.slice(0, 120));
+  must(v.t.includes('通过远程 API 读到 44 个任务') && v.t.includes('运行中 1 · 阻塞 1 · 待办 3'), '远程可读项未显示：' + v.t.slice(0, 200));
+  must(v.na === 4 && v.t.split('远程不可用').length - 1 >= 4 && v.naHints === 0, '远程不可用项标记不对：' + JSON.stringify(v));
+  must(v.okRows === 2 && v.warnRows === 1 && v.liteCls.includes('lite'), 'na 不应计入 ok/warn 或 lite 样式缺失：' + JSON.stringify(v));
+  // 还原：重新走真实本机巡检（bridge 只读命令），确认回到「健康分」而非轻量
+  await page.evaluate(() => window.__flow.doctor.reload());
+  await page.waitForFunction(() => {
+    const b = document.querySelector('#docBox');
+    return b && b.innerText.includes('健康分') && !b.innerText.includes('轻量健康分');
+  }, null, { timeout: 8000 });
+  const back = await page.evaluate(() => document.querySelector('#docBox').innerText.replace(/\s+/g, ' ').slice(0, 80));
+  return { lite: v.t.slice(0, 60), na: v.na, warned: v.warnRows, restored: back.slice(0, 40) };
+});
+
 const failed = results.filter(r => !r.ok);
 const summary = {
   at: new Date().toISOString(),

@@ -54,3 +54,9 @@ You can expect an initial reply within a few days. Please give us a reasonable w
 - Remote mode talks to Hermes over HTTP(S) with a session token. Use TLS (or an SSH tunnel / private network) for remote hosts; FlowLens does not add encryption on top of the transport you configure.
 - Webhook payloads are sent in cleartext to the URL you configure — use an `https://` webhook for anything sensitive. Note that the payload contains task titles and statuses of the alerts / brief you enabled.
 - Exported files (PNG / SVG / Markdown / Mermaid / CSV / HTML report) and briefs contain your board data and are written to your Downloads folder without extra protection; handle them like any other local data export. The single-file HTML report contains no scripts and no external references.
+
+## FlowLens-55 远程轻量体检（build47）
+
+- 远程模式体检只调用远程只读接口 `GET /api/plugins/kanban/board?board=X&include_archived=1`（10 秒超时），仅取状态计数与延迟；不写任何远端数据、不读本机数据库 / 日志 / 磁盘。
+- 远程不可得的项（僵尸 claim、孤儿 run、Gateway、磁盘）在界面上明确标「远程不可用」，不给假值、不参与健康分；远程模式其余只读守卫不变。
+
