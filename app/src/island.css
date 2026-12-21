@@ -120,3 +120,24 @@ button{font:inherit;color:inherit}
 }
 .pbtn:hover{border-color:var(--brand); color:var(--text)}
 .pbtn.ghost{flex:none; padding:0 12px; background:transparent}
+
+/* 卡死 / 阻塞优先（FlowLens-54）：胶囊告警标题 + 面板告警列表 */
+.sum .alert-t{flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:600}
+.sum .alert-t.stk{color:#b4713a}
+.sum .alert-t.blk{color:var(--err)}
+.alerts{margin-bottom:8px}
+.al-hd{display:flex; align-items:baseline; gap:6px; font-size:10.5px; font-weight:700; color:var(--text-2); padding:0 2px 4px}
+.al-hd em{font-style:normal; font-weight:500; color:var(--text-3)}
+.alit{
+  width:100%; display:flex; align-items:center; gap:6px; margin-bottom:4px; padding:5px 8px;
+  border:1px solid var(--border); border-radius:8px; background:var(--subtle); cursor:pointer;
+  font-size:11.5px; color:var(--text); text-align:left; transition:border-color .12s,background .12s;
+}
+.alit:hover{border-color:var(--brand); background:var(--panel)}
+.alit.stk{border-left:3px solid #b4713a}
+.alit.blk{border-left:3px solid var(--err)}
+.al-ic{flex:none; font-size:10.5px}
+.al-t{flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:500}
+.al-d{flex:none; font-size:10px; color:var(--text-3)}
+.al-go{flex:none; font-size:10px; color:var(--text-3)}
+.alit:hover .al-go{color:var(--brand)}

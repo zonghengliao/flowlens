@@ -42,6 +42,63 @@ export function ringGeometry(pct, radius = RING_SMALL_R) {
   return { c, offset: c * (1 - p / 100) };
 }
 
+/** 标题清洗：压空白、切到 80 字，空标题退回 id（与主窗标题口径一致，避免岛被撑爆） */
+function cleanTitle(t, id) {
+  const s = String(t || '').replace(/\s+/g, ' ').trim();
+  if (!s) return String(id || '');
+  return s.length > 80 ? s.slice(0, 79) + '…' : s;
+}
+
+/** 秒 → 人话时长（卡死 / 停滞展示用） */
+export function durText(secs) {
+  if (secs == null || secs === '') return '';
+  const n = Number(secs);
+  if (!Number.isFinite(n) || n < 0) return '';
+  if (n < 60) return n + ' 秒';
+  if (n < 3600) return Math.round(n / 60) + ' 分钟';
+  if (n < 86400) return (n / 3600).toFixed(1) + ' 小时';
+  return (n / 86400).toFixed(1) + ' 天';
+}
+
+/**
+ * 需要优先显示的告警项（FlowLens-54）：卡死（孤儿 run 最急，其次停滞，同级按空闲时长降序）在前，
+ * 阻塞（blocked，等人工处理）在后。只认看板范围内的任务，与 stats 同口径。
+ * @param {any[]} scope 看板范围内的任务节点（已去掉 archived / boundary）
+ * @param {any} stall stall_scan 报告（可能为 null）
+ * @returns {{kind:'stuck'|'blocked', id:string, title:string, detail:string, level?:string}[]}
+ */
+export function islandAlerts(scope, stall) {
+  const sItems = (stall && Array.isArray(stall.items)) ? stall.items : [];
+  const stuck = sItems
+    .filter(x => x && (x.level === 'orphan' || x.level === 'stalled'))
+    .map(x => {
+      const orphan = x.level === 'orphan';
+      const idle = Number(x.idle_secs) > 0 ? Number(x.idle_secs) : 0;
+      return {
+        orphan, idle,
+        item: {
+          kind: 'stuck',
+          level: x.level,
+          id: String(x.task_id || ''),
+          title: cleanTitle(x.title, x.task_id),
+          detail: orphan ? '孤儿认领' : ('停滞 ' + durText(idle)),
+        },
+      };
+    })
+    .sort((a, b) => (a.orphan === b.orphan ? b.idle - a.idle : (a.orphan ? -1 : 1)))
+    .map(o => o.item);
+  const arr = Array.isArray(scope) ? scope : [];
+  const blocked = arr
+    .filter(n => n && n.status === 'blocked')
+    .map(n => ({
+      kind: 'blocked',
+      id: String(n.id != null ? n.id : ''),
+      title: cleanTitle(n.title, n.id),
+      detail: '等人工处理',
+    }));
+  return stuck.concat(blocked);
+}
+
 /**
  * 把 get_flow（看板）与 list_live（活动会话）两份数据聚合成胶囊 / 面板要显示的数字。
  * 两者都可能为 null（还没取到 / 读取失败），此时 hasFlow=false，界面退回原来的活动会话口径。
@@ -67,6 +124,9 @@ export function islandSummary(flow, live, stall) {
   const stuck = sItems.filter(x => x && (x.level === 'orphan' || x.level === 'stalled')).length;
   const slow = sItems.filter(x => x && x.level === 'slow').length;
 
+  // 卡死 / 阻塞优先列表（FlowLens-54）：胶囊优先显示第一项，面板列出前几项可点击直达主窗抽屉
+  const alerts = islandAlerts(scope, stall);
+
   const lr = (live && Array.isArray(live.running)) ? live.running : [];
   const le = (live && Array.isArray(live.errors)) ? live.errors : [];
   const runningLive = lr.length;
@@ -91,6 +151,8 @@ export function islandSummary(flow, live, stall) {
     err,                                         // 活动会话里报错的会话数
     stuck,                                       // 疑似卡死 / 孤儿 run 数（卡死雷达）
     slow,                                        // 偏慢数（卡死雷达）
+    alerts,                                      // 卡死 / 阻塞优先列表（FlowLens-54）
+    alert: alerts[0] || null,                    // 最该看的一条：胶囊优先显示它
     curTitle,
     curId: curNode && curNode.id != null ? String(curNode.id) : (curLive && curLive.taskId ? String(curLive.taskId) : ''),
   };

@@ -36,7 +36,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, LogicalSize, Manager, PhysicalPosition, State, WebviewWindow};
+use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, State, WebviewWindow};
 
 /// 当前生效的连接：本地直连只读 SQLite，或远程走 Hermes HTTP API。
 fn remote_or_none() -> Result<Option<remote::Remote>, String> {
@@ -720,12 +720,24 @@ fn test_connection(url: String, token: Option<String>) -> Result<remote::TestRep
 #[derive(Serialize, Clone, Debug, Default)]
 #[serde(rename_all = "camelCase")]
 struct IslandRect {
+    /// 相对当前显示器工作区左上角的逻辑像素（FlowLens-54：多显示器各记各的位置）
     x: f64,
     y: f64,
     w: f64,
     h: f64,
     /// true = 贴在当前显示器工作区顶部居中（菜单栏/刘海下方）
     snap: bool,
+    /// 当前所在显示器的记忆 key（显示器名；没名字退回几何）
+    display: String,
+}
+
+/// 显示器记忆 key：优先用显示器名字（"Built-in Retina Display" 之类），
+/// 没名字（虚拟屏 / 驱动不上报）退回几何 `WxH+X+Y`。空名字当没有。
+fn display_key(name: Option<&str>, px: i32, py: i32, sw: u32, sh: u32) -> String {
+    match name.map(str::trim) {
+        Some(n) if !n.is_empty() => n.to_string(),
+        _ => format!("{}x{}+{}+{}", sw, sh, px, py),
+    }
 }
 
 /// 灵动岛是否吸附在顶部居中（Mutex<bool>）。
@@ -828,6 +840,7 @@ struct WorkArea {
     w: f64,
     h: f64,
     scale: f64,
+    display: String,
 }
 
 fn work_area(win: &WebviewWindow) -> Result<WorkArea, String> {
@@ -836,25 +849,36 @@ fn work_area(win: &WebviewWindow) -> Result<WorkArea, String> {
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "拿不到显示器信息".to_string())?;
     let wa = m.work_area();
+    let pos = m.position();
+    let sz = m.size();
     Ok(WorkArea {
         x: wa.position.x as f64,
         y: wa.position.y as f64,
         w: wa.size.width as f64,
         h: wa.size.height as f64,
         scale: m.scale_factor(),
+        display: display_key(
+            m.name().map(|x| x.as_str()),
+            pos.x,
+            pos.y,
+            sz.width,
+            sz.height,
+        ),
     })
 }
 
-fn rect_of(win: &WebviewWindow, snap: bool) -> Result<IslandRect, String> {
+/// 灵动岛相对当前显示器工作区的矩形（x/y 是相对值，方便前端按显示器分别记忆）。
+fn rect_of(win: &WebviewWindow, snap: bool, wa: &WorkArea) -> Result<IslandRect, String> {
     let p = win.outer_position().map_err(|e| e.to_string())?;
     let s = win.outer_size().map_err(|e| e.to_string())?;
     let scale = win.scale_factor().map_err(|e| e.to_string())?;
     Ok(IslandRect {
-        x: p.x as f64 / scale,
-        y: p.y as f64 / scale,
+        x: (p.x as f64 - wa.x) / scale,
+        y: (p.y as f64 - wa.y) / scale,
         w: s.width as f64 / scale,
         h: s.height as f64 / scale,
         snap,
+        display: wa.display.clone(),
     })
 }
 
@@ -877,7 +901,8 @@ fn place_island(
     } else {
         let cur = win.outer_position().map_err(|e| e.to_string())?;
         let want_x = match (x, y) {
-            (Some(xx), Some(yy)) => (xx * s, yy * s),
+            // x/y 是相对当前显示器工作区左上角的逻辑像素（与 rect_of 同口径）
+            (Some(xx), Some(yy)) => (wa.x + xx * s, wa.y + yy * s),
             _ => (cur.x as f64, cur.y as f64),
         };
         // 收进工作区，永远不钻到菜单栏/刘海下面
@@ -887,7 +912,7 @@ fn place_island(
     };
     win.set_position(PhysicalPosition::new(px.round() as i32, py.round() as i32))
         .map_err(|e| e.to_string())?;
-    rect_of(win, snap)
+    rect_of(win, snap, &wa)
 }
 
 #[tauri::command]
@@ -954,7 +979,7 @@ fn island_after_move(app: AppHandle, state: State<IslandState>) -> Result<Island
                 .set_position(PhysicalPosition::new(target_x, target_y))
                 .map_err(|e| e.to_string())?;
         }
-        rect_of(&island, true)?
+        rect_of(&island, true, &wa)?
     } else {
         // 夹回工作区：顶部不低于工作区顶（避开菜单栏/刘海）
         let max_x = (wa.x + wa.w - sz.width as f64).max(wa.x);
@@ -966,7 +991,7 @@ fn island_after_move(app: AppHandle, state: State<IslandState>) -> Result<Island
                 .set_position(PhysicalPosition::new(nx, ny))
                 .map_err(|e| e.to_string())?;
         }
-        rect_of(&island, false)?
+        rect_of(&island, false, &wa)?
     };
     if let Ok(mut g) = state.0.lock() {
         *g = r.snap;
@@ -999,6 +1024,25 @@ fn island_state(state: State<IslandState>) -> bool {
 }
 
 /// 灵动岛当前是否可见（支持 `flowlens --island` 直接以灵动岛形态启动）。
+/// 灵动岛点告警项 → 直达主窗抽屉（FlowLens-54）：隐藏灵动岛、显示并聚焦主窗，
+/// 再向主窗发 `fl:locate`（与通知点击同一口径，主窗定位任务并打开抽屉）。
+#[tauri::command]
+fn island_open_task(app: AppHandle, id: String) -> Result<(), String> {
+    let id = id.trim().to_string();
+    if id.is_empty() {
+        return Err("任务 id 为空".to_string());
+    }
+    let main = main_window(&app)?;
+    if let Ok(island) = island_window(&app) {
+        let _ = island.hide();
+    }
+    main.show().map_err(|e| e.to_string())?;
+    let _ = main.unminimize();
+    let _ = main.set_focus();
+    app.emit("fl:locate", id).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 #[tauri::command]
 fn island_visible(app: AppHandle) -> bool {
     app.get_webview_window("island")
@@ -1346,6 +1390,7 @@ pub fn run() {
             set_mode,
             island_layout,
             island_after_move,
+            island_open_task,
             island_restore,
             island_state,
             island_visible,
@@ -1424,6 +1469,37 @@ pub fn run() {
         #[cfg(not(target_os = "macos"))]
         let _ = (app, event);
     });
+}
+
+#[cfg(test)]
+mod island_display_tests {
+    use super::display_key;
+
+    #[test]
+    fn display_key_prefers_name_then_geometry() {
+        assert_eq!(
+            display_key(Some("Built-in Retina Display"), 0, 0, 3024, 1964),
+            "Built-in Retina Display"
+        );
+        assert_eq!(
+            display_key(Some("  DELL U2720Q "), 0, 0, 3840, 2160),
+            "DELL U2720Q"
+        );
+        // 空名字 / 全空白 / None → 几何 key（屏一、屏二位置不同，key 也不同）
+        assert_eq!(display_key(None, 0, 0, 1920, 1080), "1920x1080+0+0");
+        assert_eq!(
+            display_key(Some(""), 1920, 0, 1920, 1080),
+            "1920x1080+1920+0"
+        );
+        assert_eq!(
+            display_key(Some("   "), 0, -200, 2560, 1440),
+            "2560x1440+0+-200"
+        );
+        assert_ne!(
+            display_key(None, 0, 0, 1920, 1080),
+            display_key(None, 1920, 0, 1920, 1080)
+        );
+    }
 }
 
 #[cfg(test)]

@@ -1047,6 +1047,90 @@ await step('周对比（FlowLens-53）：体检弹窗 本周 vs 上周 吞吐/�
   return { tp: r.throughput.cur + ' vs ' + r.throughput.prev, bk: r.backlog.cur + ' vs ' + r.backlog.prev, cost: '¥' + r.cost.cur.toFixed(2) + ' vs ¥' + r.cost.prev.toFixed(2) };
 });
 
+await step('灵动岛 2.0（FlowLens-54）：告警优先显示 + 点击直达主窗抽屉 + 按显示器记位置', async () => {
+  const oldMode = await page.evaluate(() => localStorage.getItem('fl.mode'));
+  const oldIsland = await page.evaluate(() => localStorage.getItem('fl.island'));
+  const ipage = await context.newPage();
+  const ierr = [];
+  ipage.on('console', m => { if (m.type() === 'error') ierr.push(m.text()); });
+  ipage.on('pageerror', e => ierr.push('pageerror: ' + e.message));
+  const calls = [];
+  const flowStub = { board: 'dev', project: 'p1', nodes: [
+    { id: 't_ok', title: '完成 A', status: 'done' },
+    { id: 't_run', title: '正在跑', status: 'running' },
+    { id: 't_blk', title: '阻塞任务', status: 'blocked' },
+  ], edges: [] };
+  const stallStub = { items: [
+    { task_id: 't_st', title: '停滞任务', level: 'stalled', idle_secs: 600 },
+    { task_id: 't_or', title: '孤儿任务', level: 'orphan', idle_secs: 30 },
+  ] };
+  await ipage.exposeFunction('__islandBridge', (cmd, args) => {
+    calls.push({ cmd, args: args || {} });
+    if (cmd === 'island_visible') return true;
+    if (cmd === 'list_boards') return [{ slug: 'dev' }];
+    if (cmd === 'list_projects') return [{ id: 'p1' }];
+    if (cmd === 'get_flow') return flowStub;
+    if (cmd === 'list_live') return { running: [], errors: [] };
+    if (cmd === 'stall_scan') return stallStub;
+    if (cmd === 'island_layout') {
+      const a = args || {};
+      const snap = !!a.snap;
+      return { x: snap ? 30 : (a.x != null ? a.x : 30), y: snap ? 6 : (a.y != null ? a.y : 6), w: a.width || 348, h: a.height || 44, snap, display: 'Test Display' };
+    }
+    if (cmd === 'island_after_move') return { x: 420, y: 300, w: 348, h: 44, snap: false, display: 'Second Display' };
+    return null;
+  });
+  await ipage.addInitScript(() => {
+    localStorage.setItem('fl.mode', 'island');
+    localStorage.setItem('fl.island', JSON.stringify({ byDisplay: { 'Test Display': { x: 123, y: 45, snap: false } }, display: '', x: null, y: null, snap: true }));
+    window.__TAURI_INTERNALS__ = {
+      invoke: (cmd, args) => window.__islandBridge(cmd, args || {}),
+      transformCallback: () => 0,
+      unregisterCallback: () => {},
+      convertFileSrc: p => p,
+      metadata: { currentWindow: { label: 'island' }, currentWebview: { label: 'island' }, windows: [], webviews: [] },
+    };
+  });
+  await ipage.goto(`http://127.0.0.1:${PORT}/island.html`, { waitUntil: 'domcontentloaded' });
+  await ipage.waitForFunction(() => window.__island && window.__island.flow && document.querySelector('#sum').textContent.includes('卡死'), null, { timeout: 10000 });
+  // ① 胶囊优先显示卡死项（孤儿 run 优先），不是「当前执行」标题
+  const pill = await ipage.evaluate(() => ({
+    sum: document.querySelector('#sum').innerText.replace(/\s+/g, ' '),
+    alertTxt: (document.querySelector('#sum .alert-t') || {}).textContent || '',
+    cls: (document.querySelector('#sum .alert-t') || {}).className || '',
+    cur: !!document.querySelector('#sum .cur-t'),
+  }));
+  must(pill.alertTxt.includes('卡死') && pill.alertTxt.includes('孤儿任务'), '胶囊未优先显示卡死项：' + JSON.stringify(pill));
+  must(pill.cls.includes('stk') && !pill.cur, '胶囊告警样式 / 标题优先级不对：' + JSON.stringify(pill));
+  // ② 按显示器记忆：首轮定位拿到 Test Display 后按该屏记忆位置摆（x=123,y=45,snap=false）
+  const lays = calls.filter(c => c.cmd === 'island_layout');
+  const lastLay = lays[lays.length - 1];
+  must(lays.length >= 2 && lays[0].args.x == null && lastLay.args.x === 123 && lastLay.args.y === 45 && lastLay.args.snap === false,
+    '未按显示器记忆落位：' + JSON.stringify(lays));
+  const pos = await ipage.evaluate(() => window.__island.pos);
+  must(pos.display === 'Test Display' && pos.byDisplay['Test Display'] && pos.byDisplay['Test Display'].x === 123, '位置记忆未按显示器 key 存：' + JSON.stringify(pos));
+  // ③ 展开面板 → 告警列表按优先级（孤儿 → 停滞 → 阻塞）→ 点第一项直达主窗抽屉
+  await ipage.locator('#chevBtn').click();
+  await ipage.waitForSelector('#alerts:not([hidden]) .alit', { timeout: 5000 });
+  const al = await ipage.evaluate(() => [...document.querySelectorAll('#alerts .alit')].map(b => ({
+    id: b.getAttribute('data-id'), t: b.innerText.replace(/\s+/g, ' '), cls: b.className,
+  })));
+  must(al.length === 3 && al[0].id === 't_or' && al[1].id === 't_st' && al[2].id === 't_blk', '告警列表顺序 / 数量不对：' + JSON.stringify(al));
+  must(al[0].t.includes('孤儿认领') && al[1].t.includes('停滞 10 分钟') && al[2].t.includes('等人工处理'), '告警列表说明不对：' + JSON.stringify(al));
+  await ipage.locator('#alerts .alit').first().click();
+  await ipage.waitForFunction(() => window.__island && document.querySelector('#alerts .alit') !== null, null, { timeout: 2000 }).catch(() => {});
+  const opened = calls.filter(c => c.cmd === 'island_open_task');
+  must(opened.length === 1 && opened[0].args.id === 't_or', '点击告警项未调 island_open_task({id})：' + JSON.stringify(opened));
+  await ipage.close();
+  must(ierr.length === 0, '灵动岛控制台报错：' + ierr.join(' | '));
+  // 还原共享 localStorage（同源，主窗也读）→ 不残留
+  await page.evaluate(({ oldMode, oldIsland }) => {
+    if (oldMode == null) localStorage.removeItem('fl.mode'); else localStorage.setItem('fl.mode', oldMode);
+    if (oldIsland == null) localStorage.removeItem('fl.island'); else localStorage.setItem('fl.island', oldIsland);
+  }, { oldMode, oldIsland });
+  return { pill: pill.alertTxt, lays: lays.map(l => (l.args.snap ? 'snap' : l.args.x + ',' + l.args.y)).join(' → '), alerts: al.map(a => a.id).join(','), opened: opened[0].args.id };
+});
+
 const failed = results.filter(r => !r.ok);
 const summary = {
   at: new Date().toISOString(),

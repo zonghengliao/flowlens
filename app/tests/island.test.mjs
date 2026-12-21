@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {
-  ringPct, ringGeometry, islandSummary, trayTitle, RING_SMALL_R, RING_BIG_R
+  ringPct, ringGeometry, islandSummary, trayTitle, islandAlerts, durText, RING_SMALL_R, RING_BIG_R
 } from '../src/island-core.js';
 
 const near = (a, b, eps = 1e-6) => assert.ok(Math.abs(a - b) < eps, `${a} ≈ ${b}`);
@@ -264,4 +264,83 @@ test('islandSummary：卡死雷达 stuck / slow 计数（FlowLens-51）', async 
   assert.equal(none.slow, 0);
   const bad = islandSummary(flowFixture(), liveFixture(), { items: 'x' });
   assert.equal(bad.stuck, 0);
+});
+
+/* ---------------- FlowLens-54 灵动岛 2.0 ---------------- */
+
+test('durText：秒 → 秒 / 分钟 / 小时 / 天，脏输入空串', () => {
+  assert.equal(durText(0), '0 秒');
+  assert.equal(durText(45), '45 秒');
+  assert.equal(durText(60), '1 分钟');
+  assert.equal(durText(600), '10 分钟');
+  assert.equal(durText(3600), '1.0 小时');
+  assert.equal(durText(90000), '1.0 天');
+  assert.equal(durText(-1), '');
+  assert.equal(durText('x'), '');
+  assert.equal(durText(null), '');
+});
+
+test('islandAlerts：卡死优先（孤儿 > 停滞，同级按空闲时长降序）→ 阻塞项在后', () => {
+  const flow = flowFixture();
+  const stall = { items: [
+    { task_id: 's_slow', level: 'slow', idle_secs: 999 },
+    { task_id: 's_st', title: '停滞 1', level: 'stalled', idle_secs: 120 },
+    { task_id: 's_or', title: '  孤儿   任务  ', level: 'orphan', idle_secs: 30 },
+    { task_id: 's_st2', title: '', level: 'stalled', idle_secs: 900 },
+    { task_id: 's_ok', level: 'ok' },
+  ] };
+  const a = islandAlerts(flow.nodes.filter(n => n.status !== 'archived' && !n.boundary), stall);
+  assert.deepEqual(a.map(x => x.kind + ':' + x.id), ['stuck:s_or', 'stuck:s_st2', 'stuck:s_st', 'blocked:t_d']);
+  // 孤儿 run 的说明 / 标题清洗 / 空标题退回 id / 阻塞说明
+  assert.equal(a[0].detail, '孤儿认领');
+  assert.equal(a[0].title, '孤儿 任务');
+  assert.equal(a[1].detail, '停滞 15 分钟');
+  assert.equal(a[1].title, 's_st2');
+  assert.equal(a[2].detail, '停滞 2 分钟');
+  assert.equal(a[3].title, '阻塞 D');
+  assert.equal(a[3].detail, '等人工处理');
+  // 摘要里 alert = 第一项；没告警时 alert 为 null
+  const s = islandSummary(flow, null, stall);
+  assert.equal(s.alert.kind, 'stuck');
+  assert.equal(s.alert.id, 's_or');
+  assert.equal(s.alerts.length, 4);
+  const clean = islandSummary({ nodes: [{ id: 'a', title: 'A', status: 'todo' }] }, null, null);
+  assert.deepEqual(clean.alerts, []);
+  assert.equal(clean.alert, null);
+  // 脏数据不崩
+  assert.deepEqual(islandAlerts(null, { items: 'x' }), []);
+  assert.deepEqual(islandAlerts([{ id: 'b', status: 'blocked', title: 'x'.repeat(200) }], null)[0].title.length, 80);
+});
+
+test('接线（FlowLens-54）：胶囊优先显示告警 + 面板告警项点击直达主窗抽屉 + 按显示器记位置', () => {
+  const html = fs.readFileSync(new URL('../island.html', import.meta.url), 'utf8');
+  const js = fs.readFileSync(new URL('../src/island.js', import.meta.url), 'utf8');
+  const css = fs.readFileSync(new URL('../src/island.css', import.meta.url), 'utf8');
+  const rs = fs.readFileSync(new URL('../src-tauri/src/lib.rs', import.meta.url), 'utf8');
+  // 胶囊：告警优先于当前执行标题
+  const pill = js.slice(js.indexOf('function renderPill(s)'), js.indexOf('function renderPhead(s)'));
+  assert.ok(pill.includes('if (s.alert)') && pill.indexOf('if (s.alert)') < pill.indexOf('else if (s.curTitle)'), '胶囊先判 s.alert 再退回 curTitle');
+  assert.ok(pill.includes('卡死') && pill.includes('阻塞') && pill.includes('class="alert-t'), '胶囊告警标题带卡死 / 阻塞语义');
+  // 面板：告警列表 + 点击直达主窗抽屉
+  assert.ok(html.includes('id="alerts"') && html.indexOf('id="alerts"') < html.indexOf('id="liveBody"'), '面板告警区在活动会话列表之前');
+  assert.ok(js.includes('function renderAlerts(s)') && js.includes('data-id="') && js.includes("closest('.alit')"), '告警项带 data-id 并监听点击');
+  assert.ok(js.includes("invoke('island_open_task', { id: String(id) })") && js.includes("setActive(false)"), '点击隐藏岛并调 island_open_task');
+  assert.ok(/function render\(s\)[\s\S]*renderAlerts\(s\);/.test(js), '每轮重绘都刷新告警区');
+  assert.ok(js.includes("s.alerts || []") && js.includes('a.detail'), '告警内容进帧签名，变化才重绘');
+  assert.ok(css.includes('.sum .alert-t') && css.includes('.alit') && css.includes('.alit.stk') && css.includes('.alit.blk'), '告警胶囊 / 列表样式在 island.css');
+  // 后端：直达主窗 + fl:locate（与通知点击同口径）
+  const cmd = rs.slice(rs.indexOf('fn island_open_task('), rs.indexOf('fn island_visible('));
+  assert.ok(rs.includes('#[tauri::command]\nfn island_open_task('), '注册 island_open_task 命令');
+  assert.ok(cmd.includes('island') && cmd.includes('hide()'), '先藏灵动岛');
+  assert.ok(cmd.includes('main.show()') && cmd.includes('set_focus()'), '显示并聚焦主窗');
+  assert.ok(cmd.includes('app.emit("fl:locate", id)'), '发 fl:locate 让主窗开抽屉');
+  // 多显示器位置记忆：后端返回 display + 相对坐标；前端 byDisplay 分开存
+  assert.ok(rs.includes('fn display_key(') && rs.includes('display: String'), 'IslandRect 带 display，显示器 key 纯函数');
+  assert.ok(rs.includes('rect_of(win, snap, &wa)') && rs.includes('(p.x as f64 - wa.x) / scale'), 'rect x/y 相对当前显示器工作区');
+  const gen = rs.slice(rs.indexOf('generate_handler!['), rs.indexOf('generate_handler![') + 4000);
+  assert.ok(/island_open_task/.test(gen), 'island_open_task 在 generate_handler 里');
+  assert.ok(js.includes('byDisplay') && js.includes('function remember(r)') && js.includes('function memFor(d)'), '前端按显示器分别记位置');
+  assert.ok(js.includes("invoke('island_layout', { width: W, height: h, snap: false, x: null, y: null })") && js.includes('!curDisplay'), '首轮先拿显示器 key 再按该屏记忆落位');
+  assert.ok(js.includes("const m = memFor(curDisplay) ||") && js.includes("snap: true, x: null, y: null"), '新屏无记忆默认吸顶居中');
+  assert.ok(js.includes('if (r) remember(r);') && js.includes("pos.byDisplay['']"), '拖动落稳后记住并按屏存储 / 兼容旧格式');
 });
