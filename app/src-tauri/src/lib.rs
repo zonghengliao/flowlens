@@ -15,6 +15,7 @@ pub mod remote;
 pub mod settings;
 pub mod task_action;
 pub mod task_create;
+pub mod task_link;
 pub mod text;
 pub mod usage;
 pub mod window_state;
@@ -124,9 +125,9 @@ fn create_board(slug: String, name: Option<String>) -> Result<board_add::Created
     board_add::create(&slug, &name.unwrap_or_default())
 }
 
-/// 抽屉任务轻操作（解除阻塞 / 标记阻塞 / 重试 / 改派 / 改模型 / 改优先级 / 归档）
-/// 的本地守卫（纯判断，便于单测）：远程模式一律拒绝，统一文案「仅本机模式支持写入」。
-fn task_action_local_only(s: &settings::Settings) -> Result<(), String> {
+/// 本机模式写入守卫（抽屉轻操作 task_action 与画布连线 task_link / task_unlink 共用；
+/// 纯判断，便于单测）：远程模式一律拒绝，统一文案「仅本机模式支持写入」。
+fn local_write_guard(s: &settings::Settings) -> Result<(), String> {
     if s.mode == "remote" {
         return Err("仅本机模式支持写入".to_string());
     }
@@ -143,9 +144,29 @@ fn task_action(
     action: String,
     payload: serde_json::Value,
 ) -> Result<String, String> {
-    task_action_local_only(&settings::load())?;
+    local_write_guard(&settings::load())?;
     remote_or_none()?;
     task_action::run(&board, &task_id, &action, &payload)
+}
+
+/// 画布连线建依赖：把 `parent` 设为 `child` 的父任务（parent 没完成时 child 不进执行），
+/// 只走本机 Hermes 官方 kanban CLI（`kanban --board <看板> link <parent> <child>`），仅本机模式。
+/// 前端契约：`invoke('task_link', { board, parent, child })`。
+/// 成功返回中文提示（可直接 toast），失败返回中文错误（≤500 字）。
+#[tauri::command]
+fn task_link(board: String, parent: String, child: String) -> Result<String, String> {
+    local_write_guard(&settings::load())?;
+    remote_or_none()?;
+    task_link::run(&board, &parent, &child, false)
+}
+
+/// 画布连线删依赖：解除 `parent → child` 这条父子依赖（`kanban --board <看板> unlink …`），
+/// 仅本机模式。前端契约：`invoke('task_unlink', { board, parent, child })`。
+#[tauri::command]
+fn task_unlink(board: String, parent: String, child: String) -> Result<String, String> {
+    local_write_guard(&settings::load())?;
+    remote_or_none()?;
+    task_link::run(&board, &parent, &child, true)
 }
 
 /// 可选模型清单（自然语言建卡的模型下拉框用）：读本机 Hermes 配置。
@@ -1053,6 +1074,8 @@ pub fn run() {
             create_task,
             create_board,
             task_action,
+            task_link,
+            task_unlink,
             list_models,
             git_info,
             board_window::open_board_window,
@@ -1430,19 +1453,21 @@ mod export_tests {
     /// 并且 invoke_handler 里确实注册了 task_action。
     #[test]
     fn task_action_rejects_remote_mode() {
-        use super::{settings::Settings, task_action_local_only};
+        use super::{local_write_guard, settings::Settings};
         let mut s = Settings::default();
         assert_eq!(s.mode, "local");
-        assert!(task_action_local_only(&s).is_ok());
+        assert!(local_write_guard(&s).is_ok());
         s.mode = "remote".to_string();
-        assert_eq!(
-            task_action_local_only(&s).unwrap_err(),
-            "仅本机模式支持写入"
-        );
+        assert_eq!(local_write_guard(&s).unwrap_err(), "仅本机模式支持写入");
         // 远程模式即使地址没配全，也是这句文案（先判 mode，再走 remote_or_none）
         let src = include_str!("lib.rs");
         assert!(
-            src.contains("task_action_local_only(&settings::load())?;"),
+            src.contains("task_action::run(&board, &task_id, &action, &payload)"),
+            "task_action 命令应委托 task_action::run"
+        );
+        assert!(
+            src.contains("task_action::run")
+                && src.contains("local_write_guard(&settings::load())?;"),
             "task_action 命令应先过本地守卫"
         );
         let h = &src[src
@@ -1457,6 +1482,41 @@ mod export_tests {
             src.contains("pub mod task_action;"),
             "应声明 pub mod task_action"
         );
+    }
+
+    /// 画布连线写入接线契约（FlowLens-23）：只走本机 Hermes CLI、仅本机模式；
+    /// 前端契约 `invoke('task_link', { board, parent, child })` / `task_unlink` 同名同参。
+    #[test]
+    fn task_link_wired_and_local_only() {
+        let src = include_str!("lib.rs");
+        assert!(
+            src.contains("pub mod task_link;"),
+            "应声明 pub mod task_link"
+        );
+        // 两个命令的签名参数名必须和前端 invoke 的 key 一致（board / parent / child）
+        for name in ["task_link", "task_unlink"] {
+            assert!(
+                src.contains(&format!(
+                    "fn {name}(board: String, parent: String, child: String) -> Result<String, String>"
+                )),
+                "应有 #[tauri::command] fn {name}(board, parent, child)"
+            );
+        }
+        // 先过本机守卫，再拼 CLI 参数：link 传 remove=false，unlink 传 remove=true
+        assert!(src.contains("task_link::run(&board, &parent, &child, false)"));
+        assert!(src.contains("task_link::run(&board, &parent, &child, true)"));
+        let h = &src[src
+            .find("generate_handler!")
+            .expect("应有 generate_handler!")..];
+        for name in ["task_link,", "task_unlink,"] {
+            assert!(h.contains(name), "invoke_handler 缺 {name}");
+        }
+        // 守卫本身：本地放行、远程拒（与 task_action 同一句文案）
+        use super::{local_write_guard, settings::Settings};
+        let mut s = Settings::default();
+        assert!(local_write_guard(&s).is_ok());
+        s.mode = "remote".to_string();
+        assert_eq!(local_write_guard(&s).unwrap_err(), "仅本机模式支持写入");
     }
 
     /// 托盘接线契约（FlowLens-20：常驻菜单 + 执行中数量标题）。
