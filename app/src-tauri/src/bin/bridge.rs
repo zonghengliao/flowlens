@@ -6,8 +6,8 @@
 //! 只实现只读命令（与 lib.rs 的 `#[tauri::command]` 同名同参）；写命令一律返回错误，
 //! 这样走查脚本不可能改到真实看板数据。窗口 / 托盘 / 通知类副作用命令做空操作桩。
 use flowlens_lib::{
-    cost, doctor, failsig, gitinfo, harness_status, hermes, live, models, query, settings, stall,
-    tasklog, usage,
+    audit, cost, doctor, failsig, gitinfo, harness_status, hermes, live, models, query, settings,
+    stall, tasklog, usage,
 };
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
@@ -123,6 +123,10 @@ fn dispatch(cmd: &str, a: &Value) -> Result<Value, String> {
             let sql = arg_str(a, "sql").ok_or("缺少 sql")?;
             to_val(&query::run_query(&target, &board, &sql))
         }
+        "audit_list" => {
+            let limit = arg_u64(a, "limit").unwrap_or(audit::MAX_ENTRIES as u64) as usize;
+            to_val(&audit::list(limit))
+        }
         "usage_daily" => {
             let board = arg_str(a, "board").ok_or("缺少 board")?;
             let days = arg_u64(a, "days").unwrap_or(30) as u32;
@@ -151,7 +155,7 @@ fn dispatch(cmd: &str, a: &Value) -> Result<Value, String> {
         "island_visible" | "island_state" => Ok(json!(false)),
         /* 写入类与模型调用：桥接一律拒绝（走查不碰真实数据、不耗 token） */
         "create_task" | "create_board" | "create_project" | "ensure_project" | "task_action"
-        | "task_link" | "task_unlink" | "agent_create_task" | "save_png_export"
+        | "task_link" | "task_unlink" | "agent_create_task" | "audit_clear" | "save_png_export"
         | "save_text_export" | "notify_send" | "notify_test" | "test_connection" | "ai_summary"
         | "diagnose_task" => Err(format!("e2e 桥接不执行写入/模型命令：{cmd}")),
         other => Err(format!("e2e 桥接未实现命令：{other}")),

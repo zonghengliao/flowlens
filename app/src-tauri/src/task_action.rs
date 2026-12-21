@@ -342,7 +342,7 @@ pub fn fail_message(action: &str, stderr: &str, stdout: &str) -> String {
 
 /// 真正执行一次任务操作：起 hermes 子进程，最多等 30 秒（与 task_create 同一套写法）。
 /// 成功返回 stdout 摘要，失败返回 stderr 截断（≤500 字）。
-pub fn run(
+fn run_inner(
     board: &str,
     task_id: &str,
     action: &str,
@@ -384,6 +384,27 @@ pub fn run(
     } else {
         Err(fail_message(action, &stderr, &stdout))
     }
+}
+
+/// 抽屉动作（含操作审计留痕，FlowLens-50）：动作名进 act，结果摘要截到 120 字。
+pub fn run(
+    board: &str,
+    task_id: &str,
+    action: &str,
+    payload: &serde_json::Value,
+) -> Result<String, String> {
+    let r = run_inner(board, task_id, action, payload);
+    let note = match &r {
+        Ok(s) => s.clone(),
+        Err(e) => e.clone(),
+    };
+    crate::audit::record(
+        &format!("task_action:{}", action.trim()),
+        &format!("{board}/{task_id}"),
+        r.is_ok(),
+        &note,
+    );
+    r
 }
 
 #[cfg(test)]

@@ -207,7 +207,7 @@ pub fn hermes_bin() -> PathBuf {
 }
 
 /// 真正创建任务：起 hermes 子进程，最多等 30 秒。
-pub fn create(
+fn create_inner(
     board: &str,
     title: &str,
     body: Option<&str>,
@@ -255,6 +255,21 @@ pub fn create(
         ));
     }
     parse_created(&stdout)
+}
+
+/// 新建任务（含操作审计留痕，FlowLens-50）。
+pub fn create(
+    board: &str,
+    title: &str,
+    body: Option<&str>,
+    assignee: Option<&str>,
+    project: Option<&str>,
+    model: Option<&str>,
+    provider: Option<&str>,
+) -> Result<CreatedTask, String> {
+    let r = create_inner(board, title, body, assignee, project, model, provider);
+    crate::audit::record("create_task", board, r.is_ok(), title);
+    r
 }
 
 #[cfg(test)]

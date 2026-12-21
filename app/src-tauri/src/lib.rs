@@ -1,6 +1,7 @@
 pub mod activity;
 pub mod agent_create;
 pub mod ai_brief;
+pub mod audit;
 pub mod board_add;
 pub mod codex;
 pub mod cost;
@@ -368,6 +369,19 @@ fn run_query(target: String, board: Option<String>, sql: String) -> query::Query
         return query::failed(&target, &sql, &e);
     }
     query::run_query(&target, board.as_deref().unwrap_or(""), &sql)
+}
+
+/// 操作审计（FlowLens-50）：读最近 N 条（最新在前，上限 200）。只读本机 JSONL，不涉及写入。
+#[tauri::command]
+fn audit_list(limit: Option<u32>) -> Vec<audit::Entry> {
+    audit::list(limit.unwrap_or(audit::MAX_ENTRIES as u32) as usize)
+}
+
+/// 操作审计（FlowLens-50）：清空本机 audit.jsonl（仅本机模式）。
+#[tauri::command]
+fn audit_clear() -> Result<(), String> {
+    require_local_mode("操作审计")?;
+    audit::clear()
 }
 
 /// 按任务 ID 查工作区提交列表（只读）：抽屉「工作区」用。
@@ -1300,6 +1314,8 @@ pub fn run() {
             usage_daily,
             cost_attr,
             run_query,
+            audit_list,
+            audit_clear,
             git_commits,
             board_window::open_board_window,
             ensure_project,

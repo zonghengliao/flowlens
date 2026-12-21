@@ -110,7 +110,7 @@ pub fn parse_created(slug: &str, name: &str) -> CreatedBoard {
 }
 
 /// 真正创建看板：起 hermes 子进程，最多等 20 秒。
-pub fn create(slug: &str, name: &str) -> Result<CreatedBoard, String> {
+fn create_inner(slug: &str, name: &str) -> Result<CreatedBoard, String> {
     let args = build_args(slug, name)?;
     let bin = hermes_bin();
     let mut child = Command::new(&bin)
@@ -156,6 +156,13 @@ pub fn create(slug: &str, name: &str) -> Result<CreatedBoard, String> {
     }
     let slug = valid_slug(slug)?;
     Ok(parse_created(slug, name))
+}
+
+/// 新建看板（含操作审计留痕，FlowLens-50）。
+pub fn create(slug: &str, name: &str) -> Result<CreatedBoard, String> {
+    let r = create_inner(slug, name);
+    crate::audit::record("create_board", slug, r.is_ok(), name);
+    r
 }
 
 #[cfg(test)]

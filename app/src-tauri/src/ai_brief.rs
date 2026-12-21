@@ -189,7 +189,7 @@ fn usage_path() -> PathBuf {
 ///
 /// 超时 240 秒（沿用 [`AGENT_TIMEOUT`]：本地模型首次调用要加载权重，实测 47s+）。
 /// 失败返回中文 Err；`--usage-file` 指向的临时文件跑完即删（成功失败都删）。
-pub fn ask(prompt: &str, model: Option<&str>, provider: Option<&str>) -> Result<String, String> {
+fn ask_inner(prompt: &str, model: Option<&str>, provider: Option<&str>) -> Result<String, String> {
     let usage_file = usage_path();
     let args = build_args(model, provider, prompt, &usage_file.to_string_lossy())?;
     let bin = hermes_bin();
@@ -214,6 +214,19 @@ pub fn ask(prompt: &str, model: Option<&str>, provider: Option<&str>) -> Result<
         return Err(fail_message(false, &stderr, &stdout));
     }
     finalize_reply(&stdout)
+}
+
+/// AI 摘要（含操作审计留痕，FlowLens-50）：只记模型与成败，不记提示词全文。
+pub fn ask(prompt: &str, model: Option<&str>, provider: Option<&str>) -> Result<String, String> {
+    let r = ask_inner(prompt, model, provider);
+    let note = format!("模型 {}", model.unwrap_or("默认"));
+    crate::audit::record(
+        "ai_summary",
+        provider.unwrap_or("default"),
+        r.is_ok(),
+        &note,
+    );
+    r
 }
 
 #[cfg(test)]

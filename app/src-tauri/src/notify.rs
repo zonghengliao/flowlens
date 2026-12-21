@@ -153,7 +153,7 @@ pub fn business_error(kind: &str, body: &str) -> Option<String> {
 /// 按配置发一条通知。`cfg.enabled` 不在这里判断（测试通知也要能发启用前的配置）。
 ///
 /// 返回的 `Err` 一定是中文短句，绝不包含 webhook 地址。
-pub fn send(cfg: &NotifyCfg, title: &str, text: &str) -> Result<(), String> {
+fn send_inner(cfg: &NotifyCfg, title: &str, text: &str) -> Result<(), String> {
     let url = cfg.url.trim();
     validate_url(url)?;
     let body = payload(&cfg.kind, title, text);
@@ -186,6 +186,17 @@ pub fn send(cfg: &NotifyCfg, title: &str, text: &str) -> Result<(), String> {
         return Err(format!("发送通知失败：{}", redact(&e, url)));
     }
     Ok(())
+}
+
+/// 外发通知（含操作审计留痕，FlowLens-50）：只记种类与标题，**不记 webhook 地址**。
+pub fn send(cfg: &NotifyCfg, title: &str, text: &str) -> Result<(), String> {
+    let r = send_inner(cfg, title, text);
+    let note = match &r {
+        Ok(()) => title.to_string(),
+        Err(e) => e.clone(),
+    };
+    crate::audit::record("notify_send", &cfg.kind, r.is_ok(), &note);
+    r
 }
 
 #[cfg(test)]

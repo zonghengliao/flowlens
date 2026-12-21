@@ -258,7 +258,7 @@ fn read_usage(path: &std::path::Path) -> (Option<u64>, Option<f64>) {
 
 /// 自然语言建卡主流程（阻塞，调用方放到后台线程）。
 #[allow(clippy::too_many_arguments)]
-pub fn run(
+fn run_inner(
     board: &str,
     instruction: &str,
     model: &str,
@@ -364,6 +364,36 @@ pub fn run(
         cost_usd: cost,
         summary,
     })
+}
+
+/// 自然语言建卡（含操作审计留痕，FlowLens-50）。
+#[allow(clippy::too_many_arguments)]
+pub fn run(
+    board: &str,
+    instruction: &str,
+    model: &str,
+    provider: &str,
+    assignees: &[String],
+    projects: &[(String, String, String)],
+    default_assignee: Option<&str>,
+    default_project: Option<&str>,
+) -> Result<AgentCreated, String> {
+    let r = run_inner(
+        board,
+        instruction,
+        model,
+        provider,
+        assignees,
+        projects,
+        default_assignee,
+        default_project,
+    );
+    let note = match &r {
+        Ok(c) => format!("模型 {model} · {}", c.title),
+        Err(e) => e.clone(),
+    };
+    crate::audit::record("agent_create", board, r.is_ok(), &note);
+    r
 }
 
 #[cfg(test)]

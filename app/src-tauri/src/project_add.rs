@@ -145,6 +145,22 @@ fn run_create(
     slug: Option<&str>,
     path: Option<&str>,
 ) -> Result<EnsuredProject, String> {
+    let r = run_create_inner(board, name, slug, path);
+    crate::audit::record(
+        "create_project",
+        &format!("{board}/{name}"),
+        r.is_ok(),
+        name,
+    );
+    r
+}
+
+fn run_create_inner(
+    board: &str,
+    name: &str,
+    slug: Option<&str>,
+    path: Option<&str>,
+) -> Result<EnsuredProject, String> {
     let bin = hermes_bin();
     let mut cmd = Command::new(&bin);
     cmd.args(["project", "create"]);

@@ -43,6 +43,7 @@ import { sigSummary, sigCopyText, sigOutcomeLabel, sigAgo } from './errorsig.js'
 import { buildTimeline as buildReplayTimeline, replayRange, snapshotAt, recentAt, replaySummary, nextSpeed, fmtClock as fmtReplayClock, tToPos, posToT, blockedEdges as replayBlockedEdges } from './replay.js';
 import { QUERY_TARGETS, queryTemplates, queryTemplate, querySummary, queryErrorText, queryCsv, queryCsvName, queryHint, queryColKind, queryHistAdd } from './query.js';
 import { parseSearch, matchSearch, searchSummary, searchSuggest } from './searchops.js';
+import { auditSummary, auditRow, auditCsv, auditCsvName } from './audit.js';
 
 /* ---------- tiny dom helpers ---------- */
 const $ = (s, r) => (r || document).querySelector(s);
@@ -68,6 +69,7 @@ let DOCTOR = null; /* 环境巡检结果缓存（体检面板内手动刷新） 
 let COSTDAYS = []; /* 近 30 天成本趋势缓存 */
 let COSTREPORT = null; /* FlowLens-45 费用归因报告缓存 */
 let COSTTAB = 'trend'; /* trend | assignee | model | project */
+let AUDIT_LIST = []; /* 操作审计缓存（FlowLens-50，设置 → 审计页） */
 try { const _ct = localStorage.getItem('fl.costTab'); if (['trend', 'assignee', 'model', 'project'].includes(_ct)) COSTTAB = _ct; } catch (_) { /* 忽略 */ }
 let ALERT_Q = '', ALERT_KIND = ''; /* 提醒筛选：关键字 + 类型 */
 let DIAG = { taskId: '', busy: false, text: '', err: '' }; /* 单卡 AI 诊断（不落盘，切换任务即失效） */
@@ -2304,6 +2306,7 @@ function bind() {
   $('#newAgentText').addEventListener('keydown', e => { if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); submitNewTask(); } });
   $('#newTaskBody').addEventListener('keydown', e => { if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); submitNewTask(); } });
   $('#connX').addEventListener('click', closeConn);
+  bindAuditUi();
   $('#connCancel').addEventListener('click', closeConn);
   $('#connMask').addEventListener('pointerdown', e => { if (e.target === $('#connMask')) closeConn(); });
   document.querySelectorAll('#connModal .mode').forEach(b => b.addEventListener('click', () => { connMode = b.dataset.mode === 'remote' ? 'remote' : 'local'; syncConnMode(); }));
@@ -3245,9 +3248,52 @@ function ntMsg(text, ok) {
   el.className = 'testres ' + (ok === null || ok === undefined ? '' : (ok ? 'ok' : 'bad'));
   el.textContent = text;
 }
+/* ---------- 设置 · 操作审计（FlowLens-50） ---------- */
+/* 数据来自 Rust audit.rs 落盘的 audit.jsonl（只读本机文件）；清空走 audit_clear（后端本地模式守卫）。 */
+async function loadAudit() {
+  const tb = $('#auditTable tbody'); if (!tb) return;
+  let list = [];
+  try { list = await invoke('audit_list', { limit: 200 }); } catch (e) { list = []; }
+  if (!Array.isArray(list)) list = [];
+  AUDIT_LIST = list;
+  const statEl = $('#auditStat'); if (statEl) statEl.textContent = auditSummary(list);
+  tb.innerHTML = list.slice(0, 50).map(e => {
+    const r = auditRow(e);
+    return '<tr class="' + (r.ok ? '' : 'bad') + '">'
+      + '<td class="t">' + esc(r.time) + '</td>'
+      + '<td>' + esc(r.act) + '</td>'
+      + '<td class="tg">' + esc(r.target) + '</td>'
+      + '<td class="r">' + esc(r.result) + '</td>'
+      + '<td class="n" title="' + esc(r.note) + '">' + esc(r.note) + '</td></tr>';
+  }).join('');
+  const empty = $('#auditEmpty'); if (empty) empty.hidden = list.length > 0;
+  const wrap = $('.auditwrap'); if (wrap) wrap.classList.toggle('none', !list.length);
+  if (statEl) statEl.title = list.length > 50 ? '表格只显示最近 50 条，导出含全部 ' + list.length + ' 条' : '';
+}
+function bindAuditUi() {
+  const rb = $('#auditReload');
+  if (rb) rb.addEventListener('click', async () => { await loadAudit(); toast('审计已刷新'); });
+  const cv = $('#auditCsv');
+  if (cv) cv.addEventListener('click', async () => {
+    if (!AUDIT_LIST.length) { toast('没有可导出的审计记录'); return; }
+    try {
+      const path = await invoke('save_text_export', { text: auditCsv(AUDIT_LIST), fileName: auditCsvName() });
+      toast('已导出到下载目录：' + (path || auditCsvName()));
+    } catch (e) { toast('导出失败：' + msgOf(e)); }
+  });
+  const cl = $('#auditClear');
+  if (cl) cl.addEventListener('click', async () => {
+    if (!AUDIT_LIST.length) { toast('审计已经是空的'); return; }
+    if (!window.confirm('清空本机全部操作审计（' + AUDIT_LIST.length + ' 条）？清掉就找不回来了。')) return;
+    try { await invoke('audit_clear', {}); await loadAudit(); toast('审计已清空'); }
+    catch (e) { toast('清空失败：' + msgOf(e)); }
+  });
+  const dn = $('#auditDone'); if (dn) dn.addEventListener('click', closeConn);
+}
 function syncNotifyVisibility() {
   const show = notifySectionAllowed();
   const stab = $('#stabNotify'); if (stab) stab.style.display = show ? '' : 'none';
+  const sad = $('#stabAudit'); if (sad) sad.style.display = show ? '' : 'none';
   if (!show && settingsTab === 'notify') setSettingsTab('conn');
 }
 function notifyFormDraft() {
@@ -3315,9 +3361,10 @@ async function testNotify() {
   finally { btn.disabled = false; }
 }
 function setSettingsTab(tab) {
-  if (tab !== 'conn' && tab !== 'harness' && tab !== 'notify' && tab !== 'brief' && tab !== 'ui') tab = 'conn';
+  if (tab !== 'conn' && tab !== 'harness' && tab !== 'notify' && tab !== 'brief' && tab !== 'ui' && tab !== 'audit') tab = 'conn';
   if (tab === 'notify' && !notifySectionAllowed()) tab = 'conn';
   if (tab === 'brief' && !briefSectionAllowed()) tab = 'conn';
+  if (tab === 'audit' && !notifySectionAllowed()) tab = 'conn';
   settingsTab = tab;
   document.querySelectorAll('#connModal .stab').forEach(b => {
     const on = b.dataset.stab === tab;
@@ -3329,12 +3376,15 @@ function setSettingsTab(tab) {
   $('#paneNotify').hidden = tab !== 'notify';
   $('#paneBrief').hidden = tab !== 'brief';
   $('#paneUi').hidden = tab !== 'ui';
+  $('#paneAudit').hidden = tab !== 'audit';
   $('#footConn').hidden = tab !== 'conn';
   $('#footHarness').hidden = tab !== 'harness';
   $('#footNotify').hidden = tab !== 'notify';
   $('#footBrief').hidden = tab !== 'brief';
   $('#footUi').hidden = tab !== 'ui';
+  $('#footAudit').hidden = tab !== 'audit';
   if (tab === 'ui') fillUiForm();
+  if (tab === 'audit') loadAudit();
 }
 /* 设置 · 界面：回填当前偏好（紧凑度 / 字号 / 默认视图） */
 function fillUiForm() {
@@ -5065,5 +5115,6 @@ function bindQueryUi() {
 }
 
 window.__flow = { st: st, L: () => L, fit: fit, selectNode: selectNode, relayout: relayout, focusRunning: focusRunning, poll: poll, pollNow: refreshNow, poller: poller, openPollMenu: openPollMenu, exportPng: exportPng, exportSvgDiagram: exportSvgDiagram, exportMarkdownReport: exportMarkdownReport, exportMermaidDiagram: exportMermaidDiagram, exportCsvTable: exportCsvTable, exportHtmlReport: exportHtmlReport, openInsights: openInsights, closeInsights: closeInsights, openAlerts: openAlerts, openStall: openStall, closeStall: closeStall, pollStall: pollStall, pollFailsig: pollFailsig, focusFailGroup: focusFailGroup, clearFocus: clearFocus, openPortfolio: openPortfolio, jumpToNode: jumpToNode, setMinimap: setMinimap, setView: setView, renderTimeline: renderTimeline, setLayout: setLayout, generateBrief: generateBrief, maybeAutoBrief: maybeAutoBrief, replay: { enter: enterReplay, exit: exitReplay, seek: replaySeek, toggle: replayToggle, timeline: () => RP.timeline, snap: () => RP.snap, state: () => ({ on: RP.on, t: RP.t, playing: RP.playing, speed: RP.speed, min: RP.range.min, max: RP.range.max, n: RP.timeline.length }) }, search: { parse: parseSearch, match: (n, q) => matchSearch(n, parseSearch(q)), summary: q => searchSummary(parseSearch(q)) },
+  audit: { list: () => AUDIT_LIST, reload: loadAudit },
   query: { open: openQuery, close: closeQuery, run: runQueryNow, state: () => ({ open: !!($('#queryMask') && !$('#queryMask').hidden), target: queryTarget(), res: QRES }) }, lkState: () => ({ dragging: !!LK, pop: LKC ? { kind: LKC.kind, parent: LKC.parent, child: LKC.child, busy: LKC.busy, err: LKC.err } : null }), get data() { return D; } };
 boot();

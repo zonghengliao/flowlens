@@ -149,7 +149,7 @@ pub fn link_fail_message(remove: bool, stderr: &str, stdout: &str) -> String {
 
 /// 真正执行一次 link / unlink：起 hermes 子进程，最多等 30 秒（与 task_create / task_action
 /// 同一套写法）。成功返回中文提示，失败返回中文错误（≤500 字）。
-pub fn run(board: &str, parent_id: &str, child_id: &str, remove: bool) -> Result<String, String> {
+fn run_inner(board: &str, parent_id: &str, child_id: &str, remove: bool) -> Result<String, String> {
     let args = link_args(board, parent_id, child_id, remove)?;
     let parent = parent_id.trim();
     let child = child_id.trim();
@@ -188,6 +188,22 @@ pub fn run(board: &str, parent_id: &str, child_id: &str, remove: bool) -> Result
     } else {
         Err(link_fail_message(remove, &stderr, &stdout))
     }
+}
+
+/// 建链 / 删链（含操作审计留痕，FlowLens-50）。
+pub fn run(board: &str, parent_id: &str, child_id: &str, remove: bool) -> Result<String, String> {
+    let r = run_inner(board, parent_id, child_id, remove);
+    let note = match &r {
+        Ok(s) => s.clone(),
+        Err(e) => e.clone(),
+    };
+    crate::audit::record(
+        if remove { "task_unlink" } else { "task_link" },
+        &format!("{} -> {}", parent_id.trim(), child_id.trim()),
+        r.is_ok(),
+        &format!("{board} · {note}"),
+    );
+    r
 }
 
 #[cfg(test)]

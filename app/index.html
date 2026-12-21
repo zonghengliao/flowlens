@@ -171,6 +171,7 @@
       <button class="stab" data-stab="notify" id="stabNotify" title="告警外发通知（webhook）">通知</button>
       <button class="stab" data-stab="brief" id="stabBrief" title="每日 / 每周项目简报（Markdown 落盘 + 可选推送）">简报</button>
       <button class="stab" data-stab="ui" title="界面：紧凑度 / 字号 / 默认视图">界面</button>
+      <button class="stab" data-stab="audit" id="stabAudit" title="操作审计：本机写操作留痕（最多 200 条）">审计</button>
     </div>
     <div class="mb" id="paneConn">
       <div class="modes">
@@ -300,6 +301,26 @@
         </div>
       </div>
       <div class="ntip">改动立即生效并存本机（<code>fl.ui</code>），不写 Hermes、不进仓库；默认视图在下次启动应用时生效，当前视图可在工具栏直接切换。</div>
+    </div>
+    <div class="mb" id="paneAudit" hidden>
+      <div class="ntip">FlowLens 发起的写操作（新建任务 / 看板 / 项目、抽屉动作、建链 / 删链、外发通知、AI 摘要）都会在本机留一行，成功失败都记：时间、动作、对象、成败、结果摘要。不含令牌、webhook 地址与完整命令输出，最多保留 200 条，超出丢最旧的。</div>
+      <div class="auditbar">
+        <span id="auditStat">读取中…</span>
+        <button class="btn sm" id="auditReload" title="重新读取 audit.jsonl">刷新</button>
+      </div>
+      <div class="auditwrap">
+        <table id="auditTable">
+          <thead><tr><th>时间</th><th>动作</th><th>对象</th><th>结果</th><th>摘要</th></tr></thead>
+          <tbody></tbody>
+        </table>
+        <div class="auditempty" id="auditEmpty" hidden>还没有审计记录（或刚被清空）：去建一张卡、点一次抽屉动作，回来刷新就能看到。</div>
+      </div>
+    </div>
+    <div class="mf" id="footAudit" hidden>
+      <button class="btn" id="auditCsv" title="把全部审计记录导出成 CSV 到下载目录">导出 CSV</button>
+      <button class="btn" id="auditClear" title="清空本机 audit.jsonl（不可恢复）">清空</button>
+      <div class="spacer"></div>
+      <button class="btn primary" id="auditDone">完成</button>
     </div>
     <div class="mf" id="footUi" hidden>
       <div class="spacer"></div>

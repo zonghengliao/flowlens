@@ -49,7 +49,14 @@ if (!existsSync(path.join(DIST, 'index.html'))) {
 }
 
 /* ---------- 真后端只读桥：子进程 JSON 行 ---------- */
-const bridge = spawn(BRIDGE, [], { stdio: ['pipe', 'pipe', 'inherit'] });
+/* 操作审计（FlowLens-50）：让 bridge 读写 OUT 下的种子审计文件，走查不碰真实 audit.jsonl */
+const AUDIT_FILE = path.join(OUT, 'audit-e2e.jsonl');
+writeFileSync(AUDIT_FILE, [
+  { ts: new Date(2026, 11, 21, 9, 5, 7).getTime(), act: 'create_task', target: 'dev', ok: true, note: '走查种子 · 新建任务' },
+  { ts: new Date(2026, 11, 21, 9, 6, 0).getTime(), act: 'task_action:block', target: 'dev/t_x', ok: false, note: 'kanban 返回：任务不存在' },
+  { ts: new Date(2026, 11, 21, 9, 7, 0).getTime(), act: 'notify_send', target: 'feishu', ok: true, note: 'FlowLens 告警测试' },
+].map(e => JSON.stringify(e)).join('\n') + '\n');
+const bridge = spawn(BRIDGE, [], { stdio: ['pipe', 'pipe', 'inherit'], env: { ...process.env, FLOWLENS_AUDIT_FILE: AUDIT_FILE } });
 let seq = 0;
 const pending = new Map();
 let buf = '';
@@ -684,8 +691,33 @@ await step('设置：界面页（紧凑度/字号/默认视图 生效并存 fl.u
   return { cur, stored, bodyCls, htmlAttrs };
 });
 
+await step('设置：操作审计页（FlowLens-50，读种子 audit.jsonl）', async () => {
+  await page.locator('#connModal .stab[data-stab="audit"]').click();
+  await page.waitForSelector('#paneAudit:not([hidden])', { timeout: 4000 });
+  await page.waitForFunction(() => document.querySelectorAll('#auditTable tbody tr').length === 3, null, { timeout: 4000 });
+  const stat = await text('#auditStat');
+  const rows = await page.evaluate(() => [...document.querySelectorAll('#auditTable tbody tr')].map(tr => ({
+    cls: tr.className, cells: [...tr.children].map(td => td.textContent) })));
+  const ui = await page.evaluate(() => ({
+    emptyHidden: document.querySelector('#auditEmpty').hidden,
+    csvShown: !!document.querySelector('#auditCsv').offsetParent,
+    clrShown: !!document.querySelector('#auditClear').offsetParent,
+    footShown: !document.querySelector('#footAudit').hidden,
+  }));
+  await shot('19b-settings-audit');
+  const ok = stat === '共 3 条 · 失败 1 条（最多保留 200 条）'
+    && rows.length === 3
+    && rows[0].cells.join('|') === '12-21 09:07:00|外发通知|feishu|成功|FlowLens 告警测试'
+    && rows[1].cls === 'bad' && rows[1].cells[1] === '任务动作 · 标记阻塞' && rows[1].cells[3] === '失败'
+    && rows[2].cells[1] === '新建任务'
+    && ui.emptyHidden && ui.csvShown && ui.clrShown && ui.footShown;
+  if (!ok) throw new Error('操作审计断言失败 ' + JSON.stringify({ stat, rows, ui }));
+  return { stat, first: rows[0].cells.join(' · ') };
+});
+
 await step('设置：关闭', async () => {
-  await click('#uiDone');
+  /* 关闭键跟着当前页签走（连接/界面/审计各有自己的「完成」），统一点当前可见页脚的主按钮 */
+  await click('#connModal .mf:not([hidden]) .btn.primary');
   await page.waitForSelector('#connMask', { state: 'hidden', timeout: 4000 });
   return { closed: true };
 });
@@ -863,11 +895,23 @@ await step('搜索操作符（FlowLens-49）：status: / priority: / 取反 / �
       sum: document.querySelector('#qCount').title, tipOpen: !tip.hidden,
       val: inp.value, ops: parse.ops.length, text: parse.text,
       expBlocked: cnt(n => n.status === 'blocked'),
+      expStatus: cnt(n => n.status === q.slice('status:'.length)),
       expPrio: cnt(n => Number(n.priority || 0) >= 2),
       expNotDone: cnt(n => n.status !== 'done'),
       expCost: cnt(n => n.usage && Number(n.usage.costUsd) > 1) };
   }, q);
-  const a = await probe('status:blocked');
+  /* 看板数据是活的：挑一个画布上确实有卡的可见状态来断言，避免卡被清空后误报 */
+  const pickStatus = await page.evaluate(() => {
+    const byId = new Map(window.__flow.data.nodes.map(n => [n.id, n]));
+    const m = {};
+    for (const e of document.querySelectorAll('.node')) {
+      const n = byId.get(e.dataset.id);
+      if (!n || n.agg) continue;
+      m[n.status] = (m[n.status] || 0) + 1;
+    }
+    return Object.entries(m).sort((x, y) => y[1] - x[1])[0][0];
+  });
+  const a = await probe('status:' + pickStatus);
   const b = await probe('priority:>=2');
   const c = await probe('-status:done');
   const d = await probe('foo:bar');
@@ -878,7 +922,7 @@ await step('搜索操作符（FlowLens-49）：status: / priority: / 取反 / �
   const g = await page.evaluate(() => ({ val: document.querySelector('#q').value, rows: [...document.querySelectorAll('#qTip .qtip-row b')].map(x => x.textContent), open: !document.querySelector('#qTip').hidden }));
   await page.keyboard.press('Escape');
   const h = await page.evaluate(() => ({ val: document.querySelector('#q').value, open: !document.querySelector('#qTip').hidden, qc: document.querySelector('#qCount').textContent }));
-  const ok = a.sum === 'status blocked' && Number(a.qc) === a.expBlocked && a.expBlocked > 0
+  const ok = a.sum === 'status ' + pickStatus && Number(a.qc) === a.expStatus && a.expStatus > 0
     && b.sum === 'priority≥2' && Number(b.qc) === b.expPrio
     && c.sum === '非 status done' && Number(c.qc) === c.expNotDone && c.expNotDone < c.total
     && d.ops === 0 && d.text[0] === 'foo:bar' && d.sum === '文本「foo:bar」'
@@ -887,7 +931,7 @@ await step('搜索操作符（FlowLens-49）：status: / priority: / 取反 / �
     && g.val === 'status:' && g.open && g.rows.includes('status:running')
     && h.val === '' && !h.open && h.qc === '';
   if (!ok) throw new Error('搜索操作符断言失败 ' + JSON.stringify({ a, b, c, d, e, f, g, h }));
-  return { blocked: a.qc + '/' + a.total, prio: b.qc, notDone: c.qc + '/' + c.total, cost: e.qc, tab: g.val, cleared: h.qc === '' };
+  return { pick: pickStatus, hit: a.qc + '/' + a.total, prio: b.qc, notDone: c.qc + '/' + c.total, cost: e.qc, tab: g.val, cleared: h.qc === '' };
 });
 
 const failed = results.filter(r => !r.ok);
