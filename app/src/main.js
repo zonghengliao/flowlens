@@ -6,6 +6,7 @@ import { liveCounts, liveGroupsHtml } from './live-ui.js';
 import { exportDiagram, exportSvg, exportMarkdown, exportMermaid, exportCsv } from './export.js';
 import { computeInsights, fmtDur as fmtDurMs, aggregateUsage, fmtTokens, fmtCost, fmtChipCost, sumCostUsd } from './insights.js';
 import { diffAlerts, mergeAlerts, fmtAgo } from './alerts.js';
+import { gitSectionHtml, hasWorkspace } from './gitinfo.js';
 import { computeTrends, makeSnapshot, parseSnapshots, pushSnapshot, snapshotsFor, diffSnapshot, sameMetrics, SNAPSHOTS_KEY } from './trends.js';
 import { RULES_KEY, parseRules, upsertRule, removeRule, matchRules, ruleText } from './rules.js';
 import { collapseChain as foldChain, aggExpandIds } from './fold.js';
@@ -33,6 +34,7 @@ const st = {
   tab: 'overview', k: 1, tx: 0, ty: 0, theme: 'light', mode: 'window'
 };
 let LIVE = null, liveSig = '', livePolling = false;
+let gitTok = 0; /* 工作区 git 现场请求序号：丢弃过期返回 */
 /* ---------- 保存视图 / 关注任务 / 跨项目搜索（全在本机，不写 Hermes） ---------- */
 let VIEWS = [], WATCH = [], GS_ROWS = [], GS_HITS = [], gsLoading = false, gsCache = null, gsToken = 0;
 let RULES = [], SNAPS = [];
@@ -676,6 +678,7 @@ function selectNode(id) {
 }
 function closeDrawer() {
   st.selected = null;
+  gitTok++; /* 作废在途的工作区 git 请求 */
   for (const [, el] of els) el.classList.remove('sel');
   $$('#edges path.hot').forEach(p => p.classList.remove('hot'));
   $('#drawer').classList.remove('open');
@@ -732,6 +735,29 @@ function renderDrawer() {
   $$('#dBody [data-open]').forEach(b => b.addEventListener('click', () => {
     invoke('open_external_link', { url: b.dataset.open }).then(() => toast('已打开链接')).catch(e => toast('打开失败：' + msgOf(e)));
   }));
+  loadGitSection(n);
+}
+/* 工作区 git 现场区块：异步填充，不阻塞抽屉打开；每次渲染（打开 / 切回概览 / 数据刷新）都重新拉，
+   不缓存旧值；无 workspace 不发起调用；出错只在区块内显示说明，不弹错。 */
+function loadGitSection(n) {
+  const box = $('#dGit');
+  if (!box) return;
+  const tok = ++gitTok;
+  const ws = String(n.workspace || '').trim();
+  if (!hasWorkspace(ws)) {
+    box.innerHTML = gitSectionHtml(null, { state: 'no_workspace' });
+    return;
+  }
+  box.innerHTML = gitSectionHtml(null, { state: 'loading' });
+  invoke('git_info', { path: ws }).then(info => {
+    if (tok !== gitTok || st.selected !== n.id) return;
+    const el = $('#dGit'); if (!el) return;
+    el.innerHTML = gitSectionHtml(info, { state: 'ready', now: Date.now() });
+  }).catch(e => {
+    if (tok !== gitTok || st.selected !== n.id) return;
+    const el = $('#dGit'); if (!el) return;
+    el.innerHTML = gitSectionHtml(null, { state: 'error', err: msgOf(e) });
+  });
 }
 /* 任务用量块：这个任务的 token 与费用（后端 Node.usage 只读汇总；无 usage 时调用方不会渲染） */
 function usageSection(u) {
@@ -768,6 +794,8 @@ function tabOverview(n) {
     (n.workspace ? '<div class="full"><label>工作区</label><code>' + esc(n.workspace) + '</code></div>' : '') +
     '</div>';
   if (n.usage) h += usageSection(n.usage);
+  /* 工作区 git 现场：占位由 loadGitSection 异步填充（见 renderDrawer 末尾）；标题区别于上方「工作区」路径行 */
+  h += '<div class="sec gitsec"><h4>工作区 git 现场</h4><div id="dGit">' + gitSectionHtml(null, { state: 'loading' }) + '</div></div>';
   h += lightSection(n);
   h += depSection(n);
   if (n.orphan) h += '<div class="sec"><div class="quote" style="border-left-color:var(--st-blocked)">任务状态仍是 running，但当前 run 已经结束（僵尸 claim）。不显示实时执行流；dispatcher 清理后会恢复。</div></div>';
