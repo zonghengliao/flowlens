@@ -4,7 +4,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { liveGroupsHtml, esc } from './live-ui.js';
 import { islandSummary, ringGeometry, trayTitle, RING_SMALL_R, RING_BIG_R } from './island-core.js';
-import { stallPrefsGet } from './stall.js';
+import { stallPrefsGet, stallAutoGet, stallScanArgs } from './stall.js';
 
 /* FlowLens 灵动岛：置顶悬浮小条 + 展开面板
  * · 胶囊：完成进度环（done/total）+ 执行中数量 + 当前执行任务标题 + 阻塞 / 报错小圆点
@@ -310,7 +310,7 @@ async function refresh() {
     /* 卡死雷达（FlowLens-51）：灵动岛胶囊显示卡死数；远程模式不扫（main 窗口会写 fl.remote），失败保留上一帧 */
     if (sel && localStorage.getItem('fl.remote') !== '1') {
       const P = stallPrefsGet();
-      try { stall = await invoke('stall_scan', { board: sel.board, slowSecs: P.slowSecs, stallSecs: P.stallSecs }).catch(() => stall); }
+      try { stall = await invoke('stall_scan', stallScanArgs(sel.board, P, stallAutoGet())).catch(() => stall); }
       catch (e) { /* 保留上一帧 */ }
     } else if (sel) { stall = null; }
     const s = islandSummary(flow, data, stall);

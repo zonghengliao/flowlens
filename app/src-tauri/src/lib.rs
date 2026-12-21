@@ -284,58 +284,47 @@ fn stall_scan(
     slow_secs: Option<i64>,
     stall_secs: Option<i64>,
 ) -> stall::StallReport {
+    let mut fallback = |title: &str, reason: String| stall::StallReport {
+        at: stall::now_sec(),
+        slow_secs: slow_secs.unwrap_or(stall::SLOW_DEFAULT_SECS),
+        stall_secs: stall_secs.unwrap_or(stall::STALL_DEFAULT_SECS),
+        adaptive: false,
+        stalled: 0,
+        slow: 0,
+        items: vec![stall::StallItem {
+            task_id: String::new(),
+            title: title.to_string(),
+            assignee: String::new(),
+            started_at: None,
+            running_secs: 0,
+            idle_secs: 0,
+            log_idle_secs: None,
+            worker_pid: None,
+            pid_alive: None,
+            orphan: false,
+            base_p90_secs: None,
+            base_n: 0,
+            eff_slow_secs: slow_secs.unwrap_or(stall::SLOW_DEFAULT_SECS),
+            eff_stall_secs: stall_secs.unwrap_or(stall::STALL_DEFAULT_SECS),
+            last_kind: String::new(),
+            level: "ok".to_string(),
+            reason,
+        }],
+    };
     if let Err(e) = require_local_mode("卡死雷达") {
-        return stall::StallReport {
-            at: stall::now_sec(),
-            slow_secs: slow_secs.unwrap_or(stall::SLOW_DEFAULT_SECS),
-            stall_secs: stall_secs.unwrap_or(stall::STALL_DEFAULT_SECS),
-            stalled: 0,
-            slow: 0,
-            items: vec![stall::StallItem {
-                task_id: String::new(),
-                title: "远程模式".to_string(),
-                assignee: String::new(),
-                started_at: None,
-                running_secs: 0,
-                idle_secs: 0,
-                log_idle_secs: None,
-                worker_pid: None,
-                pid_alive: None,
-                orphan: false,
-                last_kind: String::new(),
-                level: "ok".to_string(),
-                reason: e,
-            }],
-        };
+        return fallback("远程模式", e);
     }
-    match stall::scan(
-        &board,
-        slow_secs.unwrap_or(stall::SLOW_DEFAULT_SECS),
-        stall_secs.unwrap_or(stall::STALL_DEFAULT_SECS),
-    ) {
+    let slow = slow_secs.unwrap_or(stall::SLOW_DEFAULT_SECS).max(1);
+    let stall = stall_secs.unwrap_or(stall::STALL_DEFAULT_SECS).max(1);
+    // FlowLens-56：两个阈值都没传 → 自适应（按负责人历史 P90）；传了任一 → 按传值（兼容手调）
+    let res = if slow_secs.is_none() && stall_secs.is_none() {
+        stall::scan_adaptive(&board, slow, stall)
+    } else {
+        stall::scan(&board, slow, stall)
+    };
+    match res {
         Ok(r) => r,
-        Err(e) => stall::StallReport {
-            at: stall::now_sec(),
-            slow_secs: slow_secs.unwrap_or(stall::SLOW_DEFAULT_SECS),
-            stall_secs: stall_secs.unwrap_or(stall::STALL_DEFAULT_SECS),
-            stalled: 0,
-            slow: 0,
-            items: vec![stall::StallItem {
-                task_id: String::new(),
-                title: "巡检".to_string(),
-                assignee: String::new(),
-                started_at: None,
-                running_secs: 0,
-                idle_secs: 0,
-                log_idle_secs: None,
-                worker_pid: None,
-                pid_alive: None,
-                orphan: false,
-                last_kind: String::new(),
-                level: "ok".to_string(),
-                reason: format!("扫描失败：{e}"),
-            }],
-        },
+        Err(e) => fallback("巡检", format!("扫描失败：{e}")),
     }
 }
 

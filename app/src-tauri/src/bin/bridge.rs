@@ -101,13 +101,19 @@ fn dispatch(cmd: &str, a: &Value) -> Result<Value, String> {
         }
         "stall_scan" => {
             let board = arg_str(a, "board").ok_or("缺少 board")?;
-            let slow = arg_u64(a, "slow_secs")
-                .map(|x| x as i64)
-                .unwrap_or(stall::SLOW_DEFAULT_SECS);
-            let st = arg_u64(a, "stall_secs")
-                .map(|x| x as i64)
-                .unwrap_or(stall::STALL_DEFAULT_SECS);
-            to_val(&stall::scan(&board, slow, st)?)
+            let slow = arg_u64(a, "slow_secs").map(|x| x as i64);
+            let st = arg_u64(a, "stall_secs").map(|x| x as i64);
+            // FlowLens-56：都不传 → 自适应阈值
+            let r = if slow.is_none() && st.is_none() {
+                stall::scan_adaptive(&board, stall::SLOW_DEFAULT_SECS, stall::STALL_DEFAULT_SECS)?
+            } else {
+                stall::scan(
+                    &board,
+                    slow.unwrap_or(stall::SLOW_DEFAULT_SECS),
+                    st.unwrap_or(stall::STALL_DEFAULT_SECS),
+                )?
+            };
+            to_val(&r)
         }
         "failure_signatures" => {
             let board = arg_str(a, "board").ok_or("缺少 board")?;

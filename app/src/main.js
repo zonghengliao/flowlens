@@ -40,7 +40,7 @@ import {
   linkConfirm, unlinkConfirm, linkDoneText, unlinkDoneText, draftPath
 } from './links.js';
 import { aiModelOptions, aiSummaryArgs, aiBriefAllowed } from './aibrief.js';
-import { stallSummary, stallChipText, stallTone, stallLevelLabel, stallMeta, stallRecoverCmd, stallPrefsGet, stallPrefsSet, fmtAge } from './stall.js';
+import { stallSummary, stallChipText, stallTone, stallLevelLabel, stallMeta, stallRecoverCmd, stallPrefsGet, stallPrefsSet, stallAutoGet, stallAutoSet, stallScanArgs, fmtAge } from './stall.js';
 import { sigSummary, sigCopyText, sigOutcomeLabel, sigAgo } from './errorsig.js';
 import { buildTimeline as buildReplayTimeline, replayRange, snapshotAt, recentAt, replaySummary, nextSpeed, fmtClock as fmtReplayClock, tToPos, posToT, blockedEdges as replayBlockedEdges } from './replay.js';
 import { QUERY_TARGETS, queryTemplates, queryTemplate, querySummary, queryErrorText, queryCsv, queryCsvName, queryHint, queryColKind, queryHistAdd } from './query.js';
@@ -2310,9 +2310,11 @@ function bind() {
     const ssv = $('#stallSave'); if (ssv) ssv.addEventListener('click', () => {
       const a = $('#stallSlowMin'), b = $('#stallStallMin');
       const P = stallPrefsSet(a ? a.value : 10, b ? b.value : 20);
+      const au = $('#stallAuto');
+      const ad = stallAutoSet(au ? !!au.checked : true);
       if (a) a.value = String(P.slowMin); if (b) b.value = String(P.stallMin);
       lastStallPoll = 0; pollStall(true);
-      toast('卡死雷达阈值：偏慢 ≥' + P.slowMin + ' 分 · 卡死 ≥' + P.stallMin + ' 分');
+      toast(ad ? '卡死雷达：自适应阈值已开（按负责人历史 P90）' : '卡死雷达阈值：偏慢 ≥' + P.slowMin + ' 分 · 卡死 ≥' + P.stallMin + ' 分');
     });
     const sb2 = $('#stallBody'); if (sb2) sb2.addEventListener('click', e => {
       const b = e.target && e.target.closest ? e.target.closest('[data-sact]') : null;
@@ -4607,9 +4609,13 @@ function stallHeadHtml() {
   const S = stallSummary(STALL);
   const slow = Math.round(((STALL && STALL.slowSecs) || 0) / 60);
   const st = Math.round(((STALL && STALL.stallSecs) || 0) / 60);
+  const ad = !!(STALL && STALL.adaptive);
+  const thr = ad
+    ? '自适应阈值（按负责人历史 P90，样本不足回默认 ' + slow + '/' + st + ' 分）'
+    : '阈值 偏慢 ≥' + slow + ' 分 / 卡死 ≥' + st + ' 分';
   const pill = S.stalled ? '疑似卡死 ' + S.stalled : (S.slow ? '偏慢 ' + S.slow : '全部正常');
   return '<div class="stallhead"><span class="stpill ' + S.level + '">' + esc(pill) + '</span>' +
-    '<span>执行中 ' + S.total + ' 个 · 阈值 偏慢 ≥' + slow + ' 分 / 卡死 ≥' + st + ' 分' +
+    '<span>执行中 ' + S.total + ' 个 · ' + thr +
     (S.attention ? ' · 正常 ' + (S.total - S.attention) + ' 个' : '') + '</span></div>';
 }
 function stallEmptyHint() {
@@ -4689,7 +4695,7 @@ async function pollStall(force) {
   if (stallBusy) return;
   lastStallPoll = now; stallBusy = true;
   const P = stallPrefsGet();
-  try { STALL = await invoke('stall_scan', { board: st.board, slowSecs: P.slowSecs, stallSecs: P.stallSecs }); }
+  try { STALL = await invoke('stall_scan', stallScanArgs(st.board, P, stallAutoGet())); }
   catch (_) { STALL = null; }
   stallBusy = false;
   paintStall();
@@ -4701,9 +4707,10 @@ function bindStallUi() { bindStallBox(); }
 function openStall() {
   const m = $('#stallMask'); if (!m) return;
   const P = stallPrefsGet();
-  const a = $('#stallSlowMin'), b = $('#stallStallMin');
+  const a = $('#stallSlowMin'), b = $('#stallStallMin'), au = $('#stallAuto');
   if (a) a.value = String(P.slowMin);
   if (b) b.value = String(P.stallMin);
+  if (au) au.checked = stallAutoGet();
   m.hidden = false;
   paintStall();
   pollStall(true);

@@ -480,6 +480,7 @@
     </div>
     <div class="mb" id="stallBody"></div>
     <div class="mf stallfoot">
+      <label title="按各负责人历史已完成任务的时长 P90 自动定阈值；样本不足（<5）时回退到右边的手动阈值"><input id="stallAuto" type="checkbox" checked> 自适应（按历史时长）</label>
       <label>偏慢 ≥ <input id="stallSlowMin" type="number" min="1" max="240" step="1" value="10"> 分钟</label>
       <label>卡死 ≥ <input id="stallStallMin" type="number" min="1" max="480" step="1" value="20"> 分钟</label>
       <button class="btn" id="stallSave" title="保存阈值（存本机 fl.stall）">保存阈值</button>

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   fmtAge, stallTone, stallLevelLabel, stallSummary, stallChipText, stallMeta,
   stallRecoverCmd, normalizeStallMinutes, stallPrefsGet, stallPrefsSet,
+  stallAutoGet, stallAutoSet, stallScanArgs,
   SLOW_DEFAULT_MIN, STALL_DEFAULT_MIN
 } from '../src/stall.js';
 
@@ -101,4 +102,20 @@ test('stallPrefsGet / stallPrefsSet：读写 fl.stall，坏 JSON 回默认', () 
   assert.deepEqual(stallPrefsGet(st), { slowMin: 10, stallMin: 20, slowSecs: 600, stallSecs: 1200 });
   // 保存时 stall < slow 会被抬到等于 slow
   assert.deepEqual(stallPrefsSet(30, 10, st), { slowMin: 30, stallMin: 30, slowSecs: 1800, stallSecs: 1800 });
+});
+
+test('FlowLens-56 自适应开关：默认开，存 fl.stall.auto；开时 stall_scan 不传阈值', () => {
+  const m = new Map();
+  const st = { getItem: k => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)) };
+  assert.equal(stallAutoGet(st), true);
+  assert.equal(stallAutoSet(false, st), false);
+  assert.equal(stallAutoGet(st), false);
+  assert.equal(st.getItem('fl.stall.auto'), '0');
+  assert.equal(stallAutoSet(true, st), true);
+  assert.equal(stallAutoGet(st), true);
+  const P = stallPrefsSet(5, 15, st);
+  // 自适应：只传 board，阈值交给后端按负责人历史 P90
+  assert.deepEqual(stallScanArgs('dev', P, true), { board: 'dev' });
+  // 关掉自适应：按手调分钟传两个阈值
+  assert.deepEqual(stallScanArgs('dev', P, false), { board: 'dev', slowSecs: 300, stallSecs: 900 });
 });

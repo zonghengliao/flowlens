@@ -91,3 +91,22 @@ export function stallPrefsSet(slowMin, stallMin, storage) {
   try { (storage || globalThis.localStorage).setItem('fl.stall', JSON.stringify(n)); } catch (_) { /* ignore */ }
   return { slowMin: n.slowMin, stallMin: n.stallMin, slowSecs: n.slowMin * 60, stallSecs: n.stallMin * 60 };
 }
+
+/** 自适应阈值开关（FlowLens-56）：本机键 fl.stall.auto，默认开。 */
+export function stallAutoGet(storage) {
+  let raw = null;
+  try { raw = (storage || globalThis.localStorage).getItem('fl.stall.auto'); } catch (_) { raw = null; }
+  return raw !== '0';
+}
+
+export function stallAutoSet(on, storage) {
+  try { (storage || globalThis.localStorage).setItem('fl.stall.auto', on ? '1' : '0'); } catch (_) { /* ignore */ }
+  return !!on;
+}
+
+/** 组装 stall_scan 参数（纯函数）：自适应时两个阈值都不传 → 后端按负责人历史 P90 判定。 */
+export function stallScanArgs(board, prefs, auto) {
+  const base = { board };
+  if (auto) return base;
+  return { board, slowSecs: prefs.slowSecs, stallSecs: prefs.stallSecs };
+}

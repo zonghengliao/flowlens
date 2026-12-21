@@ -7,12 +7,20 @@ use crate::task_create::valid_board;
 use crate::tasklog::{log_dir, valid_task_id};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// 默认阈值：超过 10 分钟没有任何事件 / 心跳 → slow；超过 20 分钟且日志也无增长 → stalled。
 pub const SLOW_DEFAULT_SECS: i64 = 600;
 pub const STALL_DEFAULT_SECS: i64 = 1200;
+
+/// FlowLens-56 自适应阈值参数：每人至少多少条历史样本；慢/卡死的上下限（秒）。
+pub const ADAPT_MIN_SAMPLES: i64 = 5;
+pub const ADAPT_SLOW_MIN: i64 = 300;
+pub const ADAPT_SLOW_MAX: i64 = 3600;
+pub const ADAPT_STALL_MIN: i64 = 600;
+pub const ADAPT_STALL_MAX: i64 = 7200;
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -37,6 +45,16 @@ pub struct StallItem {
     pub orphan: bool,
     /// 最近一条非心跳事件类型
     pub last_kind: String,
+    /// 自适应基线：该负责人历史已完成 run 的时长 P90（秒）与样本数（FlowLens-56）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_p90_secs: Option<i64>,
+    #[serde(default)]
+    pub base_n: i64,
+    /// 本次判定实际生效的阈值（自适应时按负责人不同；否则为全局默认）
+    #[serde(default)]
+    pub eff_slow_secs: i64,
+    #[serde(default)]
+    pub eff_stall_secs: i64,
     /// ok | slow | stalled | orphan
     pub level: String,
     pub reason: String,
@@ -48,9 +66,92 @@ pub struct StallReport {
     pub at: i64,
     pub slow_secs: i64,
     pub stall_secs: i64,
+    /// 是否启用了自适应阈值（FlowLens-56）
+    #[serde(default)]
+    pub adaptive: bool,
     pub stalled: i64,
     pub slow: i64,
     pub items: Vec<StallItem>,
+}
+
+/// 最近秩 P90（纯函数）：空集 → None；否则升序取第 ceil(0.9·n) 个。
+pub fn p90(values: &mut Vec<i64>) -> Option<i64> {
+    if values.is_empty() {
+        return None;
+    }
+    values.sort_unstable();
+    let n = values.len();
+    let idx = ((n as f64) * 0.9).ceil() as usize;
+    let idx = idx.saturating_sub(1).min(n - 1);
+    Some(values[idx])
+}
+
+/// 自适应阈值（纯函数，FlowLens-56）：
+/// 有足够历史样本（≥ `ADAPT_MIN_SAMPLES`）时，用该负责人完成时长 P90 推阈值——
+/// 偏慢 = P90 的一半（夹在 5～60 分钟），卡死 = P90（夹在 10 分钟～2 小时，且至少是偏慢的 2 倍）；
+/// 样本不足直接回默认阈值并返回 `false`（不假装有基线）。
+pub fn adaptive_thresholds(
+    base: Option<(i64, i64)>,
+    slow_default: i64,
+    stall_default: i64,
+) -> (i64, i64, bool) {
+    match base {
+        Some((q, n)) if n >= ADAPT_MIN_SAMPLES && q >= 60 => {
+            let slow = (q / 2).clamp(ADAPT_SLOW_MIN, ADAPT_SLOW_MAX);
+            let stall = q
+                .clamp(ADAPT_STALL_MIN, ADAPT_STALL_MAX)
+                .max(slow * 2)
+                .min(ADAPT_STALL_MAX);
+            (slow, stall, true)
+        }
+        _ => (slow_default.max(1), stall_default.max(1), false),
+    }
+}
+
+/// 从历史 `task_runs` 算每负责人 + 全局的完成时长 P90（只读，纯计算落在 `p90`）。
+/// 只取 `outcome='completed'` 且有正时长、按结束时间倒序每人最多 30 条。返回 `name -> (p90, n)`，
+/// 全局基线键为 `""`。
+pub fn load_baselines(con: &Connection) -> HashMap<String, (i64, i64)> {
+    let mut out: HashMap<String, (i64, i64)> = HashMap::new();
+    let mut stmt = match con.prepare(
+        "SELECT coalesce(profile,''), started_at, ended_at FROM task_runs \
+         WHERE outcome='completed' AND ended_at IS NOT NULL AND started_at IS NOT NULL \
+           AND ended_at > started_at ORDER BY ended_at DESC",
+    ) {
+        Ok(s) => s,
+        Err(_) => return out,
+    };
+    let mut per: HashMap<String, Vec<i64>> = HashMap::new();
+    let mut all: Vec<i64> = Vec::new();
+    let it = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, i64>(1)?,
+            r.get::<_, i64>(2)?,
+        ))
+    });
+    if let Ok(it) = it {
+        for (prof, st, en) in it.flatten() {
+            let dur = en - st;
+            if all.len() < 200 {
+                all.push(dur);
+            }
+            let v = per.entry(prof).or_default();
+            if v.len() < 30 {
+                v.push(dur);
+            }
+        }
+    }
+    for (k, mut v) in per {
+        let n = v.len() as i64;
+        if let Some(q) = p90(&mut v) {
+            out.insert(k, (q, n));
+        }
+    }
+    if let Some(q) = p90(&mut all) {
+        out.insert(String::new(), (q, all.len() as i64));
+    }
+    out
 }
 
 /// 判定级别（纯函数）：孤儿 > 进程已退出 > 事件/心跳超 stall 且日志无增长 > 事件/心跳超 slow。
@@ -159,17 +260,32 @@ pub fn pid_alive(pid: i64) -> Option<bool> {
 
 /// 扫描一个看板（只读）。`log_dir` 默认 `tasklog::log_dir(board)`。
 pub fn scan(board: &str, slow_secs: i64, stall_secs: i64) -> Result<StallReport, String> {
+    scan_mode(board, slow_secs, stall_secs, false)
+}
+
+/// 自适应扫描（FlowLens-56）：按各负责人历史完成时长 P90 推阈值；样本不足回默认。
+pub fn scan_adaptive(board: &str, slow_secs: i64, stall_secs: i64) -> Result<StallReport, String> {
+    scan_mode(board, slow_secs, stall_secs, true)
+}
+
+fn scan_mode(
+    board: &str,
+    slow_secs: i64,
+    stall_secs: i64,
+    adaptive: bool,
+) -> Result<StallReport, String> {
     if !valid_board(board) {
         return Err(format!("看板名非法：{board}"));
     }
     let con = open_ro(&board_db_path(board))?;
-    scan_conn(
+    scan_conn_mode(
         &con,
         &log_dir(board),
         now_sec(),
         slow_secs.max(1),
         stall_secs.max(1),
         true,
+        adaptive,
     )
 }
 
@@ -182,6 +298,24 @@ pub fn scan_conn(
     stall_secs: i64,
     logs_enabled: bool,
 ) -> Result<StallReport, String> {
+    scan_conn_mode(con, logs, now, slow_secs, stall_secs, logs_enabled, false)
+}
+
+/// 核心扫描（FlowLens-56 加 `adaptive`）：`adaptive=true` 时每个任务按所属负责人的历史基线定阈值。
+pub fn scan_conn_mode(
+    con: &Connection,
+    logs: &Path,
+    now: i64,
+    slow_secs: i64,
+    stall_secs: i64,
+    logs_enabled: bool,
+    adaptive: bool,
+) -> Result<StallReport, String> {
+    let bases = if adaptive {
+        load_baselines(con)
+    } else {
+        HashMap::new()
+    };
     let has_events: bool = con
         .query_row(
             "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='task_events'",
@@ -283,15 +417,31 @@ pub fn scan_conn(
             _ => idle_secs,
         };
         let alive = pid.and_then(pid_alive);
-        let level = classify(
-            effective_idle,
-            log_idle,
-            alive,
-            orphan,
-            slow_secs,
-            stall_secs,
-        );
-        let reason = reason_of(level, effective_idle, log_idle, pid, slow_secs, stall_secs);
+        let (base_q, base_n) = match bases.get(&assignee) {
+            Some(x) => (Some(x.0), x.1),
+            None => match bases.get("") {
+                Some(x) => (Some(x.0), x.1),
+                None => (None, 0),
+            },
+        };
+        let (eff_slow, eff_stall, used_base) = if adaptive {
+            adaptive_thresholds(base_q.map(|q| (q, base_n)), slow_secs, stall_secs)
+        } else {
+            (slow_secs, stall_secs, false)
+        };
+        let level = classify(effective_idle, log_idle, alive, orphan, eff_slow, eff_stall);
+        let mut reason = reason_of(level, effective_idle, log_idle, pid, eff_slow, eff_stall);
+        if used_base && !reason.is_empty() {
+            let who = if bases.contains_key(&assignee) {
+                format!("{} 历史", assignee)
+            } else {
+                "全局历史".to_string()
+            };
+            reason = format!(
+                "{reason}（自适应阈值：{who} P90 {} · {base_n} 个样本）",
+                fmt_mins(base_q.unwrap_or(0))
+            );
+        }
         items.push(StallItem {
             task_id: id,
             title,
@@ -303,6 +453,10 @@ pub fn scan_conn(
             worker_pid: pid,
             pid_alive: alive,
             orphan,
+            base_p90_secs: if adaptive { base_q } else { None },
+            base_n: if adaptive { base_n } else { 0 },
+            eff_slow_secs: eff_slow,
+            eff_stall_secs: eff_stall,
             last_kind,
             level: level.to_string(),
             reason,
@@ -328,6 +482,7 @@ pub fn scan_conn(
         at: now,
         slow_secs,
         stall_secs,
+        adaptive,
         stalled,
         slow,
         items,
@@ -499,5 +654,113 @@ mod tests {
         assert_eq!(pid_alive(0), None);
         // 极高的 pid 一定不存在
         assert_eq!(pid_alive(2_000_000_000), Some(false));
+    }
+
+    #[test]
+    fn p90_and_adaptive_thresholds_rules() {
+        // 最近秩 P90：1..=10 → 第 9 个 = 9；空 → None
+        assert_eq!(p90(&mut (1..=10).collect::<Vec<i64>>()), Some(9));
+        assert_eq!(p90(&mut vec![]), None);
+        // 样本足、P90=3600 → 偏慢 1800 / 卡死 3600，启用
+        assert_eq!(
+            adaptive_thresholds(Some((3600, 12)), 600, 1200),
+            (1800, 3600, true)
+        );
+        // P90 很小 → 夹到下限 300 / 600
+        assert_eq!(
+            adaptive_thresholds(Some((400, 8)), 600, 1200),
+            (300, 600, true)
+        );
+        // P90 很大 → 夹到上限 3600 / 7200
+        assert_eq!(
+            adaptive_thresholds(Some((9000, 8)), 600, 1200),
+            (3600, 7200, true)
+        );
+        // 样本不足 → 原默认值，不启用
+        assert_eq!(
+            adaptive_thresholds(Some((3600, 4)), 600, 1200),
+            (600, 1200, false)
+        );
+        assert_eq!(adaptive_thresholds(None, 600, 1200), (600, 1200, false));
+    }
+
+    #[test]
+    fn adaptive_scan_uses_assignee_baseline_and_reports_it() {
+        let p = std::env::temp_dir().join("flowlens-stall-adaptive.sqlite");
+        let _ = std::fs::remove_file(&p);
+        let c = Connection::open(&p).unwrap();
+        c.execute_batch(
+            "CREATE TABLE tasks (id TEXT PRIMARY KEY, title TEXT, assignee TEXT, status TEXT,
+               created_at INTEGER, started_at INTEGER, completed_at INTEGER, claim_expires INTEGER,
+               last_heartbeat_at INTEGER, worker_pid INTEGER, current_run_id INTEGER, block_kind TEXT);
+             CREATE TABLE task_runs (id INTEGER PRIMARY KEY, task_id TEXT, profile TEXT, status TEXT,
+               outcome TEXT, started_at INTEGER, ended_at INTEGER);
+             CREATE TABLE task_events (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT, kind TEXT, payload TEXT, created_at INTEGER);",
+        )
+        .unwrap();
+        let now = 100_000;
+        // slowpoke 有 6 条完成样本，各 3600 秒 → P90 = 3600 → 阈值 1800 / 3600
+        for i in 0..6 {
+            c.execute(
+                "INSERT INTO task_runs (task_id, profile, status, outcome, started_at, ended_at) VALUES (?1,'slowpoke','done','completed',?2,?3)",
+                rusqlite::params![format!("h{i}"), now - 40000 - i, now - 36400 - i],
+            )
+            .unwrap();
+        }
+        // 两个运行中任务：慢脖 idle 2000 秒；新手 newbie 只有 2 条样本 → 回默认
+        c.execute_batch(&format!(
+            "INSERT INTO tasks (id,title,assignee,status,created_at,started_at,last_heartbeat_at,current_run_id) VALUES
+               ('t_slow','慢脖任务','slowpoke','running',{0},{0},{1},NULL),
+               ('t_new','新手任务','newbie','running',{0},{0},{1},NULL);
+             INSERT INTO task_runs (task_id, profile, status, outcome, started_at, ended_at) VALUES
+               ('x1','newbie','done','completed',{0},{0});
+             INSERT INTO task_runs (task_id, profile, status, outcome, started_at, ended_at) VALUES
+               ('x2','newbie','done','completed',{0},{0});",
+            now - 2000,
+            now - 2000
+        ))
+        .unwrap();
+        let logs = p.parent().unwrap().to_path_buf();
+        let auto = scan_conn_mode(&c, &logs, now, 600, 1200, false, true).unwrap();
+        assert!(auto.adaptive);
+        let slow = auto.items.iter().find(|x| x.task_id == "t_slow").unwrap();
+        assert_eq!(
+            (slow.level.as_str(), slow.eff_slow_secs, slow.eff_stall_secs),
+            ("slow", 1800, 3600)
+        );
+        assert_eq!((slow.base_p90_secs, slow.base_n), (Some(3600), 6));
+        assert!(
+            slow.reason.contains("slowpoke 历史 P90 60 分钟 · 6 个样本"),
+            "{}",
+            slow.reason
+        );
+        // 新手本人样本 2 条不足 → 回退全局基线（6 条 3600 秒 → 1800/3600），reason 标明「全局历史」
+        let newbie = auto.items.iter().find(|x| x.task_id == "t_new").unwrap();
+        assert_eq!(
+            (
+                newbie.level.as_str(),
+                newbie.eff_slow_secs,
+                newbie.eff_stall_secs
+            ),
+            ("slow", 1800, 3600)
+        );
+        assert!(
+            newbie.reason.contains("全局历史 P90 60 分钟 · 6 个样本"),
+            "{}",
+            newbie.reason
+        );
+        // 非自适应（老路径）同一任务按 1200 秒判 → 卡死；自适应只到偏慢
+        let fixed = scan_conn(&c, &logs, now, 600, 1200, false).unwrap();
+        assert!(!fixed.adaptive);
+        assert_eq!(
+            fixed
+                .items
+                .iter()
+                .find(|x| x.task_id == "t_slow")
+                .unwrap()
+                .level,
+            "stalled"
+        );
+        let _ = std::fs::remove_file(&p);
     }
 }
