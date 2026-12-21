@@ -32,6 +32,7 @@ import {
   validateLink, validateUnlink, linkBlockedReason,
   linkConfirm, unlinkConfirm, linkDoneText, unlinkDoneText, draftPath
 } from './links.js';
+import { aiModelOptions, aiSummaryArgs, aiBriefAllowed } from './aibrief.js';
 
 /* ---------- tiny dom helpers ---------- */
 const $ = (s, r) => (r || document).querySelector(s);
@@ -3740,6 +3741,149 @@ function trendSectionHtml(T, C, BL) {
   h += '</div>';
   return h;
 }
+/* ---------- 体检 · AI 周报摘要（仅本机模式；只在用户点「生成周报」时调用 ai_summary） ----------
+ * 状态只在内存里：不写 localStorage、不写日志、不写仓库；切换看板 / 项目即作废在途请求与旧结果。
+ * 实际链路：invoke('ai_summary') → 后端 ai_brief::ask → 本机 hermes -z（最长约 4 分钟）。 */
+const AI = { key: '', model: '', busy: false, result: '', err: '', tok: 0, since: 0, timer: 0 };
+let AI_MODELS = null;   /* list_models 结果（操作区已拉过就直接复用 OPS_MODELS，不重复 invoke） */
+let AI_MODELS_ERR = '';
+let aiModelsPending = false;
+
+/* 本机模式判定：口径同抽屉操作区（Tauri 且非远程只读），远程 / 浏览器预览整块不渲染 */
+function aiBriefVisible() {
+  const cb = $('#connBtn');
+  return aiBriefAllowed({ tauri: isTauri, mode: CUR_MODE, remote: !!(cb && cb.classList.contains('remote')) });
+}
+function aiCurKey() {
+  return ((D && D.board) || st.board || '') + '\u0000' + (st.project || (D && D.project && D.project.id) || '');
+}
+/* 切看板 / 项目：上个项目的周报不能串过来；在途请求作废（tok 递增后旧回包被丢弃） */
+function resetAiBriefIfMoved() {
+  const key = aiCurKey();
+  if (AI.key === key) return;
+  stopAiTimer();
+  AI.key = key;
+  AI.tok += 1;
+  AI.busy = false;
+  AI.result = '';
+  AI.err = '';
+}
+function stopAiTimer() {
+  if (AI.timer) { clearInterval(AI.timer); AI.timer = 0; }
+}
+function aiWaitText() {
+  const s = Math.max(0, Math.floor((Date.now() - (AI.since || Date.now())) / 1000));
+  return '正在调用本机 Hermes，已等待 ' + s + ' 秒（最长约 4 分钟）…';
+}
+function ensureAiModels() {
+  if (AI_MODELS != null || aiModelsPending) return;
+  if (OPS_MODELS != null) { AI_MODELS = OPS_MODELS; AI_MODELS_ERR = OPS_MODELS_ERR; return; }
+  aiModelsPending = true;
+  invoke('list_models').then(list => {
+    AI_MODELS = Array.isArray(list) ? list : [];
+    AI_MODELS_ERR = '';
+  }).catch(e => {
+    AI_MODELS = [];
+    AI_MODELS_ERR = msgOf(e);
+  }).then(() => {
+    aiModelsPending = false;
+    paintAiBrief();
+  });
+}
+/* 模型下拉：清单没到先给占位并异步拉一次；选项含 Hermes 默认 + list_models 条目（与新建任务弹窗同一份清单） */
+function aiModelSelectHtml() {
+  if (AI_MODELS == null) {
+    ensureAiModels();
+    return '<select id="aiModel" disabled title="读取模型清单中…"><option value="">读取可用模型…</option></select>';
+  }
+  const opts = aiModelOptions(AI_MODELS);
+  const cur = opts.some(o => o.value === AI.model) ? AI.model : '';
+  if (cur !== AI.model) AI.model = cur;
+  return '<select id="aiModel"' + (AI.busy ? ' disabled' : '') + ' title="与新建任务弹窗同一份模型清单">' +
+    opts.map(o => '<option value="' + esc(o.value) + '"' + (o.value === cur ? ' selected' : '') + '>' + esc(o.label) + '</option>').join('') + '</select>';
+}
+/* 体检 · AI 周报区块：模型下拉 + 生成按钮 + loading + 结果（pre-wrap）+ 复制；错误显示错误文本 */
+function aiBriefSectionHtml() {
+  if (!aiBriefVisible()) return '';
+  let h = '<div class="isec aisec" id="aiSec"><h4>AI 周报 <em>本机模式 · 你点按钮才会调用</em></h4>';
+  h += '<div class="airow"><label class="aifield"><span>模型</span>' + aiModelSelectHtml() + '</label>' +
+    '<button class="btn primary aigo" id="aiGo"' + (AI.busy ? ' disabled' : '') + '>' + (AI.busy ? '生成中…' : '生成周报') + '</button>' +
+    (AI.busy ? '<span class="aiwait" id="aiWait">' + esc(aiWaitText()) + '</span>' : '') + '</div>';
+  if (AI_MODELS != null && AI_MODELS_ERR) {
+    h += '<div class="aierr" role="alert">' + esc('读取模型清单失败：' + AI_MODELS_ERR + '（仍可用 Hermes 默认生成）') + '</div>';
+  }
+  if (AI.err) h += '<div class="aierr" id="aiErr" role="alert">' + esc(AI.err) + '</div>';
+  if (AI.result) {
+    h += '<div class="aioutw"><div class="aiouthead"><span>' + (AI.err ? '上次生成结果' : '生成结果') + '</span>' +
+      '<button class="sbtn" id="aiCopy" title="复制周报 Markdown 到剪贴板">复制周报</button></div>' +
+      '<pre class="aiout" id="aiOut" tabindex="0" aria-label="AI 周报结果">' + esc(AI.result) + '</pre></div>';
+  } else if (!AI.busy && !AI.err) {
+    h += '<div class="iempty">点「生成周报」后，把当前看板 / 项目的进度、阻塞、瓶颈与 7/30 天趋势发给本机 Hermes，' +
+      '生成中文 Markdown 周报（进展 / 风险 / 下一步建议）。不点不调用；结果只显示在这里，不落盘。</div>';
+  }
+  h += '</div>';
+  return h;
+}
+/* 只重画 AI 周报这一块（不整块重绘体检弹窗），保住 #insightBody 滚动位置 */
+function paintAiBrief() {
+  const sec = $('#aiSec');
+  if (!sec) return;
+  const body = $('#insightBody');
+  const sc = body ? body.scrollTop : 0;
+  const wrap = document.createElement('div');
+  wrap.innerHTML = aiBriefSectionHtml();
+  const next = wrap.firstElementChild;
+  if (!next) { sec.remove(); return; }
+  sec.replaceWith(next);
+  bindAiBrief();
+  if (body) body.scrollTop = sc;
+}
+function bindAiBrief() {
+  const sel = $('#aiModel');
+  if (sel) sel.addEventListener('change', () => { AI.model = sel.value; });
+  const go = $('#aiGo');
+  if (go) go.addEventListener('click', runAiBrief);
+  const cp = $('#aiCopy');
+  if (cp) cp.addEventListener('click', () => {
+    if (!AI.result) return;
+    copyText(AI.result).then(() => toast('周报已复制到剪贴板')).catch(e => toast('复制失败：' + msgOf(e)));
+  });
+}
+/* 全文件唯一的 invoke('ai_summary') 入口：只在用户点「生成周报」时跑；busy 防重入，过期回包丢弃 */
+async function runAiBrief() {
+  if (AI.busy) return;
+  if (!D) { toast('数据还没加载好'); return; }
+  resetAiBriefIfMoved();
+  const tok = AI.tok + 1;
+  AI.tok = tok;
+  AI.busy = true;
+  AI.err = '';
+  AI.since = Date.now();
+  const args = aiSummaryArgs(D, Date.now(), AI.model);
+  stopAiTimer();
+  AI.timer = setInterval(() => {
+    if (!AI.busy || AI.tok !== tok) { stopAiTimer(); return; }
+    const el = $('#aiWait');
+    if (el) el.textContent = aiWaitText();
+  }, 1000);
+  paintAiBrief();
+  try {
+    const out = await invoke('ai_summary', args);
+    if (AI.tok !== tok) return;
+    const text = String(out == null ? '' : out).trim();
+    if (!text) AI.err = 'AI 返回了空内容，请重试或换一个模型';
+    else { AI.result = text; AI.err = ''; }
+  } catch (e) {
+    if (AI.tok !== tok) return;
+    AI.err = '生成失败：' + msgOf(e);
+  }
+  if (AI.tok !== tok) return;
+  AI.busy = false;
+  stopAiTimer();
+  paintAiBrief();
+  const outEl = $('#aiOut');
+  if (outEl && AI.result && !AI.err) { try { outEl.scrollIntoView({ block: 'nearest' }); } catch (_) { /* 忽略 */ } }
+}
 function openInsights() {
   if (!D) { toast('数据还没加载好'); return; }
   closeMenu();
@@ -3747,6 +3891,7 @@ function openInsights() {
   const I = computeInsights(D, nowMs);
   const B = computeBottlenecks(D, nowMs);
   const curBoard = D.board || st.board || '', curProj = st.project || (D.project && D.project.id) || '';
+  resetAiBriefIfMoved(); /* 换看板 / 项目：旧周报结果清空，在途请求作废 */
   const snap = makeSnapshot(curBoard, curProj, I, nowMs);
   const prevList = snapshotsFor(SNAPS, curBoard, curProj);
   const prev = prevList[0] || null;
@@ -3813,8 +3958,10 @@ function openInsights() {
   h += usageSectionHtml();
   h += '<div class="isec"><h4>下一步可开工 <em>' + I.next.length + '</em></h4>' + rows(I.next, n =>
     '<button class="irow" data-jump="' + esc(n.id) + '"><span class="idot" style="--ic:var(--st-' + n.status + ')"></span><span class="iid">' + esc(n.id) + '</span><span class="ititle">' + esc(n.title) + '</span><span class="imeta">' + esc(statusLabel(n)) + ' · ' + (n.pending.length ? ('等 ' + n.pending.length + ' 个上游') : '上游已满足') + '</span></button>', '没有待办任务') + '</div>';
+  h += aiBriefSectionHtml(); /* AI 周报：远程 / 浏览器预览返回空串（整块不渲染） */
   $('#insightBody').innerHTML = h;
   if (prevScroll) $('#insightBody').scrollTop = prevScroll;
+  bindAiBrief();
   lastInsights = I;
   $$('#insightBody [data-tdays]').forEach(b => b.addEventListener('click', () => {
     const want = Number(b.dataset.tdays) === 30 ? 30 : 7;

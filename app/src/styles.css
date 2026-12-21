@@ -543,6 +543,19 @@ input:focus-visible{outline:none}
 .irow.static{cursor:default}
 .irow.static:hover{background:transparent}
 .irow.warn .ititle{color:var(--st-blocked-ink)}
+/* 体检 · AI 周报摘要（模型下拉 + 生成按钮 + pre-wrap 结果 + 复制） */
+.aisec .airow{display:flex;flex-wrap:wrap;align-items:flex-end;gap:8px}
+.aisec .aifield{display:flex;flex-direction:column;gap:4px;min-width:0;flex:1 1 200px;max-width:320px}
+.aisec .aifield>span{font-size:10.5px;color:var(--text-3);letter-spacing:.03em}
+.aisec .aifield select{height:30px;width:100%;padding:0 8px;border-radius:8px;border:1px solid var(--border);background:var(--panel);color:var(--text);font:12px var(--font);outline:none}
+.aisec .aifield select:focus{border-color:var(--brand-2);box-shadow:0 0 0 3px color-mix(in srgb,var(--brand-2) 20%,transparent)}
+.aisec .aifield select:disabled{opacity:.6;cursor:default}
+.aisec .aigo{flex:none;height:30px;padding:0 14px}
+.aisec .aiwait{font-size:11px;color:var(--text-2);font-variant-numeric:tabular-nums;line-height:1.5}
+.aisec .aierr{margin-top:7px;font-size:11.5px;line-height:1.55;color:var(--err);word-break:break-word}
+.aisec .aioutw{margin-top:8px;border:1px solid var(--border);border-radius:10px;background:var(--panel);overflow:hidden}
+.aisec .aiouthead{display:flex;align-items:center;gap:8px;padding:6px 10px;background:var(--subtle);border-bottom:1px solid var(--border);font-size:10.5px;font-weight:600;color:var(--text-2);letter-spacing:.03em}
+.aisec .aiout{margin:0;padding:10px 12px;max-height:38vh;overflow:auto;white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;font:12px/1.65 var(--font);color:var(--text);tab-size:2}
 
 /* ---------- 帮助弹窗 ---------- */
 .modal.help{width:min(720px,calc(100vw - 32px))}
