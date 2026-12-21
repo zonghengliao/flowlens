@@ -1181,3 +1181,25 @@ body:has(.drawer.open) .rpside{right:402px}
 .rpside .rptl{grid-area:l;font-size:11px;color:var(--text-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .rpside .rpd{grid-area:d;font-size:10.5px;color:var(--text-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .rpside .rpnone{padding:12px 10px;font-size:11.5px;color:var(--text-3)}
+
+/* ===== 只读查询台（FlowLens-48） ===== */
+.modal.query{width:min(900px,calc(100vw - 32px))}
+.modal.query .mb{padding:12px 16px 14px}
+.modal.query .qrow{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px}
+.modal.query .qrow label{display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--muted-foreground)}
+.modal.query .qrow select{max-width:230px;font-size:12px;padding:3px 6px;border:1px solid var(--border);border-radius:7px;background:var(--card);color:var(--foreground)}
+.modal.query #querySql{width:100%;box-sizing:border-box;resize:vertical;min-height:64px;padding:9px 11px;border:1px solid var(--border);border-radius:9px;background:var(--card);color:var(--foreground);font:12.5px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace}
+.modal.query #querySql:focus{outline:none;border-color:var(--accent)}
+.modal.query .qhint{min-height:16px;font-size:11.5px;color:var(--muted-foreground);margin:4px 0 2px}
+.modal.query .qstat{font-size:12px;color:var(--muted-foreground);margin-bottom:6px}
+.modal.query .qstat.bad{color:#c0504d}
+.modal.query .qstat.warn{color:#b8860b}
+.modal.query .qtablewrap{max-height:46vh;overflow:auto;border:1px solid var(--border);border-radius:9px;background:var(--card)}
+.modal.query .qtable{border-collapse:collapse;width:100%;font-size:12px}
+.modal.query .qtable th{position:sticky;top:0;background:var(--card);text-align:left;font-weight:600;padding:6px 10px;border-bottom:1px solid var(--border);white-space:nowrap;z-index:1}
+.modal.query .qtable td{padding:5px 10px;border-bottom:1px solid var(--border);vertical-align:top;max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.modal.query .qtable td.wide{max-width:160px}
+.modal.query .qtable th.num,.modal.query .qtable td.num{text-align:right;font-variant-numeric:tabular-nums}
+.modal.query .qtable td.qempty{text-align:center;color:var(--muted-foreground);padding:18px 10px}
+.modal.query .qerr{padding:14px 12px;font-size:12.5px;color:#c0504d;white-space:pre-wrap;word-break:break-word}
+.modal.query .qstat:empty{display:none}

@@ -41,6 +41,7 @@ import { aiModelOptions, aiSummaryArgs, aiBriefAllowed } from './aibrief.js';
 import { stallSummary, stallChipText, stallTone, stallLevelLabel, stallMeta, stallRecoverCmd, stallPrefsGet, stallPrefsSet, fmtAge } from './stall.js';
 import { sigSummary, sigCopyText, sigOutcomeLabel, sigAgo } from './errorsig.js';
 import { buildTimeline as buildReplayTimeline, replayRange, snapshotAt, recentAt, replaySummary, nextSpeed, fmtClock as fmtReplayClock, tToPos, posToT, blockedEdges as replayBlockedEdges } from './replay.js';
+import { QUERY_TARGETS, queryTemplates, queryTemplate, querySummary, queryErrorText, queryCsv, queryCsvName, queryHint, queryColKind, queryHistAdd } from './query.js';
 
 /* ---------- tiny dom helpers ---------- */
 const $ = (s, r) => (r || document).querySelector(s);
@@ -2468,7 +2469,7 @@ function bind() {
       else if (e.key === 'Enter') { e.preventDefault(); palRun(); }
       return;
     }
-    if (e.key === 'Escape') { if (LKC) closeLkPop(); else if (!$('#palMask').hidden) closePalette(); else if (!$('#allBoardsMask').hidden) closeAllBoards(); else if (!$('#newBoardMask').hidden) closeNewBoard(); else if (!$('#newProjectMask').hidden) closeNewProject(); else if (!$('#newMask').hidden) closeNewTask(); else if (!$('#stallMask').hidden) closeStall(); else if (!$('#insightMask').hidden) closeInsights(); else if (!$('#alertMask').hidden) closeAlerts(); else if (!$('#portMask').hidden) closePortfolio(); else if (!$('#gsMask').hidden) closeGlobalSearch(); else if (!$('#watchMask').hidden) closeWatch(); else if (!$('#viewMask').hidden) closeSaveView(); else if (!$('#helpMask').hidden) closeHelp(); else if (!$('#connMask').hidden) closeConn(); else if ($('#filterPop') && !$('#filterPop').hidden) closeFilterPop(); else if (menuEl) closeMenu(); else if (RP.on) exitReplay(); else if (!clearFocus()) closeDrawer(); }
+    if (e.key === 'Escape') { if (LKC) closeLkPop(); else if (!$('#palMask').hidden) closePalette(); else if (!$('#allBoardsMask').hidden) closeAllBoards(); else if (!$('#newBoardMask').hidden) closeNewBoard(); else if (!$('#newProjectMask').hidden) closeNewProject(); else if (!$('#newMask').hidden) closeNewTask(); else if (!$('#stallMask').hidden) closeStall(); else if (!$('#insightMask').hidden) closeInsights(); else if (!$('#alertMask').hidden) closeAlerts(); else if (!$('#portMask').hidden) closePortfolio(); else if (!$('#gsMask').hidden) closeGlobalSearch(); else if (!$('#watchMask').hidden) closeWatch(); else if (!$('#viewMask').hidden) closeSaveView(); else if (!$('#queryMask').hidden) closeQuery(); else if (!$('#helpMask').hidden) closeHelp(); else if (!$('#connMask').hidden) closeConn(); else if ($('#filterPop') && !$('#filterPop').hidden) closeFilterPop(); else if (menuEl) closeMenu(); else if (RP.on) exitReplay(); else if (!clearFocus()) closeDrawer(); }
     else if (RP.on && e.key === ' ' && tag !== 'button') { e.preventDefault(); replayToggle(); }
     else if (e.key === '?') { openHelp(); }
     else if (e.key === 'g' || e.key === 'G') { openGlobalSearch(); }
@@ -3573,6 +3574,7 @@ function renderConnBadge(mode) {
     btn.title = (remote ? '设置 · 当前：远程 Hermes（HTTP API）' : '设置 · 当前：本地 Hermes（只读直读）') + ' · Harness 接入（Codex / DeepSeek）';
   }
   if (src) src.textContent = remote ? '远程 API · 只读' : '本地只读';
+  const qb = $('#queryBtn'); if (qb) { qb.hidden = remote; if (!remote && !qb.title.includes('只读查询台')) qb.title = '只读查询台'; }
 }
 
 /* 切换连接 / 首次加载数据：boards → projects → flow */
@@ -3648,6 +3650,7 @@ async function boot() {
   const liveWant = localStorage.getItem('fl.liveOn') !== '0';
   bind();
   bindReplayUi();
+  bindQueryUi();
   applyCritChip();
   updateFilterUi();
   UI = applyUiPrefs(UI);
@@ -4901,5 +4904,127 @@ function replayPaint() {
   }
 }
 
-window.__flow = { st: st, L: () => L, fit: fit, selectNode: selectNode, relayout: relayout, focusRunning: focusRunning, poll: poll, pollNow: refreshNow, poller: poller, openPollMenu: openPollMenu, exportPng: exportPng, exportSvgDiagram: exportSvgDiagram, exportMarkdownReport: exportMarkdownReport, exportMermaidDiagram: exportMermaidDiagram, exportCsvTable: exportCsvTable, exportHtmlReport: exportHtmlReport, openInsights: openInsights, closeInsights: closeInsights, openAlerts: openAlerts, openStall: openStall, closeStall: closeStall, pollStall: pollStall, pollFailsig: pollFailsig, focusFailGroup: focusFailGroup, clearFocus: clearFocus, openPortfolio: openPortfolio, jumpToNode: jumpToNode, setMinimap: setMinimap, setView: setView, renderTimeline: renderTimeline, setLayout: setLayout, generateBrief: generateBrief, maybeAutoBrief: maybeAutoBrief, replay: { enter: enterReplay, exit: exitReplay, seek: replaySeek, toggle: replayToggle, timeline: () => RP.timeline, snap: () => RP.snap, state: () => ({ on: RP.on, t: RP.t, playing: RP.playing, speed: RP.speed, min: RP.range.min, max: RP.range.max, n: RP.timeline.length }) }, lkState: () => ({ dragging: !!LK, pop: LKC ? { kind: LKC.kind, parent: LKC.parent, child: LKC.child, busy: LKC.busy, err: LKC.err } : null }), get data() { return D; } };
+/* ---------- FlowLens-48 只读查询台（本机模式；前端只展示，安全守卫在 Rust query.rs） ---------- */
+let QRES = null;      /* 最近一次查询结果 */
+let QHIST = [];       /* 本次会话的查询历史（最新在前，≤8 条） */
+let QBUSY = false;
+
+function queryTarget() { const s = $('#queryTarget'); return s ? s.value : 'board'; }
+
+function fillQueryTemplates() {
+  const tp = $('#queryTpl'); if (!tp) return;
+  tp.innerHTML = '';
+  queryTemplates(queryTarget()).forEach((x, i) => { const o = document.createElement('option'); o.value = String(i); o.textContent = x.name; tp.appendChild(o); });
+}
+
+function paintQueryHist() {
+  const h = $('#queryHist'); if (!h) return;
+  h.innerHTML = '<option value="">历史查询…</option>' + QHIST.map(x => '<option value="' + esc(x) + '">' + esc(x.length > 46 ? x.slice(0, 46) + '…' : x) + '</option>').join('');
+  h.disabled = !QHIST.length;
+}
+
+function openQuery() {
+  if (CUR_MODE === 'remote') { toast('远程模式下只读：只读查询台仅本机模式可用'); return; }
+  const m = $('#queryMask'); if (!m) return;
+  closeMenu();
+  const ts = $('#queryTarget');
+  if (ts && !ts.options.length) {
+    for (const t of QUERY_TARGETS) { const o = document.createElement('option'); o.value = t.value; o.textContent = t.label; ts.appendChild(o); }
+    ts.value = 'board';
+  }
+  fillQueryTemplates();
+  const ta = $('#querySql');
+  if (ta && !ta.value.trim()) ta.value = queryTemplate(queryTarget(), 0);
+  paintQueryHint();
+  m.hidden = false;
+  setTimeout(() => { if (ta) ta.focus(); }, 30);
+}
+function closeQuery() { const m = $('#queryMask'); if (m) m.hidden = true; }
+function paintQueryHint() {
+  const h = $('#queryHint'), ta = $('#querySql');
+  if (h && ta) h.textContent = queryHint(ta.value);
+}
+
+function paintQueryResult(res) {
+  QRES = res;
+  const stat = $('#queryStat'), tw = $('#queryTableWrap'), tb = $('#queryTable'), csv = $('#queryCsvBtn');
+  if (!res) { if (stat) stat.textContent = ''; if (csv) csv.disabled = true; return; }
+  if (res.err) {
+    if (stat) { stat.textContent = querySummary(res); stat.className = 'qstat bad'; }
+    if (tw) tw.innerHTML = '<div class="qerr">' + esc(queryErrorText(res)) + '</div>';
+    if (csv) csv.disabled = true;
+    return;
+  }
+  const cols = res.columns || [], rows = res.rows || [];
+  if (stat) { stat.textContent = querySummary(res) + ' · ' + (res.dbLabel || ''); stat.className = 'qstat' + (res.truncated ? ' warn' : ''); }
+  if (csv) csv.disabled = !cols.length;
+  if (!tb || !tw) return;
+  const kinds = queryColKind(cols, rows);
+  let h = '<thead><tr>' + cols.map((c, i) => '<th' + (kinds[i].num ? ' class="num"' : '') + '>' + esc(c) + '</th>').join('') + '</tr></thead><tbody>';
+  if (!rows.length) h += '<tr><td class="qempty" colspan="' + Math.max(cols.length, 1) + '">没有匹配的行</td></tr>';
+  for (const r of rows) {
+    h += '<tr>' + cols.map((_, i) => {
+      const v = r[i] === undefined ? '' : String(r[i]);
+      const cls = kinds[i].num ? 'num' : (kinds[i].wide ? 'wide' : '');
+      return '<td' + (cls ? ' class="' + cls + '"' : '') + ' title="' + esc(v.slice(0, 300)) + '">' + esc(v) + '</td>';
+    }).join('') + '</tr>';
+  }
+  h += '</tbody>';
+  tb.innerHTML = h;
+  tw.scrollTop = 0;
+}
+
+async function runQueryNow() {
+  if (QBUSY) return;
+  const ta = $('#querySql'), sql = ta ? ta.value : '';
+  if (queryHint(sql)) { paintQueryHint(); if (ta) ta.focus(); return; }
+  QBUSY = true;
+  const btn = $('#queryRunBtn'), stat = $('#queryStat');
+  if (btn) { btn.disabled = true; btn.textContent = '执行中…'; }
+  if (stat) { stat.textContent = '执行中…'; stat.className = 'qstat'; }
+  const target = queryTarget();
+  try {
+    const res = await invoke('run_query', { target: target, board: st.board || '', sql: sql });
+    paintQueryResult(res);
+    if (res && !res.err) { QHIST = queryHistAdd(QHIST, sql); paintQueryHist(); }
+  } catch (e) {
+    paintQueryResult({ err: '执行失败：' + msgOf(e), elapsedMs: 0, target: target, dbLabel: '', sql: sql });
+  } finally {
+    QBUSY = false;
+    if (btn) { btn.disabled = false; btn.textContent = '执行 ⌘↵'; }
+  }
+}
+
+async function exportQueryCsv() {
+  if (!QRES || QRES.err || !(QRES.columns || []).length) { toast('还没有可导出的结果'); return; }
+  try {
+    const name = queryCsvName(queryTarget(), st.board || 'default', new Date());
+    const path = await invoke('save_text_export', { text: queryCsv(QRES), fileName: name });
+    toast('已导出 CSV：' + path);
+  } catch (e) { toast('导出失败：' + msgOf(e)); }
+}
+
+function bindQueryUi() {
+  const qb = $('#queryBtn'); if (qb) qb.addEventListener('click', e => { e.stopPropagation(); openQuery(); });
+  const qm = $('#queryMask'); if (qm) qm.addEventListener('pointerdown', e => { if (e.target === qm) closeQuery(); });
+  const x = $('#queryX'); if (x) x.addEventListener('click', closeQuery);
+  const run = $('#queryRunBtn'); if (run) run.addEventListener('click', runQueryNow);
+  const csv = $('#queryCsvBtn'); if (csv) csv.addEventListener('click', exportQueryCsv);
+  const ts = $('#queryTarget');
+  if (ts) ts.addEventListener('change', () => {
+    const ta = $('#querySql'); if (ta) ta.value = queryTemplate(queryTarget(), 0);
+    fillQueryTemplates(); paintQueryHint(); paintQueryResult(null);
+  });
+  const tp = $('#queryTpl');
+  if (tp) tp.addEventListener('change', () => { const ta = $('#querySql'); if (ta) ta.value = queryTemplate(queryTarget(), Number(tp.value) || 0); paintQueryHint(); });
+  const hh = $('#queryHist');
+  if (hh) hh.addEventListener('change', () => { if (hh.value) { const ta = $('#querySql'); if (ta) ta.value = hh.value; hh.value = ''; paintQueryHint(); } });
+  const ta = $('#querySql');
+  if (ta) {
+    ta.addEventListener('input', paintQueryHint);
+    ta.addEventListener('keydown', e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); runQueryNow(); } });
+  }
+}
+
+window.__flow = { st: st, L: () => L, fit: fit, selectNode: selectNode, relayout: relayout, focusRunning: focusRunning, poll: poll, pollNow: refreshNow, poller: poller, openPollMenu: openPollMenu, exportPng: exportPng, exportSvgDiagram: exportSvgDiagram, exportMarkdownReport: exportMarkdownReport, exportMermaidDiagram: exportMermaidDiagram, exportCsvTable: exportCsvTable, exportHtmlReport: exportHtmlReport, openInsights: openInsights, closeInsights: closeInsights, openAlerts: openAlerts, openStall: openStall, closeStall: closeStall, pollStall: pollStall, pollFailsig: pollFailsig, focusFailGroup: focusFailGroup, clearFocus: clearFocus, openPortfolio: openPortfolio, jumpToNode: jumpToNode, setMinimap: setMinimap, setView: setView, renderTimeline: renderTimeline, setLayout: setLayout, generateBrief: generateBrief, maybeAutoBrief: maybeAutoBrief, replay: { enter: enterReplay, exit: exitReplay, seek: replaySeek, toggle: replayToggle, timeline: () => RP.timeline, snap: () => RP.snap, state: () => ({ on: RP.on, t: RP.t, playing: RP.playing, speed: RP.speed, min: RP.range.min, max: RP.range.max, n: RP.timeline.length }) }, query: { open: openQuery, close: closeQuery, run: runQueryNow, state: () => ({ open: !!($('#queryMask') && !$('#queryMask').hidden), target: queryTarget(), res: QRES }) }, lkState: () => ({ dragging: !!LK, pop: LKC ? { kind: LKC.kind, parent: LKC.parent, child: LKC.child, busy: LKC.busy, err: LKC.err } : null }), get data() { return D; } };
 boot();

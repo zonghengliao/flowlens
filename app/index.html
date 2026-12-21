@@ -78,6 +78,7 @@
     <div class="spacer"></div>
     <button class="btn ibtn" id="globalBtn" title="跨项目全局搜索：当前看板内所有项目（G）">⌕</button>
     <button class="btn ibtn" id="viewBtn" title="视图：保存 / 应用搜索词、状态与条件筛选（本机）">▤</button>
+    <button class="btn ibtn" id="queryBtn" title="只读查询台：对看板库 / 项目库执行单条 SELECT（本机，最多 200 行，2 秒超时）">⌗</button>
     <label class="search">
       <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
       <input id="q" placeholder="搜索标题 / 编号 / 责任人（回车定位）" autocomplete="off" spellcheck="false">
@@ -665,6 +666,31 @@
     <div class="palsr" id="palTitle">命令面板</div>
     <div class="pallist" id="palList" role="listbox" aria-label="命令列表"></div>
     <div class="mf"><span class="ihint">↑↓ 选择 · Enter 执行 · Esc 关闭</span><span class="spacer"></span><span class="ihint" id="palCount"></span></div>
+  </div>
+</div>
+<div class="modal-mask" id="queryMask" hidden>
+  <div class="modal query" role="dialog" aria-modal="true" aria-labelledby="queryTitle">
+    <div class="mh">
+      <div>
+        <div class="mt" id="queryTitle">只读查询台</div>
+        <div class="ms">单条 SELECT · 只读连接 · 最多 200 行 · 2 秒超时 · 仅本机模式</div>
+      </div>
+      <button class="mx" id="queryX" title="关闭 (Esc)">×</button>
+    </div>
+    <div class="mb">
+      <div class="qrow">
+        <label>数据源 <select id="queryTarget"></select></label>
+        <label>示例 <select id="queryTpl"></select></label>
+        <label>历史 <select id="queryHist" disabled><option value="">历史查询…</option></select></label>
+        <span class="spacer"></span>
+        <button class="btn" id="queryCsvBtn" title="把结果导出 CSV 到下载目录" disabled>导出 CSV</button>
+        <button class="btn primary" id="queryRunBtn" title="执行（⌘↵ / Ctrl+Enter）">执行 <kbd>⌘↵</kbd></button>
+      </div>
+      <textarea id="querySql" rows="3" spellcheck="false" placeholder="select status, count(*) as n from tasks group by status"></textarea>
+      <div class="qhint" id="queryHint"></div>
+      <div class="qstat" id="queryStat"></div>
+      <div class="qtablewrap" id="queryTableWrap"><table class="qtable" id="queryTable"></table></div>
+    </div>
   </div>
 </div>
 <div class="lkpop" id="lkPop" role="dialog" aria-label="依赖确认" hidden></div>

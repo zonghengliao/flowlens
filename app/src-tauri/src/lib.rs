@@ -16,6 +16,7 @@ pub mod model;
 pub mod models;
 pub mod notify;
 pub mod project_add;
+pub mod query;
 pub mod remote;
 pub mod settings;
 pub mod stall;
@@ -358,6 +359,15 @@ fn cost_attr(board: String, days: u32) -> cost::CostReport {
         return cost::empty(days, failsig::now_sec(), &e);
     }
     cost::scan(&board, days)
+}
+
+/// 只读查询台（FlowLens-48）：单条 SELECT，强制 200 行上限 + 2 秒超时，只开放看板库与项目库。
+#[tauri::command]
+fn run_query(target: String, board: Option<String>, sql: String) -> query::QueryResult {
+    if let Err(e) = require_local_mode("只读查询台") {
+        return query::failed(&target, &sql, &e);
+    }
+    query::run_query(&target, board.as_deref().unwrap_or(""), &sql)
 }
 
 /// 按任务 ID 查工作区提交列表（只读）：抽屉「工作区」用。
@@ -1289,6 +1299,7 @@ pub fn run() {
             diagnose_task,
             usage_daily,
             cost_attr,
+            run_query,
             git_commits,
             board_window::open_board_window,
             ensure_project,

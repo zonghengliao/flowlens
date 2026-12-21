@@ -791,6 +791,60 @@ await step('时间线回放（FlowLens-47）：进入 → 拖到 block 前/后 �
   return { events: s0.n, blockedTask: pick.taskId, hasIn: pick.hasIn, before: beforeCls.replace('node ', ''), after: afterCls.replace('node ', ''), blockedEdges, edgeDbg, listed: evs, speed: spdTxt, sum: sumTxt.slice(0, 60) };
 });
 
+await step('只读查询台（FlowLens-48）：打开 → SELECT 出表格 → 非法语句被拦 → 后端守卫 → 项目库 → Esc 关闭', async () => {
+  await click('#queryBtn');
+  await page.waitForSelector('#queryMask:not([hidden])');
+  const opened = await page.evaluate(() => window.__flow.query.state().open);
+  await click('#queryRunBtn');
+  await page.waitForFunction(() => { const s = window.__flow.query.state(); return s.res && (s.res.err || s.res.rowCount >= 0); });
+  const first = await page.evaluate(() => {
+    const s = window.__flow.query.state();
+    return { err: s.res.err || '', rows: s.res.rows.length, cols: s.res.columns,
+      stat: document.querySelector('#queryStat').textContent,
+      trs: document.querySelectorAll('#queryTable tbody tr').length,
+      heads: [...document.querySelectorAll('#queryTable thead th')].map(t => t.textContent),
+      csv: !document.querySelector('#queryCsvBtn').disabled };
+  });
+  await page.evaluate(() => { const ta = document.querySelector('#querySql'); ta.value = 'delete from tasks'; ta.dispatchEvent(new Event('input', { bubbles: true })); });
+  await click('#queryRunBtn');
+  await page.waitForTimeout(120);
+  const hint = await page.evaluate(() => ({ h: document.querySelector('#queryHint').textContent, st: document.querySelector('#queryStat').textContent }));
+  const curBoard = await page.evaluate(() => window.__flow.st.board);
+  const guard = await page.evaluate(async (b) => {
+    const inv = (sql, target = 'board') => window.__TAURI_INTERNALS__.invoke('run_query', { target, board: b, sql });
+    const pragma = await inv('pragma table_info(tasks)');
+    const multi = await inv('select 1; delete from tasks');
+    const badcol = await inv('select nope from tasks');
+    const proj = await inv('select id, name from projects limit 5', 'projects');
+    const big = await inv('select id, task_id, kind from task_events');
+    return { pragma: pragma.err, multi: multi.err, badcol: badcol.err, projErr: proj.err, projRows: proj.rowCount,
+      bigN: big.rowCount, bigTrunc: big.truncated, bigElapsed: big.elapsedMs };
+  }, curBoard);
+  await page.evaluate(() => { const ta = document.querySelector('#querySql'); ta.value = 'select status, count(*) as n from tasks group by status'; ta.dispatchEvent(new Event('input', { bubbles: true })); });
+  await click('#queryRunBtn');
+  await page.waitForFunction(() => { const s = window.__flow.query.state(); return s.res && !s.res.err && s.res.rowCount > 0; });
+  const again = await page.evaluate(() => ({ csv: !document.querySelector('#queryCsvBtn').disabled, hist: document.querySelectorAll('#queryHist option').length }));
+  await page.selectOption('#queryTarget', 'projects');
+  await page.waitForTimeout(100);
+  const projSql = await page.evaluate(() => document.querySelector('#querySql').value);
+  await click('#queryRunBtn');
+  await page.waitForFunction(() => { const s = window.__flow.query.state(); return s.res && !s.res.err && s.res.rowCount > 0; });
+  const projStat = await page.textContent('#queryStat');
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(160);
+  const closed = await page.evaluate(() => document.querySelector('#queryMask').hidden);
+  const ok = opened && first.err === '' && first.trs > 0 && first.trs === first.rows && first.cols.length >= 2
+    && first.heads.length === first.cols.length && first.csv && first.stat.includes('行')
+    && hint.h.includes('只允许单条 SELECT') && hint.st === first.stat
+    && guard.pragma.includes('PRAGMA') && guard.multi.includes('单条') && guard.badcol.startsWith('执行失败')
+    && guard.projErr === '' && guard.projRows > 0 && guard.bigTrunc === true && guard.bigN === 200
+    && again.csv && again.hist >= 2
+    && projSql.toLowerCase().startsWith('select') && projStat.includes('项目库')
+    && closed;
+  if (!ok) throw new Error('查询台断言失败 ' + JSON.stringify({ opened, first, hint, guard, again, projSql, projStat, closed }));
+  return { rows: first.rows, stat: first.stat, guard, projStat, closed };
+});
+
 const failed = results.filter(r => !r.ok);
 const summary = {
   at: new Date().toISOString(),
