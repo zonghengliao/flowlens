@@ -219,7 +219,12 @@ fn git_info(path: String) -> gitinfo::GitInfo {
 
 /// 任务运行日志尾部（只读）：抽屉「日志」页签用。远程模式返回 ok=false + 中文 err。
 #[tauri::command]
-fn task_log(board: String, task_id: String, max_bytes: Option<u32>) -> tasklog::TaskLog {
+fn task_log(
+    board: String,
+    task_id: String,
+    max_bytes: Option<u32>,
+    from_offset: Option<u64>,
+) -> tasklog::TaskLog {
     if let Err(e) = require_local_mode("读取任务日志") {
         return tasklog::TaskLog {
             ok: false,
@@ -227,7 +232,7 @@ fn task_log(board: String, task_id: String, max_bytes: Option<u32>) -> tasklog::
             ..Default::default()
         };
     }
-    tasklog::task_log(&board, &task_id, max_bytes)
+    tasklog::task_log(&board, &task_id, max_bytes, from_offset)
 }
 
 /// 环境巡检（只读）：看板 DB / 僵尸 claim / 孤儿 run / 队列 / gateway / 磁盘。

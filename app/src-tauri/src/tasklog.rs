@@ -25,6 +25,10 @@ pub struct TaskLog {
     pub text: String,
     pub truncated: bool,
     pub err: String,
+    /// 下次增量读取应传的 from_offset（= 本次读到的文件末尾字节位置）。
+    pub offset: u64,
+    /// 传了 from_offset 但文件变小/轮转（偏移越界）时为 true：本次返回的是重读的尾部，前端应替换而不是追加。
+    pub reset: bool,
 }
 
 /// 任务 id 白名单：只允许字母数字下划线，1..=48 字符（真实 id 形如 `t_f39acb29`）。
@@ -54,6 +58,8 @@ fn fail(path: &Path, size: u64, err: &str) -> TaskLog {
         text: String::new(),
         truncated: false,
         err: err.to_string(),
+        offset: 0,
+        reset: false,
     }
 }
 
@@ -99,11 +105,86 @@ pub fn read_tail(path: &Path, max_bytes: usize) -> TaskLog {
         text,
         truncated,
         err: String::new(),
+        offset: size,
+        reset: false,
+    }
+}
+
+/// 增量尾读（FlowLens-52）：给了 from_offset 且文件没变小，就从该字节位置读到末尾，
+/// 只返回新增部分；文件变小/轮转（偏移越界）时改为重读尾部并标 reset=true。
+/// 新增字节超过 max_bytes 时只保留尾部并标 truncated=true（仍保证首行完整）。
+pub fn read_tail_from(path: &Path, max_bytes: usize, from_offset: Option<u64>) -> TaskLog {
+    let off = match from_offset {
+        Some(v) if v > 0 => v,
+        _ => return read_tail(path, max_bytes),
+    };
+    let max_bytes = max_bytes.max(1);
+    let meta = match std::fs::metadata(path) {
+        Ok(m) => m,
+        Err(_) => return fail(path, 0, "暂无日志文件"),
+    };
+    if !meta.is_file() {
+        return fail(path, meta.len(), "日志路径不是普通文件");
+    }
+    let size = meta.len();
+    if off > size {
+        let mut r = read_tail(path, max_bytes);
+        if r.ok {
+            r.reset = true;
+        }
+        return r;
+    }
+    if off == size {
+        return TaskLog {
+            ok: true,
+            path: path.to_string_lossy().to_string(),
+            size,
+            text: String::new(),
+            truncated: false,
+            err: String::new(),
+            offset: size,
+            reset: false,
+        };
+    }
+    let mut f = match std::fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) => return fail(path, size, &format!("打开日志失败：{e}")),
+    };
+    if let Err(e) = f.seek(SeekFrom::Start(off)) {
+        return fail(path, size, &format!("定位日志失败：{e}"));
+    }
+    let mut buf = Vec::new();
+    if let Err(e) = f.read_to_end(&mut buf) {
+        return fail(path, size, &format!("读取日志失败：{e}"));
+    }
+    let truncated = buf.len() > max_bytes;
+    if truncated {
+        let drop_n = buf.len() - max_bytes;
+        buf.drain(..drop_n);
+        if let Some(pos) = buf.iter().position(|b| *b == b'\n') {
+            buf.drain(..=pos);
+        }
+    }
+    TaskLog {
+        ok: true,
+        path: path.to_string_lossy().to_string(),
+        size,
+        text: String::from_utf8_lossy(&buf).into_owned(),
+        truncated,
+        err: String::new(),
+        offset: size,
+        reset: false,
     }
 }
 
 /// 读本看板某任务的日志尾部：只看不写；远程模式不在这里判（lib 层拦）。
-pub fn task_log(board: &str, task_id: &str, max_bytes: Option<u32>) -> TaskLog {
+/// from_offset 给了就是增量尾读（只返回该偏移之后的新增字节）。
+pub fn task_log(
+    board: &str,
+    task_id: &str,
+    max_bytes: Option<u32>,
+    from_offset: Option<u64>,
+) -> TaskLog {
     let b = board.trim();
     if !valid_board(b) {
         return fail(Path::new(""), 0, "看板标识不合法");
@@ -116,7 +197,7 @@ pub fn task_log(board: &str, task_id: &str, max_bytes: Option<u32>) -> TaskLog {
         .unwrap_or(DEFAULT_MAX_BYTES)
         .clamp(MIN_MAX_BYTES, MAX_MAX_BYTES);
     let path = log_dir(b).join(format!("{}.log", task_id.trim()));
-    read_tail(&path, cap)
+    read_tail_from(&path, cap, from_offset)
 }
 
 #[cfg(test)]
@@ -187,9 +268,58 @@ mod tests {
 
     #[test]
     fn rejects_bad_board_and_id() {
-        let r = task_log("../hack", "t_1234", None);
+        let r = task_log("../hack", "t_1234", None, None);
         assert!(!r.ok);
-        let r = task_log("flowlens", "../../etc/passwd", None);
+        let r = task_log("flowlens", "../../etc/passwd", None, None);
         assert!(!r.ok);
+    }
+
+    #[test]
+    fn incremental_reads_only_new_bytes() {
+        let p = tmp_file("incr", b"one\ntwo\n");
+        let first = read_tail_from(&p, 4096, None);
+        assert!(first.ok && !first.truncated && !first.reset);
+        assert_eq!(first.text, "one\ntwo\n");
+        assert_eq!(first.offset, 8);
+        // 没增长：返回空串，offset 不变
+        let same = read_tail_from(&p, 4096, Some(first.offset));
+        assert!(same.ok);
+        assert_eq!(same.text, "");
+        assert_eq!(same.offset, 8);
+        // 追加两行后：只返回新字节
+        let mut f = std::fs::OpenOptions::new().append(true).open(&p).unwrap();
+        f.write_all("three\nfour\n".as_bytes()).unwrap();
+        let inc = read_tail_from(&p, 4096, Some(first.offset));
+        assert!(inc.ok && !inc.reset && !inc.truncated);
+        assert_eq!(inc.text, "three\nfour\n");
+        assert_eq!(inc.offset, 19);
+        assert_eq!(inc.size, 19);
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn offset_past_end_resets_to_tail() {
+        let p = tmp_file("reset", b"abc\n");
+        let r = read_tail_from(&p, 4096, Some(999));
+        assert!(r.ok);
+        assert!(r.reset);
+        assert_eq!(r.text, "abc\n");
+        assert_eq!(r.offset, 4);
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn incremental_huge_chunk_keeps_tail_whole_lines() {
+        let p = tmp_file("biginc", b"head\n");
+        let mut f = std::fs::OpenOptions::new().append(true).open(&p).unwrap();
+        for i in 0..40 {
+            f.write_all(format!("grow-{i:02}\n").as_bytes()).unwrap();
+        }
+        drop(f);
+        let r = read_tail_from(&p, 60, Some(5));
+        assert!(r.ok && r.truncated && !r.reset);
+        assert!(r.text.starts_with("grow-"), "text={:?}", r.text);
+        assert!(r.text.ends_with("grow-39\n"));
+        let _ = std::fs::remove_file(&p);
     }
 }

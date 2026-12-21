@@ -956,6 +956,74 @@ await step('搜索操作符（FlowLens-49）：status: / priority: / 取反 / �
   return { pick: pickStatus, hit: a.qc + '/' + a.total, prio: b.qc, notDone: c.qc + '/' + c.total, cost: e.qc, tab: g.val, cleared: h.qc === '' };
 });
 
+await step('大看板性能（FlowLens-52）：600 节点 fixture 首屏 <1.5s + 聚合簇 + 还原', async () => {
+  const r = await page.evaluate(() => {
+    const F = window.__flow;
+    const D = F.data;
+    const orig = JSON.parse(JSON.stringify(D));
+    const before = F.perf.state();
+    const tplDone = D.nodes.find(n => n.status === 'done') || D.nodes[0];
+    const tplOpen = D.nodes.find(n => n.status !== 'done' && n.status !== 'archived') || tplDone;
+    const t0 = Date.now() - 5000000;
+    const nodes = [];
+    for (let i = 0; i < 600; i++) {
+      const done = i < 480;
+      const t = done ? tplDone : tplOpen;
+      const id = 'fl52-' + i;
+      const stamp = t0 + i * 1000;
+      const n = Object.assign({}, t, {
+        id, title: 'perf-fixture ' + i, status: done ? 'done' : 'todo',
+        completedAt: done ? stamp : null, updatedAt: stamp, createdAt: t0,
+        events: [], runs: [], parentId: null, deps: [], boundary: false
+      });
+      nodes.push(n);
+    }
+    const fixture = Object.assign({}, orig, { nodes, edges: [], total: 600 });
+    const perf = F.perf.measure(fixture);
+    const aggNodes = [...document.querySelectorAll('article.node.agg')].map(e => e.dataset.id);
+    const aggTxt = (document.querySelector('article.node.agg') || {}).textContent || '';
+    const back = F.perf.measure(orig);
+    return { before, perf, aggNodes, aggTxt: aggTxt.replace(/\s+/g, ' ').trim().slice(0, 60), back, restored: F.data.nodes.length === orig.nodes.length };
+  });
+  must(r.perf.ms < 1500, '600 节点首屏超 1.5s：' + r.perf.ms + 'ms');
+  must(r.perf.bigAgg >= 1 && r.aggNodes.some(id => id.startsWith('agg:big:')), '大看板聚合簇未生成：' + JSON.stringify(r));
+  must(r.perf.vis <= 200, '聚合后可见节点仍然过多：' + r.perf.vis);
+  must(r.restored && r.back.bigAgg === r.before.bigAgg && r.back.vis === r.before.vis, 'fixture 还原失败：' + JSON.stringify({ before: r.before, back: r.back }));
+  await shot('12-big-board-agg');
+  return { ms: r.perf.ms, vis: r.perf.vis, total: 600, agg: r.aggNodes, txt: r.aggTxt, back: r.back.vis };
+});
+
+await step('事件页签分批渲染 + 日志增量尾读（FlowLens-52）', async () => {
+  await page.locator('article.node:visible').first().click();
+  await page.waitForSelector('#drawer.open', { timeout: 8000 });
+  await page.locator('#dTabs .tab[data-k="events"]').click();
+  await page.waitForSelector('#evBox', { timeout: 5000 });
+  const ev = await page.evaluate(() => {
+    const D = window.__flow.data;
+    const id = document.querySelector('#drawer').dataset.id || '';
+    const box = document.querySelector('#evBox');
+    return { box: !!box, rows: box ? box.querySelectorAll('.ev .ets').length : 0 };
+  });
+  await page.locator('#dTabs .tab[data-k="logs"]').click();
+  await page.waitForFunction(() => {
+    const b = document.querySelector('#dBody');
+    return b && !b.textContent.includes('正在读取运行日志');
+  }, null, { timeout: 10000 });
+  const lg = await page.evaluate(async () => {
+    const F = window.__flow;
+    const s1 = F.logs.state();
+    await F.logs.poll();
+    const s2 = F.logs.state();
+    return { s1, s2 };
+  });
+  must(lg.s1 && typeof lg.s1.offset === 'number', '日志状态未暴露 offset');
+  must(lg.s2.offset >= lg.s1.offset && lg.s2.len >= lg.s1.len, '增量尾读把已读内容吃掉了：' + JSON.stringify(lg));
+  if (lg.s1.size > 0) must(lg.s1.offset === lg.s1.size, '首读 offset 应等于文件大小：' + JSON.stringify(lg.s1));
+  await click('#dClose');
+  await page.waitForFunction(() => !document.querySelector('#drawer').classList.contains('open'), null, { timeout: 5000 });
+  return { evBox: ev.box, evRows: ev.rows, s1: lg.s1.offset + '/' + lg.s1.size, s2: lg.s2.offset + '/' + lg.s2.size };
+});
+
 const failed = results.filter(r => !r.ok);
 const summary = {
   at: new Date().toISOString(),

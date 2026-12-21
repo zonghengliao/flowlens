@@ -92,7 +92,8 @@ fn dispatch(cmd: &str, a: &Value) -> Result<Value, String> {
             let board = arg_str(a, "board").ok_or("缺少 board")?;
             let task_id = arg_str(a, "task_id").ok_or("缺少 task_id")?;
             let max_bytes = arg_u64(a, "max_bytes").map(|x| x as u32);
-            to_val(&tasklog::task_log(&board, &task_id, max_bytes))
+            let from_offset = arg_u64(a, "from_offset");
+            to_val(&tasklog::task_log(&board, &task_id, max_bytes, from_offset))
         }
         "run_doctor" => {
             let board = arg_str(a, "board").ok_or("缺少 board")?;

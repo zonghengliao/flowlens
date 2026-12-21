@@ -961,7 +961,7 @@ test('回归：刷新频率控制接线（fl.poll / 统一调度器 / 顶栏刷�
   assert.ok(js.includes('poller.configure(st.pollMs, { refresh: false })'), 'boot 时按 st.pollMs 起步（0=暂停不排定时器）');
   assert.ok(js.includes('poller.configure(next, { refresh:'), '改间隔 / 恢复立即重排定时器并刷一次');
   assert.ok(js.includes('setInterval(tick, 1000)'), '本地时钟仍 1s（暂停后也能看出数据是哪一刻的）');
-  assert.ok(js.includes('if (!isPollPaused(st.pollMs)) { poll(true); pollLive(); pollStall(true); }'), '暂停时窗口回焦不抢跑（含卡死雷达）');
+  assert.ok(js.includes('if (!isPollPaused(st.pollMs)) { poll(true); pollLive(); pollStall(true); pollLogs(); }'), '暂停时窗口回焦不抢跑（含卡死雷达 / 日志增量尾读）');
   assert.ok(js.includes("invoke('flow_rev'") && js.includes('async function poll(force)') && js.includes('async function refreshNow()'),
     '立即刷新强制走 flow_rev → get_flow，且不影响自动刷新频率');
   assert.ok(js.includes("$('#pollBtn')") && js.includes("$('#refreshBtn')"), '顶栏刷新控件都已绑定事件');

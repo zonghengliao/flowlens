@@ -274,6 +274,7 @@ body.drawer-open .zoomctl{right:408px}
 .ev .elab{font-size:12px;color:var(--text);font-weight:500}
 .ev .edet{font-size:11px;color:var(--text-3);margin-left:5px;word-break:break-all}
 .ev .ets{margin-left:auto;font:10.5px var(--mono);color:var(--text-3);white-space:nowrap;font-variant-numeric:tabular-nums;padding-left:8px}
+.evmore{font-size:11px;color:var(--text-3);text-align:center;padding:8px 0}
 .t-ok{--c:var(--ac-ok)} .t-bad{--c:var(--ac-fail)} .t-warn{--c:var(--st-running)} .t-info{--c:var(--ac-run)} .t-neutral{--c:var(--text-3)}
 .empty{padding:28px 4px;text-align:center;color:var(--text-3);font-size:12px}
 

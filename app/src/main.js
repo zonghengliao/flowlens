@@ -12,13 +12,14 @@ import { gitSectionHtml, hasWorkspace, commitsHtml } from './gitinfo.js';
 import { computeTrends, cycleStats, backlogSeries, makeSnapshot, parseSnapshots, pushSnapshot, snapshotsFor, diffSnapshot, sameMetrics, SNAPSHOTS_KEY, TREND_DAY_OPTIONS } from './trends.js';
 import { RULES_KEY, parseRules, upsertRule, removeRule, matchRules, ruleText } from './rules.js';
 import { collapseChain as foldChain, aggExpandIds } from './fold.js';
+import { bigBoardAgg, chunkList, EVENT_BATCH } from './perf.js';
 import { VIEWS_KEY, WATCH_KEY, parseViews, cleanView, viewSummary, watchKey, parseWatch, cleanWatch, flattenRows, searchRows, upsertWatch, removeWatch } from './views.js';
 import { buildTimeline, barPct } from './timeline.js';
 import { allBoardsRows, allBoardsHtml, boardDisplayName } from './allboards.js';
 import { trayTitle } from './island-core.js';
 import { filterPalette, paletteHtml } from './palette.js';
 import { computeLayout, edgePath, LAYOUT_MODES, LAYOUT_LABELS, normalizeLayoutMode } from './layout.js';
-import { filterLogLines, renderLogHtml, countErrLines } from './logs.js';
+import { filterLogLines, renderLogHtml, countErrLines, mergeLogChunk } from './logs.js';
 import { analyzeChains } from './chains.js';
 import { renderTableHtml, buildTableRows } from './tables.js';
 import { cleanUiPrefs, loadUiPrefs, saveUiPrefs, applyUiPrefs, DENSITY_OPTS, FONT_OPTS, VIEW_OPTS, budgetGet, budgetSet, budgetAlerted, budgetMarkAlerted } from './uiprefs.js';
@@ -794,7 +795,7 @@ function drawEdges(es) {
   for (const e of es) {
     const s = L.pos[e.source], d = L.pos[e.target];
     if (!s || !d) continue;
-    const tn = NM.get(e.target) || (e.target.startsWith('agg:') ? { status: 'done' } : null);
+    const tn = NM.get(e.target) || (e.target.startsWith('agg:') ? { status: e.target.indexOf('archived') >= 0 ? 'archived' : 'done' } : null);
     if (!tn) continue;
     let cls = 'edge', m = 'm-base';
     if (tn.status === 'running' && !tn.orphan) { cls += ' active'; m = 'm-active'; }
@@ -842,7 +843,8 @@ function collapseChain(vis, es) {
   return foldChain(vis, es, { enabled: st.collapseDone, expanded: st.expandedRuns });
 }
 function aggHTML(n) {
-  return '<div class="nh"><span class="pill"><i class="pdot"></i>已完成</span><span class="nid">+' + n.count + '</span></div>' +
+  const label = n.status === 'archived' ? '已归档' : '已完成';
+  return '<div class="nh"><span class="pill"><i class="pdot"></i>' + label + '</span><span class="nid">+' + n.count + '</span></div>' +
     '<div class="ntitle">' + esc(n.title) + '</div><div class="nmeta"><span>点击展开这 ' + n.count + ' 个任务</span></div>';
 }
 function relayout(refit) {
@@ -851,8 +853,11 @@ function relayout(refit) {
   const ids = new Set(vis.map(n => n.id));
   let es = D.edges.filter(e => ids.has(e.source) && ids.has(e.target));
   const col = collapseChain(vis, es);
-  const rvis = col ? col.nodes : vis;
+  let rvis = col ? col.nodes : vis;
   if (col) es = col.edges;
+  // 大看板（>400 节点）：折叠链不适用时，把已完成/已归档的老任务聚成簇（FlowLens-52）
+  const big = col ? null : bigBoardAgg(rvis, es, { expanded: st.expandedRuns });
+  if (big) { rvis = big.nodes; es = big.edges; }
   const rids = new Set(rvis.map(n => n.id));
   for (const [id, el] of Array.from(els)) {
     if (!rids.has(id)) { if (id.startsWith('agg:')) { el.remove(); els.delete(id); } else el.style.display = 'none'; }
@@ -860,15 +865,16 @@ function relayout(refit) {
   for (const n of rvis) {
     let el = els.get(n.id);
     if (!el && n.agg) {
+      const label = n.status === 'archived' ? '已归档' : '已完成';
       el = document.createElement('article');
-      el.className = 'node st-done agg';
+      el.className = 'node st-' + (n.status === 'archived' ? 'archived' : 'done') + ' agg';
       el.dataset.id = n.id;
       el.innerHTML = aggHTML(n);
-      el.title = '展开 ' + n.count + ' 个已完成任务';
+      el.title = '展开 ' + n.count + ' 个' + label + '任务';
       const expand = ev => { ev.stopPropagation(); for (const id of aggExpandIds(n)) st.expandedRuns.add(id); relayout(true); };
       el.tabIndex = 0;
       el.setAttribute('role', 'button');
-      el.setAttribute('aria-label', '展开 ' + n.count + ' 个已完成任务');
+      el.setAttribute('aria-label', '展开 ' + n.count + ' 个' + label + '任务');
       el.addEventListener('click', expand);
       el.addEventListener('keydown', ev => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); expand(ev); } });
       $('#nodes').appendChild(el);
@@ -880,7 +886,7 @@ function relayout(refit) {
   }
   L = computeLayout(rvis, es, Object.assign({ mode: st.layout }, layoutAvail()));
   // L.mode 取 computeLayout 的返回值（chain / layered / tree / lanes / radial），画布与导出都按它选走线；当前布局模式看 st.layout
-  L.vis = rvis; L.visEdges = es; L.collapsed = col ? col.collapsed : 0;
+  L.vis = rvis; L.visEdges = es; L.collapsed = col ? col.collapsed : 0; L.bigAgg = big ? big.collapsed : 0;
   for (const n of rvis) { const p = L.pos[n.id], el = els.get(n.id); if (!p || !el) continue; el.style.left = p.x + 'px'; el.style.top = p.y + 'px'; }
   // drawEdges 依赖 NM 查状态；聚合节点的状态也是 done
   drawEdges(es);
@@ -920,7 +926,8 @@ function updateCollapseChip() {
   const el = $('#collapseChip');
   if (!el) return;
   el.hidden = false;
-  if (!st.collapseDone) {
+  const big = (L && L.bigAgg) || 0;
+  if (!st.collapseDone && !big) {
     el.classList.remove('on');
     el.innerHTML = '折叠已完成：关';
     el.title = '点击开启：连续已完成任务折叠为一个聚合节点';
@@ -928,6 +935,11 @@ function updateCollapseChip() {
   }
   el.classList.add('on');
   const n = (L && L.collapsed) || 0;
+  if (big) {
+    el.innerHTML = st.expandedRuns.size ? '↺ 重新折叠已完成' : ('✓ 已折叠 ' + (n + big) + ' 张（大看板聚合）');
+    el.title = '节点超过 400：已完成/已归档老任务自动聚合成簇，点击簇可展开';
+    return;
+  }
   el.innerHTML = st.expandedRuns.size ? '↺ 重新折叠已完成' : (n ? ('✓ 已折叠 ' + n + ' 张已完成') : '折叠已完成：开');
   el.title = st.expandedRuns.size ? '把展开的已完成区段重新折叠' : '连续已完成任务已折叠为聚合节点，点击聚合节点可整段展开';
 }
@@ -1285,6 +1297,7 @@ function renderDrawer() {
   });
   $$('#dTabs .tab').forEach(b => b.addEventListener('click', () => { st.tab = b.dataset.k; renderDrawer(); }));
   $('#dBody').innerHTML = st.tab === 'overview' ? tabOverview(n) : (st.tab === 'commands' ? tabCommands() : (st.tab === 'runs' ? tabRuns(n) : (st.tab === 'logs' ? tabLogs(n) : tabEvents(n))));
+  if (st.tab === 'events') paintEvents(n);
   bindLogsUI(n);
   const dg = $('#dDiagGo'); if (dg) dg.addEventListener('click', () => runDiagnose(n));
   $$('#dBody .depchip').forEach(b => b.addEventListener('click', () => jumpToNode(b.dataset.dep)));
@@ -1638,7 +1651,7 @@ async function runDiagnose(n) {
 function tabLogs(n) {
   if (!isTauri) return '<div class="empty">日志只在桌面应用可用</div>';
   if (!LOGS || LOGS.taskId !== n.id) {
-    LOGS = { taskId: n.id, text: '', size: 0, truncated: false, err: '', loading: true, q: '', errOnly: false };
+    LOGS = { taskId: n.id, text: '', size: 0, offset: 0, truncated: false, err: '', loading: true, q: '', errOnly: false };
     fetchLogs(n, LOGS);
   }
   return logsBodyHtml(n);
@@ -1669,17 +1682,44 @@ function fmtBytes(n) {
   if (v >= 1024) return (v / 1024).toFixed(1) + 'KB';
   return v + 'B';
 }
-async function fetchLogs(n, L) {
+async function fetchLogs(n, L, opts) {
+  const incremental = !!(opts && opts.incremental) && L.offset > 0;
   let r = null, err = '';
-  try { r = await invoke('task_log', { board: st.board, taskId: n.id, maxBytes: 262144 }); }
+  try { r = await invoke('task_log', { board: st.board, taskId: n.id, maxBytes: 262144, fromOffset: incremental ? L.offset : null }); }
   catch (e) { err = msgOf(e); }
   if (LOGS !== L) return;
   L.loading = false;
   if (err) L.err = err;
   else if (!r || !r.ok) L.err = (r && r.err) ? r.err : '读取日志失败';
-  else { L.text = r.text || ''; L.size = Number(r.size) || 0; L.truncated = !!r.truncated; }
+  else {
+    const m = mergeLogChunk({ text: L.text, offset: L.offset, size: L.size, truncated: L.truncated }, r, incremental);
+    L.text = m.text; L.size = m.size; L.offset = m.offset; L.truncated = m.truncated;
+  }
   const box = $('#dBody');
   if (box && st.selected === n.id && st.tab === 'logs') { box.innerHTML = tabLogs(n); bindLogsUI(n); }
+}
+/* 日志页签打开时随轮询增量尾读：带 offset 只取新字节，避免每次重传 256KB（FlowLens-52） */
+let logPolling = false;
+async function pollLogs() {
+  if (!isTauri || logPolling) return;
+  const L = LOGS;
+  if (!L || st.tab !== 'logs' || !L.taskId || L.loading || L.err || !(L.offset > 0) || st.selected !== L.taskId) return;
+  logPolling = true;
+  try {
+    let r = null;
+    try { r = await invoke('task_log', { board: st.board, taskId: L.taskId, maxBytes: 262144, fromOffset: L.offset }); }
+    catch (e) { return; }
+    if (LOGS !== L || !r || !r.ok) return;
+    const m = mergeLogChunk({ text: L.text, offset: L.offset, size: L.size, truncated: L.truncated }, r, true);
+    L.text = m.text; L.size = m.size; L.offset = m.offset; L.truncated = m.truncated;
+    if ((m.changed || m.reset) && st.selected === L.taskId && st.tab === 'logs') {
+      const ob = $('#logBox');
+      const stick = ob ? (ob.scrollTop + ob.clientHeight >= ob.scrollHeight - 30) : false;
+      repaintLogBox();
+      const nb = $('#logBox');
+      if (stick && nb) nb.scrollTop = nb.scrollHeight;
+    }
+  } finally { logPolling = false; }
 }
 function repaintLogBox() {
   const box = $('#logBox'); if (!box || !LOGS) return;
@@ -1700,7 +1740,7 @@ function bindLogsUI(n) {
   });
   const rl = $('#logReload');
   if (rl) rl.addEventListener('click', () => {
-    LOGS.loading = true; LOGS.err = '';
+    LOGS.loading = true; LOGS.err = ''; LOGS.offset = 0;
     const box = $('#dBody'); if (box) box.innerHTML = logsBodyHtml(n);
     fetchLogs(n, LOGS);
   });
@@ -1837,12 +1877,39 @@ function tabRuns(n) {
       '<div class="rtime">' + (r.startedAt ? abs(r.startedAt) : '') + (r.endedAt ? (' → ' + abs(r.endedAt)) : '') + '</div></div>';
   }).join('');
 }
+function evRowHtml(e) {
+  return '<div class="ev t-' + e.tone + '"><span class="edot"></span><span><span class="elab">' + esc(e.label) + '</span>' +
+    (e.detail ? '<span class="edet">' + esc(e.detail) + '</span>' : '') + (e.runId ? '<span class="edet">run #' + e.runId + '</span>' : '') + '</span>' +
+    '<span class="ets" title="' + abs(e.ts) + '">' + rel(e.ts) + '</span></div>';
+}
+let EV_TOK = 0;
 function tabEvents(n) {
   if (!n.events.length) return '<div class="empty">暂无事件</div>';
-  return n.events.slice().reverse().map(e =>
-    '<div class="ev t-' + e.tone + '"><span class="edot"></span><span><span class="elab">' + esc(e.label) + '</span>' +
-    (e.detail ? '<span class="edet">' + esc(e.detail) + '</span>' : '') + (e.runId ? '<span class="edet">run #' + e.runId + '</span>' : '') + '</span>' +
-    '<span class="ets" title="' + abs(e.ts) + '">' + rel(e.ts) + '</span></div>').join('');
+  // 事件可能上千条：先给空容器，paintEvents 每帧渲染 ≤200 条（FlowLens-52）
+  return '<div id="evBox"></div>' + (n.events.length > EVENT_BATCH ? '<div class="evmore" id="evMore"></div>' : '');
+}
+function paintEvents(n) {
+  const box = $('#evBox');
+  if (!box) return;
+  const tok = ++EV_TOK;
+  const evs = n.events.slice().reverse();
+  const chunks = chunkList(evs, EVENT_BATCH);
+  let i = 0;
+  const more = $('#evMore');
+  if (more) more.textContent = '已渲染 0 / ' + evs.length + ' 条…';
+  const step = () => {
+    if (tok !== EV_TOK) return;
+    const b = $('#evBox');
+    if (!b) return;
+    if (chunks[i]) b.insertAdjacentHTML('beforeend', chunks[i].map(evRowHtml).join(''));
+    i++;
+    const m = $('#evMore');
+    if (i < chunks.length) {
+      if (m) m.textContent = '已渲染 ' + (i * EVENT_BATCH) + ' / ' + evs.length + ' 条…';
+      setTimeout(step, 0);
+    } else if (m) m.textContent = '共 ' + evs.length + ' 条事件';
+  };
+  step();
 }
 
 /* ---------- interactions ---------- */
@@ -2543,7 +2610,7 @@ function bind() {
   window.addEventListener('resize', () => { applyView(); });
   /* 回到窗口时补一帧；暂停自动刷新期间不抢跑（仍可点 ⟳ 立即刷新） */
   const fbtn = $('#focusBtn'); if (fbtn) fbtn.addEventListener('click', () => clearFocus());
-  window.addEventListener('focus', () => { if (!isPollPaused(st.pollMs)) { poll(true); pollLive(); pollStall(true); } });
+  window.addEventListener('focus', () => { if (!isPollPaused(st.pollMs)) { poll(true); pollLive(); pollStall(true); pollLogs(); } });
 }
 /* 搜索匹配（FlowLens-49）：带操作符时按 parseSearch/matchSearch 判定，纯文本照旧看标题 / 编号 / 负责人；
    同一搜索串只解析一次（节点多、applySearch 每节点都调）。 */
@@ -2761,6 +2828,7 @@ const poller = createPoller({
     await poll(false);
     await pollLive();
     await pollStall(false);
+    await pollLogs();
   }
 });
 function applyPollUi() {
@@ -2791,6 +2859,7 @@ async function refreshNow() {
   await pollLive();
   await pollStall(true);
   await pollFailsig(true);
+  await pollLogs();
   toast(ok ? '已刷新' : '刷新失败：保留上一帧');
   return ok;
 }
@@ -4092,7 +4161,7 @@ function ensureNodeVisible(id) {
   if (!n) return false;
   let changed = false;
   if (st.hidden.has(n.status)) { st.hidden.delete(n.status); changed = true; }
-  if (st.collapseDone && L && !L.pos[id] && n.status === 'done') { st.expandedRuns.add(id); changed = true; }
+  if ((st.collapseDone || (L && L.bigAgg)) && L && !L.pos[id] && (n.status === 'done' || n.status === 'archived')) { st.expandedRuns.add(id); changed = true; }
   if (changed) { buildChips(); relayout(false); }
   return !!(L && L.pos[id]);
 }
@@ -5172,5 +5241,10 @@ function bindQueryUi() {
 window.__flow = { st: st, L: () => L, fit: fit, selectNode: selectNode, relayout: relayout, focusRunning: focusRunning, poll: poll, pollNow: refreshNow, poller: poller, openPollMenu: openPollMenu, exportPng: exportPng, exportSvgDiagram: exportSvgDiagram, exportMarkdownReport: exportMarkdownReport, exportMermaidDiagram: exportMermaidDiagram, exportCsvTable: exportCsvTable, exportHtmlReport: exportHtmlReport, openInsights: openInsights, closeInsights: closeInsights, openAlerts: openAlerts, openStall: openStall, closeStall: closeStall, pollStall: pollStall, pollFailsig: pollFailsig, focusFailGroup: focusFailGroup, clearFocus: clearFocus, openPortfolio: openPortfolio, jumpToNode: jumpToNode, setMinimap: setMinimap, setView: setView, renderTimeline: renderTimeline, setLayout: setLayout, generateBrief: generateBrief, maybeAutoBrief: maybeAutoBrief, replay: { enter: enterReplay, exit: exitReplay, seek: replaySeek, toggle: replayToggle, timeline: () => RP.timeline, snap: () => RP.snap, state: () => ({ on: RP.on, t: RP.t, playing: RP.playing, speed: RP.speed, min: RP.range.min, max: RP.range.max, n: RP.timeline.length }) }, search: { parse: parseSearch, match: (n, q) => matchSearch(n, parseSearch(q)), summary: q => searchSummary(parseSearch(q)) },
   audit: { list: () => AUDIT_LIST, reload: loadAudit },
   hits: { list: () => HITS, clear: () => { HITS = []; saveHits(); renderHits(); }, render: renderHits, load: arr => { HITS = parseHits(arr); renderHits(); } },
+  perf: {
+    measure: d => { const t0 = performance.now(); apply(d, true); const ms = performance.now() - t0; return { ms: Math.round(ms * 10) / 10, vis: (L.vis || []).length, bigAgg: (L.bigAgg || 0), collapsed: (L.collapsed || 0) }; },
+    state: () => ({ total: D ? D.nodes.length : 0, vis: (L.vis || []).length, bigAgg: (L.bigAgg || 0), collapsed: (L.collapsed || 0) })
+  },
+  logs: { state: () => (LOGS ? { taskId: LOGS.taskId, offset: LOGS.offset || 0, size: LOGS.size || 0, len: (LOGS.text || '').length, truncated: !!LOGS.truncated } : null), poll: pollLogs },
   query: { open: openQuery, close: closeQuery, run: runQueryNow, state: () => ({ open: !!($('#queryMask') && !$('#queryMask').hidden), target: queryTarget(), res: QRES }) }, lkState: () => ({ dragging: !!LK, pop: LKC ? { kind: LKC.kind, parent: LKC.parent, child: LKC.child, busy: LKC.busy, err: LKC.err } : null }), get data() { return D; } };
 boot();
