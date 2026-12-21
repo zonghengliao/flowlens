@@ -316,6 +316,8 @@ pub fn get_flow(board: &str, project_id: &str) -> Result<Flow, String> {
     let mut ev_by: HashMap<String, Vec<Ev>> = HashMap::new();
     let mut cm_by: HashMap<String, Vec<Comment>> = HashMap::new();
     let mut owner_adm: HashMap<(String, i64), String> = HashMap::new();
+    // 每个任务所有 run 的会话引用 (db, session_id)，用于汇总 token 用量与费用
+    let mut owner_sessions: HashMap<String, Vec<(String, String)>> = HashMap::new();
 
     if !all_ids.is_empty() {
         let q = qmarks(all_ids.len());
@@ -375,6 +377,18 @@ pub fn get_flow(board: &str, project_id: &str) -> Result<Flow, String> {
                 if kind == "owner_admitted" {
                     if let (Some(rid), Some(raw)) = (run_id, payload_raw.as_deref()) {
                         owner_adm.insert((tid.clone(), rid), raw.to_string());
+                    }
+                    // 收集所有 run 的会话引用（payload 形如 {"db":"...state.db","session_id":"local-..."}）
+                    if let (Some(db), Some(sid)) = (
+                        payload.get("db").and_then(|x| x.as_str()),
+                        payload.get("session_id").and_then(|x| x.as_str()),
+                    ) {
+                        if !db.is_empty() && !sid.is_empty() {
+                            owner_sessions
+                                .entry(tid.clone())
+                                .or_default()
+                                .push((db.to_string(), sid.to_string()));
+                        }
                     }
                 }
                 let map = payload.as_object().cloned().unwrap_or_default();
@@ -454,6 +468,8 @@ pub fn get_flow(board: &str, project_id: &str) -> Result<Flow, String> {
             events = events.split_off(events.len() - 60);
         }
 
+        let usage = build_node_usage(owner_sessions.remove(&r.id));
+
         nodes.push(Node {
             id: r.id.clone(),
             title: r.title.clone(),
@@ -474,6 +490,7 @@ pub fn get_flow(board: &str, project_id: &str) -> Result<Flow, String> {
             runs,
             events,
             comments: cm_by.remove(&r.id).unwrap_or_default(),
+            usage,
         });
     }
 
@@ -526,6 +543,32 @@ pub fn get_flow(board: &str, project_id: &str) -> Result<Flow, String> {
 }
 
 // ---------- revision fingerprint (cheap poll) ----------
+
+/// 把一个任务的所有 (db, session_id) 会话引用汇总成累计用量。
+/// 按 (db, session_id) 去重后按 db 分组，逐库调 usage::sum_sessions 再合并。
+/// 没有任何会话引用时返回 None。
+fn build_node_usage(pairs: Option<Vec<(String, String)>>) -> Option<NodeUsage> {
+    let pairs = pairs?;
+    if pairs.is_empty() {
+        return None;
+    }
+    let mut seen: BTreeSet<(&str, &str)> = BTreeSet::new();
+    let mut by_db: HashMap<&str, Vec<String>> = HashMap::new();
+    for (db, sid) in &pairs {
+        if seen.insert((db.as_str(), sid.as_str())) {
+            by_db.entry(db.as_str()).or_default().push(sid.clone());
+        }
+    }
+    let mut total: Option<NodeUsage> = None;
+    for (db, sids) in by_db {
+        let u = crate::usage::sum_sessions(db, &sids);
+        total = Some(match total {
+            Some(t) => crate::usage::add_usage(&t, &u),
+            None => u,
+        });
+    }
+    total
+}
 
 fn hash_str(s: &str) -> String {
     use std::hash::{Hash, Hasher};

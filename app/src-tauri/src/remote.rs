@@ -739,6 +739,8 @@ pub fn get_flow(r: &Remote, board: &str, project_id: &str) -> Result<Flow, Strin
             runs,
             events,
             comments,
+            // 远程模式拿不到本机 state.db，用量留空
+            usage: None,
         });
     }
 

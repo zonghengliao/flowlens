@@ -13,6 +13,7 @@ pub mod remote;
 pub mod settings;
 pub mod task_create;
 pub mod text;
+pub mod usage;
 pub mod window_state;
 
 use model::{BoardInfo, Flow, LiveData, ProjectInfo};

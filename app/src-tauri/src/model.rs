@@ -60,6 +60,19 @@ pub struct Comment {
     pub body: String,
 }
 
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+/// 任务节点累计的 token 用量与费用（只读汇总自各 profile 的 state.db sessions 表）。
+pub struct NodeUsage {
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cache_read_tokens: i64,
+    pub cache_write_tokens: i64,
+    pub reasoning_tokens: i64,
+    pub cost_usd: f64,
+    pub model: String,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Node {
@@ -83,6 +96,10 @@ pub struct Node {
     pub runs: Vec<Run>,
     pub events: Vec<Ev>,
     pub comments: Vec<Comment>,
+    /// 该任务所有 run 的 token 用量与费用；无任何会话引用时为 None。
+    /// serde(default)：远程 JSON 缺该字段时也能反序列化。
+    #[serde(default)]
+    pub usage: Option<NodeUsage>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
