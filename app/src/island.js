@@ -3,7 +3,7 @@ import './live.css';
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { liveGroupsHtml, esc } from './live-ui.js';
-import { islandSummary, ringGeometry, RING_SMALL_R, RING_BIG_R } from './island-core.js';
+import { islandSummary, ringGeometry, trayTitle, RING_SMALL_R, RING_BIG_R } from './island-core.js';
 
 /* FlowLens 灵动岛：置顶悬浮小条 + 展开面板
  * · 胶囊：完成进度环（done/total）+ 执行中数量 + 当前执行任务标题 + 阻塞 / 报错小圆点
@@ -170,10 +170,16 @@ function renderPhead(s) {
     '<div class="phead-l2">' + bits.join('<i class="dsep">·</i>') + '</div>';
 }
 
+/* 托盘标题跟随看板里执行中数量（同口径，`▶ N` / 空串）；失败静默 */
+function syncTrayTitle() {
+  try { invoke('set_tray_title', { text: trayTitle(flow) }).catch(() => {}); } catch (e) { /* ignore */ }
+}
+
 function render(s) {
   s = s || islandSummary(flow, data);
   renderPill(s);
   renderPhead(s);
+  syncTrayTitle();
   $body.innerHTML = liveGroupsHtml(data || { running: [], errors: [] }, { showEmptyErr: true });
   if (expanded) setTimeout(measureGrow, 0);
 }

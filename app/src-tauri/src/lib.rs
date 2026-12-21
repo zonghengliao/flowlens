@@ -22,6 +22,8 @@ use model::{BoardInfo, Flow, LiveData, ProjectInfo};
 use serde::Serialize;
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, LogicalSize, Manager, PhysicalPosition, State, WebviewWindow};
 
 /// 当前生效的连接：本地直连只读 SQLite，或远程走 Hermes HTTP API。
@@ -933,6 +935,87 @@ fn spawn_notify(title: &str, body: &str) {
     }
 }
 
+/* ---------- 系统托盘（macOS 菜单栏常驻） ---------- */
+
+/// 托盘 id：前端通过 `set_tray_title` 改标题，不用持有实例。
+const TRAY_ID: &str = "main-tray";
+const TRAY_MENU_SHOW_MAIN: &str = "tray-show-main";
+const TRAY_MENU_TOGGLE_ISLAND: &str = "tray-toggle-island";
+const TRAY_MENU_QUIT: &str = "tray-quit";
+
+/// 唤出主窗口：从灵动岛形态 / 最小化 / 被别的窗口盖住时都拉回前台。
+fn show_main_window(app: &AppHandle) {
+    if let Some(main) = app.get_webview_window("main") {
+        let _ = main.show();
+        let _ = main.unminimize();
+        let _ = main.set_focus();
+    }
+}
+
+/// 切换灵动岛显隐（显示时保持置顶，与 set_mode 口径一致）。
+fn toggle_island_window(app: &AppHandle) {
+    if let Some(island) = app.get_webview_window("island") {
+        if island.is_visible().unwrap_or(false) {
+            let _ = island.hide();
+        } else {
+            let _ = island.show();
+            let _ = island.set_always_on_top(true);
+        }
+    }
+}
+
+/// 创建托盘图标与常驻菜单：「显示主窗口」「显示/隐藏灵动岛」「退出」。
+/// 左键点图标直接唤出主窗口（不弹菜单），右键弹菜单。
+fn build_tray(app: &tauri::App) -> tauri::Result<()> {
+    let show_main = MenuItem::with_id(app, TRAY_MENU_SHOW_MAIN, "显示主窗口", true, None::<&str>)?;
+    let toggle_island = MenuItem::with_id(
+        app,
+        TRAY_MENU_TOGGLE_ISLAND,
+        "显示/隐藏灵动岛",
+        true,
+        None::<&str>,
+    )?;
+    let sep = PredefinedMenuItem::separator(app)?;
+    let quit = MenuItem::with_id(app, TRAY_MENU_QUIT, "退出", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&show_main, &toggle_island, &sep, &quit])?;
+
+    let mut builder = TrayIconBuilder::with_id(TRAY_ID)
+        .menu(&menu)
+        // 默认左键也会弹菜单，会和「左键唤出主窗口」打架；关掉它，菜单只走右键
+        .show_menu_on_left_click(false)
+        .tooltip("FlowLens")
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            TRAY_MENU_SHOW_MAIN => show_main_window(app),
+            TRAY_MENU_TOGGLE_ISLAND => toggle_island_window(app),
+            TRAY_MENU_QUIT => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                show_main_window(tray.app_handle());
+            }
+        });
+    if let Some(icon) = app.default_window_icon() {
+        builder = builder.icon(icon.clone());
+    }
+    builder.build(app)?;
+    Ok(())
+}
+
+/// 前端每轮轮询后更新托盘标题（执行中数量，如 `▶ 1`；空串 = 只留图标）。
+/// 托盘不存在 / 系统拒绝设置标题都静默忽略，不影响主流程。
+#[tauri::command]
+fn set_tray_title(app: AppHandle, text: String) {
+    if let Some(tray) = app.tray_by_id(TRAY_ID) {
+        let _ = tray.set_title(Some(text));
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
@@ -970,7 +1053,8 @@ pub fn run() {
             save_png_export,
             save_text_export,
             open_external_link,
-            system_notify
+            system_notify,
+            set_tray_title
         ])
         .setup(|app| {
             // 启动参数 --island：直接进入灵动岛形态（等价于在主窗口点「灵动岛」按钮）
@@ -985,6 +1069,10 @@ pub fn run() {
                     let _ = island.show();
                     let _ = island.set_always_on_top(true);
                 }
+            }
+            // 托盘建不起来也照常启动主界面，只留一行 stderr 方便排查
+            if let Err(e) = build_tray(app) {
+                eprintln!("创建系统托盘失败：{e}");
             }
             Ok(())
         })
@@ -1310,5 +1398,34 @@ mod export_tests {
         for name in ["notify_get,", "notify_set,", "notify_test,", "notify_send,"] {
             assert!(h.contains(name), "invoke_handler 缺 {name}");
         }
+    }
+
+    /// 托盘接线契约（FlowLens-20：常驻菜单 + 执行中数量标题）。
+    #[test]
+    fn tray_wired_with_menu_and_title_command() {
+        let src = include_str!("lib.rs");
+        assert!(
+            src.contains("TrayIconBuilder::with_id(TRAY_ID)"),
+            "应创建 main-tray 托盘"
+        );
+        assert!(src.contains("const TRAY_ID: &str = \"main-tray\";"));
+        assert!(build_tray_source_has_menu());
+        for label in ["显示主窗口", "显示/隐藏灵动岛", "退出"] {
+            assert!(src.contains(label), "托盘菜单缺「{label}」");
+        }
+        let h = &src[src
+            .find("generate_handler!")
+            .expect("应有 generate_handler!")..];
+        assert!(
+            h.contains("set_tray_title"),
+            "invoke_handler 缺 set_tray_title"
+        );
+    }
+
+    /// 菜单三项 + 退出分支都挂在 build_tray 里（不依赖 GUI 的静态检查）。
+    fn build_tray_source_has_menu() -> bool {
+        let src = include_str!("lib.rs");
+        src.contains("Menu::with_items(app, &[&show_main, &toggle_island, &sep, &quit])")
+            && src.contains("TRAY_MENU_QUIT => app.exit(0)")
     }
 }

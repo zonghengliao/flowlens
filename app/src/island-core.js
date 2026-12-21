@@ -86,3 +86,15 @@ export function islandSummary(flow, live) {
     curId: curNode && curNode.id != null ? String(curNode.id) : (curLive && curLive.taskId ? String(curLive.taskId) : ''),
   };
 }
+
+/**
+ * 托盘标题文案（macOS 菜单栏图标旁的文字）：执行中数量 > 0 → `▶ N`（如 `▶ 1`）；
+ * 0 / 还没取到看板 → 空串（只留图标，不占菜单栏宽度）。
+ * 口径与 islandSummary().running 完全一致：项目内 running 且非 orphan，不含 archived / boundary。
+ * @param {any} flow get_flow 返回的 Flow（可能为 null / 脏数据）
+ * @returns {string}
+ */
+export function trayTitle(flow) {
+  const n = islandSummary(flow, null).running;
+  return n > 0 ? '▶ ' + n : '';
+}

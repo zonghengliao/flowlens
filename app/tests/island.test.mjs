@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {
-  ringPct, ringGeometry, islandSummary, RING_SMALL_R, RING_BIG_R
+  ringPct, ringGeometry, islandSummary, trayTitle, RING_SMALL_R, RING_BIG_R
 } from '../src/island-core.js';
 
 const near = (a, b, eps = 1e-6) => assert.ok(Math.abs(a - b) < eps, `${a} ≈ ${b}`);
@@ -206,4 +206,49 @@ test('回归：灵动岛进度环 / 执行中数量 / 阻塞红点 接线', () =
   assert.ok(js.includes('liveGroupsHtml(data || { running: [], errors: [] }, { showEmptyErr: true })'), '展开面板仍是同一套 live-ui 渲染');
   assert.ok(js.includes("$wrap.classList.toggle('expanded', expanded)") && js.includes("invoke('island_layout'") && js.includes("invoke('island_after_move')"),
     '展开逻辑 / 窗口摆位 / 拖动吸附都未动');
+});
+
+/* ---------------- 托盘标题文案（FlowLens-20） ---------------- */
+
+test('trayTitle：执行中数量 → `▶ N`，0 / 无数据 → 空串', () => {
+  assert.equal(trayTitle(flowFixture()), '▶ 1'); // 只有 t_c 算执行中（boundary / orphan / archived 都不算）
+  const two = flowFixture();
+  two.nodes.push({ id: 't_f', title: '又在跑 F', status: 'running', startedAt: 400, orphan: false });
+  assert.equal(trayTitle(two), '▶ 2');
+  assert.equal(trayTitle({ nodes: [{ id: 'a', title: '完成', status: 'done' }, { id: 'b', title: '待办', status: 'todo' }] }), '');
+  // 只认真执行：僵尸认领 / 项目外边界 / 归档都不计入
+  assert.equal(trayTitle({ nodes: [{ id: 'z', title: '僵尸', status: 'running', orphan: true }] }), '');
+  assert.equal(trayTitle({ nodes: [{ id: 'o', title: '项目外', status: 'running', boundary: true }] }), '');
+  assert.equal(trayTitle({ nodes: [{ id: 'x', title: '归档', status: 'archived' }] }), '');
+  // 脏数据不崩
+  assert.equal(trayTitle(null), '');
+  assert.equal(trayTitle(undefined), '');
+  assert.equal(trayTitle({ nodes: 'x' }), '');
+  assert.equal(trayTitle({ nodes: [null, 3, { status: 'running', id: 'ok' }] }), '▶ 1');
+  // 与灵动岛同一个 running 口径
+  const f = flowFixture();
+  assert.equal(islandSummary(f, null).running, 1);
+  assert.equal(trayTitle(f), '▶ ' + islandSummary(f, null).running);
+});
+
+test('接线：托盘标题命令 set_tray_title 在主窗口 / 灵动岛轮询后更新（0 为空串）', () => {
+  const main = fs.readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
+  const island = fs.readFileSync(new URL('../src/island.js', import.meta.url), 'utf8');
+  for (const [name, src] of [['main.js', main], ['island.js', island]]) {
+    assert.ok(src.includes("invoke('set_tray_title'"), name + " 应调用 set_tray_title");
+    assert.ok(src.includes('trayTitle('), name + ' 应复用 trayTitle 纯函数');
+    assert.ok(/\{ text: trayTitle\([^)]*\) \}/.test(src), name + ' 参数名为 text');
+  }
+  // main.js：apply() 末尾与空看板分支都同步；独立窗口与浏览器预览不写
+  const applyFn = main.slice(main.indexOf('function apply(d, refit)'), main.indexOf('async function loadFlow(refit)'));
+  assert.ok(applyFn.includes('syncTrayTitle();'), 'apply() 每轮重绘后同步托盘标题');
+  assert.ok(main.includes('if (!isTauri || DET.detached) return;'), '独立窗口 / 非 Tauri 不写托盘标题');
+  const emptyFn = main.slice(main.indexOf('function showEmptyBoard(slug)'), main.indexOf('/* ---------- 活动会话'));
+  assert.ok(emptyFn.includes('syncTrayTitle();'), '空看板也把执行中数量清零');
+  // island.js：只在重绘（sig 变化）时同步，避免每 1.5s 无谓调用
+  const renderFn = island.slice(island.indexOf('function render(s)'), island.indexOf('function sigOf(s)'));
+  assert.ok(renderFn.includes('syncTrayTitle();'), '灵动岛重绘时同步托盘标题');
+  // 失败静默：两处都 catch
+  assert.ok(main.includes("invoke('set_tray_title', { text: trayTitle(D) }).catch(() => {})"));
+  assert.ok(island.includes("invoke('set_tray_title', { text: trayTitle(flow) }).catch(() => {})"));
 });

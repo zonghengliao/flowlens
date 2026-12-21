@@ -13,6 +13,7 @@ import { collapseChain as foldChain, aggExpandIds } from './fold.js';
 import { VIEWS_KEY, WATCH_KEY, parseViews, cleanView, viewSummary, watchKey, parseWatch, cleanWatch, flattenRows, searchRows, upsertWatch, removeWatch } from './views.js';
 import { buildTimeline, barPct } from './timeline.js';
 import { allBoardsRows, allBoardsHtml, boardDisplayName } from './allboards.js';
+import { trayTitle } from './island-core.js';
 import { filterPalette, paletteHtml } from './palette.js';
 import { computeLayout, edgePath, LAYOUT_MODES, LAYOUT_LABELS, normalizeLayoutMode } from './layout.js';
 import { applyFilters, matchFilter, normalizeFilter, isFilterActive, filterCount, filterSummary, filterEq, PRIORITY_OPTIONS, DAY_OPTIONS, FAILURE_OPTIONS } from './filters.js';
@@ -1884,6 +1885,12 @@ async function switchProject(id) {
   saveState();
   await loadFlow(true);
 }
+/* 托盘标题：执行中数量（与灵动岛同口径，`▶ N`，0 为空串）。
+ * 独立窗口不写（只看自己看板 / 项目，别跟主窗口抢标题）；失败静默。 */
+function syncTrayTitle() {
+  if (!isTauri || DET.detached) return;
+  try { invoke('set_tray_title', { text: trayTitle(D) }).catch(() => {}); } catch (e) { /* ignore */ }
+}
 function apply(d, refit) {
   const prev = D, prevAt = lastSyncAt;
   D = d;
@@ -1907,6 +1914,7 @@ function apply(d, refit) {
   if (prev && prev.project && d.project && prev.project.id != null && prev.project.id === d.project.id && prev.board === d.board) {
     processAlerts(prev.nodes, d.nodes, prevAt * 1000, lastSyncAt * 1000);
   }
+  syncTrayTitle();
 }
 async function loadFlow(refit) {
   if (!st.board || !st.project) return;
@@ -2008,6 +2016,7 @@ function showEmptyBoard(slug) {
   D = { board: slug, project: { id: '', slug: '', name: '（无项目）' }, nodes: [], edges: [], activity: null };
   NM = new Map(); els.clear(); ACT = null; rev = '';
   D.counts = recount();
+  syncTrayTitle();
   buildTop(); buildChips(); buildNodes(); buildLegend();
   const ed = $('#edges'); if (ed) ed.innerHTML = '';
   $('#syncTxt').textContent = '当前看板无项目';
