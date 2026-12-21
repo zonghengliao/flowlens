@@ -180,6 +180,78 @@ pub fn normalize_harness(cfg: HarnessCfg) -> Result<HarnessCfg, String> {
     })
 }
 
+/// 告警外发 webhook 配置（飞书 / 钉钉 / 通用 JSON）。
+///
+/// 地址里通常带机器人 token（属凭据），所以只落在本机 settings.json（600 权限），
+/// 不进 localStorage、不进日志、不出现在任何错误信息里。
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct NotifyCfg {
+    pub enabled: bool,
+    /// webhook 地址（http:// 或 https://）
+    pub url: String,
+    /// "feishu" | "dingtalk" | "generic"
+    pub kind: String,
+    /// 静默时段起止（"HH:MM"，留空 = 不静默；由前端按本机时间判断）
+    pub quiet_start: String,
+    pub quiet_end: String,
+    /// 同一告警键的最小外发间隔（秒），0 = 不限制
+    pub min_interval_sec: i64,
+}
+
+impl Default for NotifyCfg {
+    fn default() -> Self {
+        NotifyCfg {
+            enabled: false,
+            url: String::new(),
+            kind: "feishu".to_string(),
+            quiet_start: String::new(),
+            quiet_end: String::new(),
+            min_interval_sec: 300,
+        }
+    }
+}
+
+/// 规整 "HH:MM"：留空允许（返回空串），"9:5" 补零成 "09:05"，其余报错。
+pub fn normalize_hhmm(s: &str) -> Result<String, String> {
+    let t = s.trim();
+    if t.is_empty() {
+        return Ok(String::new());
+    }
+    let bad = || "静默时间格式应为 HH:MM（例如 22:00）".to_string();
+    let (h, m) = t.split_once(':').ok_or_else(bad)?;
+    let h: u32 = h.trim().parse().map_err(|_| bad())?;
+    let m: u32 = m.trim().parse().map_err(|_| bad())?;
+    if h > 23 || m > 59 {
+        return Err(bad());
+    }
+    Ok(format!("{h:02}:{m:02}"))
+}
+
+/// 规整通知配置：渠道白名单化、时间补零校验、间隔不为负；启用时必须填合法地址。
+pub fn normalize_notify(cfg: NotifyCfg) -> Result<NotifyCfg, String> {
+    let kind = match cfg.kind.trim().to_ascii_lowercase().as_str() {
+        "" | "feishu" | "lark" => "feishu".to_string(),
+        "dingtalk" | "ding" => "dingtalk".to_string(),
+        _ => "generic".to_string(),
+    };
+    let url = cfg.url.trim().to_string();
+    if cfg.enabled && url.is_empty() {
+        return Err("启用通知前请先填写 webhook 地址".to_string());
+    }
+    if !url.is_empty() {
+        crate::notify::validate_url(&url)?;
+    }
+    Ok(NotifyCfg {
+        enabled: cfg.enabled,
+        url,
+        kind,
+        quiet_start: normalize_hhmm(&cfg.quiet_start)?,
+        quiet_end: normalize_hhmm(&cfg.quiet_end)?,
+        min_interval_sec: cfg.min_interval_sec.max(0),
+    })
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct Settings {
@@ -188,6 +260,8 @@ pub struct Settings {
     pub remote: RemoteCfg,
     /// Harness 接入（Codex / DeepSeek / 本地模型）
     pub harness: HarnessCfg,
+    /// 告警外发 webhook（老 settings 文件没有这个字段 → 取默认值）
+    pub notify: NotifyCfg,
 }
 
 impl Default for Settings {
@@ -196,6 +270,7 @@ impl Default for Settings {
             mode: "local".to_string(),
             remote: RemoteCfg::default(),
             harness: HarnessCfg::default(),
+            notify: NotifyCfg::default(),
         }
     }
 }
@@ -300,6 +375,7 @@ impl Store {
         s.mode = normalize_mode(&s.mode);
         s.remote.url = s.remote.url.trim().trim_end_matches('/').to_string();
         s.remote.token = s.remote.token.trim().to_string();
+        s.notify.url = s.notify.url.trim().to_string();
         if self.keychain {
             if let Some(k) = keychain_get(&self.kc_service) {
                 s.remote.token = k;
@@ -333,6 +409,7 @@ impl Store {
             mode,
             remote: RemoteCfg { url, token },
             harness: prev.harness,
+            notify: prev.notify,
         };
         if self.keychain && !s.remote.token.is_empty() {
             keychain_set(&self.kc_service, &s.remote.token)?;
@@ -344,6 +421,14 @@ impl Store {
     fn save_harness(&self, cfg: HarnessCfg) -> Result<Settings, String> {
         let mut s = self.load();
         s.harness = normalize_harness(cfg)?;
+        self.write(&s)?;
+        Ok(s)
+    }
+
+    /// 保存通知配置：只动 notify 字段，其余（连接 / Harness / Keychain 令牌）原样保留。
+    fn save_notify(&self, cfg: NotifyCfg) -> Result<Settings, String> {
+        let mut s = self.load();
+        s.notify = normalize_notify(cfg)?;
         self.write(&s)?;
         Ok(s)
     }
@@ -403,6 +488,11 @@ pub fn save(mode: &str, url: &str, token: Option<&str>) -> Result<Settings, Stri
 /// 保存 Harness 接入配置（不动连接设置）。
 pub fn save_harness(cfg: HarnessCfg) -> Result<Settings, String> {
     Store::from_env().save_harness(cfg)
+}
+
+/// 保存通知配置（不动连接 / Harness 设置；写回 settings.json 并保持 600 权限）。
+pub fn save_notify(cfg: NotifyCfg) -> Result<Settings, String> {
+    Store::from_env().save_notify(cfg)
 }
 
 #[cfg(test)]
@@ -580,5 +670,183 @@ mod tests {
             .args(["delete-generic-password", "-s", &svc, "-a", KC_ACCOUNT])
             .output();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 通知配置：默认值 + camelCase 落盘 + 老 settings 文件（没有 notify 字段）照旧可读。
+    #[test]
+    fn notify_defaults_and_old_settings_file() {
+        let d = NotifyCfg::default();
+        assert!(!d.enabled);
+        assert_eq!(d.url, "");
+        assert_eq!(d.kind, "feishu");
+        assert_eq!(d.quiet_start, "");
+        assert_eq!(d.quiet_end, "");
+        assert_eq!(d.min_interval_sec, 300);
+
+        // 老 settings.json：只有 mode/remote/harness，没有 notify → 取默认值，其余字段不受影响
+        let dir = tmp_dir("notify_old");
+        let p = dir.join("settings.json");
+        std::fs::write(
+            &p,
+            r#"{"mode":"local","remote":{"url":"","token":""},"harness":{"codexDir":"~/.codex/sessions"}}"#,
+        )
+        .unwrap();
+        let st = Store::for_test(&p, false, "");
+        let s = st.load();
+        assert_eq!(s.notify, NotifyCfg::default());
+        assert_eq!(s.harness.codex_dir, "~/.codex/sessions");
+
+        // 只有部分 notify 字段的 settings.json：缺的字段按默认补齐
+        std::fs::write(&p, r#"{"mode":"local","notify":{"enabled":true}}"#).unwrap();
+        let s = st.load();
+        assert!(s.notify.enabled);
+        assert_eq!(s.notify.kind, "feishu");
+        assert_eq!(s.notify.min_interval_sec, 300);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 通知配置落盘：camelCase 键名、保持 600 权限、不冲掉连接 / Harness 配置、非法输入报错。
+    #[test]
+    fn notify_save_roundtrip_and_keeps_others() {
+        let dir = tmp_dir("notify_save");
+        let p = dir.join("settings.json");
+        let st = Store::for_test(&p, false, "");
+        st.save("remote", "http://127.0.0.1:59894", Some("tok-abc"))
+            .unwrap();
+        st.save_harness(HarnessCfg {
+            deepseek_keywords: " deepseek ".into(),
+            ..HarnessCfg::default()
+        })
+        .unwrap();
+
+        let saved = st
+            .save_notify(NotifyCfg {
+                enabled: true,
+                url: "  http://127.0.0.1:9/hook?s=secret  ".into(),
+                kind: " DingTalk ".into(),
+                quiet_start: "9:5".into(),
+                quiet_end: " 23:30 ".into(),
+                min_interval_sec: -5,
+            })
+            .unwrap();
+        assert_eq!(saved.notify.url, "http://127.0.0.1:9/hook?s=secret");
+        assert_eq!(saved.notify.kind, "dingtalk");
+        assert_eq!(saved.notify.quiet_start, "09:05");
+        assert_eq!(saved.notify.quiet_end, "23:30");
+        assert_eq!(saved.notify.min_interval_sec, 0);
+        // 连接 / Harness 配置原样保留
+        assert_eq!(saved.mode, "remote");
+        assert_eq!(saved.remote.url, "http://127.0.0.1:59894");
+        assert_eq!(saved.remote.token, "tok-abc");
+        assert_eq!(saved.harness.deepseek_keywords, "deepseek");
+
+        // 落盘 JSON 用 camelCase 键名，重新读取一致
+        let raw = std::fs::read_to_string(&p).unwrap();
+        assert!(
+            raw.contains("\"minIntervalSec\""),
+            "应写 camelCase 键：{raw}"
+        );
+        assert!(raw.contains("\"quietStart\""));
+        assert!(raw.contains("\"kind\": \"dingtalk\""));
+        let re = st.load().notify;
+        assert!(re.enabled);
+        assert_eq!(re.url, "http://127.0.0.1:9/hook?s=secret");
+        assert_eq!(re.min_interval_sec, 0);
+
+        // 权限保持 600
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&p).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "settings.json 应保持 600，实际 {mode:o}");
+        }
+
+        // 改连接设置不会冲掉通知配置
+        let s2 = st.save("local", "", None).unwrap();
+        assert_eq!(s2.notify.url, "http://127.0.0.1:9/hook?s=secret");
+        assert!(st.load().notify.enabled);
+
+        // 非法输入：启用但没地址 / 非 http(s) 地址 / 时间格式不对
+        assert!(st
+            .save_notify(NotifyCfg {
+                enabled: true,
+                ..NotifyCfg::default()
+            })
+            .is_err());
+        assert!(st
+            .save_notify(NotifyCfg {
+                enabled: true,
+                url: "ftp://x/y".into(),
+                ..NotifyCfg::default()
+            })
+            .is_err());
+        assert!(st
+            .save_notify(NotifyCfg {
+                quiet_start: "25:00".into(),
+                ..NotifyCfg::default()
+            })
+            .is_err());
+        // 校验失败不落盘：文件里仍是上一次合法配置
+        assert_eq!(
+            st.load().notify.url,
+            "http://127.0.0.1:9/hook?s=secret".to_string()
+        );
+
+        // 未启用时允许清空地址
+        let cleared = st
+            .save_notify(NotifyCfg {
+                enabled: false,
+                url: "  ".into(),
+                kind: "unknown-x".into(),
+                ..NotifyCfg::default()
+            })
+            .unwrap();
+        assert_eq!(cleared.notify.url, "");
+        assert_eq!(cleared.notify.kind, "generic");
+        assert_eq!(cleared.notify.min_interval_sec, 300);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 前端契约：notify_get/notify_set 的 JSON 是 camelCase 六字段，能原样往返（多余字段忽略）。
+    #[test]
+    fn notify_accepts_frontend_json_shape() {
+        let js = r#"{"enabled":true,"url":"https://open.feishu.cn/open-apis/bot/v2/hook/abc","kind":"feishu","quietStart":"22:00","quietEnd":"08:00","minIntervalSec":600,"extra":1}"#;
+        let cfg: NotifyCfg = serde_json::from_str(js).unwrap();
+        assert!(cfg.enabled);
+        assert_eq!(cfg.kind, "feishu");
+        assert_eq!(cfg.quiet_start, "22:00");
+        assert_eq!(cfg.quiet_end, "08:00");
+        assert_eq!(cfg.min_interval_sec, 600);
+        let out = serde_json::to_value(&cfg).unwrap();
+        assert_eq!(
+            out,
+            serde_json::json!({
+                "enabled": true,
+                "url": "https://open.feishu.cn/open-apis/bot/v2/hook/abc",
+                "kind": "feishu",
+                "quietStart": "22:00",
+                "quietEnd": "08:00",
+                "minIntervalSec": 600
+            })
+        );
+        // 前端传空对象（旧缓存 / 只改开关）→ 其余字段取默认值
+        let cfg: NotifyCfg = serde_json::from_str("{}").unwrap();
+        assert_eq!(cfg, NotifyCfg::default());
+    }
+
+    /// "HH:MM" 规整：留空 / 补零 / 越界与乱七八糟格式报错。
+    #[test]
+    fn hhmm_normalize() {
+        assert_eq!(normalize_hhmm("").unwrap(), "");
+        assert_eq!(normalize_hhmm("  ").unwrap(), "");
+        assert_eq!(normalize_hhmm("9:5").unwrap(), "09:05");
+        assert_eq!(normalize_hhmm(" 22:00 ").unwrap(), "22:00");
+        assert_eq!(normalize_hhmm("00:00").unwrap(), "00:00");
+        assert_eq!(normalize_hhmm("23:59").unwrap(), "23:59");
+        assert!(normalize_hhmm("24:00").is_err());
+        assert!(normalize_hhmm("22:60").is_err());
+        assert!(normalize_hhmm("2200").is_err());
+        assert!(normalize_hhmm("ab:cd").is_err());
+        assert!(normalize_hhmm("-1:00").is_err());
     }
 }

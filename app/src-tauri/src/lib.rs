@@ -9,6 +9,7 @@ pub mod hermes;
 pub mod live;
 pub mod model;
 pub mod models;
+pub mod notify;
 pub mod project_add;
 pub mod remote;
 pub mod settings;
@@ -34,6 +35,24 @@ fn remote_or_none() -> Result<Option<remote::Remote>, String> {
     } else {
         Ok(None)
     }
+}
+
+/// 仅本机模式可用的写操作 / 外发操作（纯判断，便于单测）：远程模式直接拒绝。
+/// `what` 是中文动作名，拼进错误提示：`远程模式下不支持{what}（仅本机模式可用）`。
+fn require_local_settings(s: &settings::Settings, what: &str) -> Result<(), String> {
+    if s.mode == "remote" {
+        return Err(format!("远程模式下不支持{what}（仅本机模式可用）"));
+    }
+    Ok(())
+}
+
+/// 读本机设置并判断当前是否本机模式：
+/// 远程模式（含远程地址没配全）一律拒绝，错误由 [`remote_or_none`] 一并兜住。
+fn require_local_mode(what: &str) -> Result<(), String> {
+    let s = settings::load();
+    require_local_settings(&s, what)?;
+    remote_or_none()?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -334,6 +353,73 @@ fn save_settings(
 ) -> Result<settings::SettingsView, String> {
     let s = settings::save(&mode, &url, token.as_deref())?;
     Ok(s.view())
+}
+
+/* ---------- 告警外发 webhook（飞书 / 钉钉 / 通用 JSON） ---------- */
+
+/// 读当前保存的通知配置（远程模式下也照读——设置界面在远程模式会隐藏该区块）。
+#[tauri::command]
+fn notify_get() -> settings::NotifyCfg {
+    settings::load().notify
+}
+
+/// 保存通知配置：只动 settings.json 的 notify 字段，其余设置原样保留（写入后仍是 600 权限）。
+/// 仅本机模式；远程模式拒绝。
+#[tauri::command]
+fn notify_set(cfg: settings::NotifyCfg) -> Result<(), String> {
+    require_local_mode("保存通知配置")?;
+    settings::save_notify(cfg).map(|_| ())
+}
+
+/// 测试通知的正文：留空时用默认文案（纯函数，便于单测）。
+fn notify_test_text(text: &str) -> &str {
+    let t = text.trim();
+    if t.is_empty() {
+        "这是一条 FlowLens 测试通知"
+    } else {
+        t
+    }
+}
+
+/// notify_send 的纯逻辑：未启用直接拒绝；标题留空取默认，正文留空报错。
+/// 返回规整后的 (标题, 正文)，再交给 [`notify::send`]。
+fn notify_send_prepare(
+    cfg: &settings::NotifyCfg,
+    title: &str,
+    text: &str,
+) -> Result<(String, String), String> {
+    if !cfg.enabled {
+        return Err("未启用通知".to_string());
+    }
+    let title = title.trim();
+    let title = if title.is_empty() {
+        "FlowLens 告警"
+    } else {
+        title
+    };
+    let text = text.trim();
+    if text.is_empty() {
+        return Err("通知内容为空".to_string());
+    }
+    Ok((title.to_string(), text.to_string()))
+}
+
+/// 按传入配置发一条测试通知（不落盘、不要求 enabled=true，方便「先测后存」）。
+/// 标题固定 "FlowLens"，`text` 为空时用默认文案；仅本机模式。
+#[tauri::command]
+fn notify_test(cfg: settings::NotifyCfg, text: String) -> Result<(), String> {
+    require_local_mode("发送测试通知")?;
+    let cfg = settings::normalize_notify(cfg)?;
+    notify::send(&cfg, "FlowLens", notify_test_text(&text))
+}
+
+/// 用已保存的配置发一条通知（告警外发入口）：未启用时返回 `未启用通知`；仅本机模式。
+#[tauri::command]
+fn notify_send(title: String, text: String) -> Result<(), String> {
+    require_local_mode("发送通知")?;
+    let cfg = settings::load().notify;
+    let (title, text) = notify_send_prepare(&cfg, &title, &text)?;
+    notify::send(&cfg, &title, &text)
 }
 
 /// 测试连接：不落盘；令牌留空则用已保存的令牌。
@@ -868,6 +954,10 @@ pub fn run() {
             get_harness_settings,
             probe_harness,
             save_harness_settings,
+            notify_get,
+            notify_set,
+            notify_test,
+            notify_send,
             test_connection,
             set_mode,
             island_layout,
@@ -1122,5 +1212,74 @@ mod export_tests {
         use super::board_window_title;
         assert_eq!(board_window_title("dev"), "FlowLens · dev");
         assert_eq!(board_window_title(" 看板 "), "FlowLens · 看板");
+    }
+
+    /// 通知写/发只在「本机模式」放行；远程模式一律报中文错。
+    #[test]
+    fn notify_rejects_remote_mode() {
+        use super::require_local_settings;
+        use crate::settings;
+        let mut s = settings::Settings::default();
+        assert_eq!(s.mode, "local");
+        assert!(require_local_settings(&s, "保存通知配置").is_ok());
+        assert!(require_local_settings(&s, "发送测试通知").is_ok());
+        assert!(require_local_settings(&s, "发送通知").is_ok());
+
+        s.mode = "remote".to_string();
+        // 即使远程地址没填（remote_or_none 会另报「未配置地址」），本机守卫也先拒绝
+        let e = require_local_settings(&s, "保存通知配置").unwrap_err();
+        assert_eq!(e, "远程模式下不支持保存通知配置（仅本机模式可用）");
+        let e = require_local_settings(&s, "发送测试通知").unwrap_err();
+        assert!(e.contains("远程模式下不支持发送测试通知"), "{e}");
+        let e = require_local_settings(&s, "发送通知").unwrap_err();
+        assert!(e.contains("远程模式下不支持发送通知"), "{e}");
+    }
+
+    /// notify_send：未启用 → Err("未启用通知")；标题留空取默认；正文留空报错。
+    #[test]
+    fn notify_send_gates_on_enabled_and_blanks() {
+        use super::{notify_send_prepare, notify_test_text};
+        use crate::settings::NotifyCfg;
+
+        let off = NotifyCfg::default();
+        assert_eq!(
+            notify_send_prepare(&off, "T", "X").unwrap_err(),
+            "未启用通知"
+        );
+
+        let on = NotifyCfg {
+            enabled: true,
+            url: "http://127.0.0.1:9/hook".to_string(),
+            ..NotifyCfg::default()
+        };
+        // 标题留空 → 默认标题；正文去首尾空白
+        let (t, x) = notify_send_prepare(&on, "  ", "  任务 t_1 失败  ").unwrap();
+        assert_eq!(t, "FlowLens 告警");
+        assert_eq!(x, "任务 t_1 失败");
+        let (t, x) = notify_send_prepare(&on, " FlowLens 告警 ", "正文").unwrap();
+        assert_eq!(t, "FlowLens 告警");
+        assert_eq!(x, "正文");
+        // 正文为空 → 明确报错（不发空通知）
+        assert_eq!(
+            notify_send_prepare(&on, "T", "   ").unwrap_err(),
+            "通知内容为空"
+        );
+
+        // 测试通知正文留空 → 默认文案；非空原样（去空白）
+        assert_eq!(notify_test_text(""), "这是一条 FlowLens 测试通知");
+        assert_eq!(notify_test_text("   "), "这是一条 FlowLens 测试通知");
+        assert_eq!(notify_test_text(" FlowLens 测试通知 "), "FlowLens 测试通知");
+    }
+
+    /// 命令名与前端契约一致（FlowLens-17 调 notify_get / notify_set / notify_test / notify_send）。
+    #[test]
+    fn notify_commands_registered_in_invoke_handler() {
+        let src = include_str!("lib.rs");
+        let h = &src[src
+            .find("generate_handler!")
+            .expect("应有 generate_handler!")..];
+        for name in ["notify_get,", "notify_set,", "notify_test,", "notify_send,"] {
+            assert!(h.contains(name), "invoke_handler 缺 {name}");
+        }
     }
 }
