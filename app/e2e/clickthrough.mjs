@@ -341,6 +341,35 @@ await step('项目体检：成本趋势 + 环境巡检 + 依赖链体检', async
   return { score, cost, chain, doc };
 });
 
+await step('卡死雷达：体检面板区块 + 打开清单 + 阈值保存', async () => {
+  await page.waitForSelector('#stallBox .stallhead', { timeout: 15000 });
+  const sec = (await text('#stallBox')).slice(0, 120).replace(/\n/g, ' ');
+  must(sec.includes('执行中'), '卡死雷达区块缺摘要：' + sec);
+  await click('#stallMore');
+  await page.waitForSelector('#stallMask:not([hidden])', { timeout: 6000 });
+  await page.waitForFunction(() => {
+    const b = document.querySelector('#stallBody');
+    return b && !b.textContent.includes('正在扫描');
+  }, null, { timeout: 15000 });
+  const body = (await text('#stallBody')).slice(0, 160).replace(/\n/g, ' ');
+  must(body.includes('阈值'), '卡死雷达清单缺摘要头：' + body);
+  const sub = await text('#stallSub');
+  await shot('06b-stall');
+  await page.fill('#stallSlowMin', '7');
+  await page.fill('#stallStallMin', '14');
+  await click('#stallSave');
+  await page.waitForTimeout(400);
+  const saved = await page.evaluate(() => localStorage.getItem('fl.stall'));
+  must(saved === '{"slowMin":7,"stallMin":14}', '阈值没写进 fl.stall：' + saved);
+  await page.fill('#stallSlowMin', '10');
+  await page.fill('#stallStallMin', '20');
+  await click('#stallSave');
+  await page.waitForTimeout(300);
+  await click('#stallX');
+  await page.waitForSelector('#stallMask', { state: 'hidden', timeout: 5000 });
+  return { sec, body, sub, saved };
+});
+
 await step('项目体检：重新巡检按钮', async () => {
   const before = await text('#docBox .docscore');
   await click('#docRefresh');

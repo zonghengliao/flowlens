@@ -1062,3 +1062,37 @@ html[data-density="compact"] .trow{padding-top:4px;padding-bottom:4px}
 html[data-density="loose"] .sec{padding-top:12px;padding-bottom:12px}
 html[data-density="loose"] .drow,html[data-density="loose"] .rrow,html[data-density="loose"] .erow{padding-top:9px;padding-bottom:9px}
 html[data-density="loose"] .trow{padding-top:11px;padding-bottom:11px}
+
+/* ---------- 卡死雷达（FlowLens-44） ---------- */
+.livebtn.stallbtn[hidden]{display:none}
+.stallbtn b{display:inline-flex;align-items:center;justify-content:center;min-width:16px;height:16px;padding:0 4px;border-radius:8px;background:var(--st-blocked);color:#fff;font:700 10px var(--mono)}
+.stallbtn.warn b{background:#b9821f}
+.stallbtn.bad{border-color:color-mix(in srgb,var(--st-blocked) 55%,var(--border));color:var(--st-blocked);background:color-mix(in srgb,var(--st-blocked) 8%,transparent)}
+.stallbtn.warn{border-color:color-mix(in srgb,#b9821f 45%,var(--border));color:#9a6a12}
+.modal.stall{width:min(640px,calc(100vw - 32px))}
+.modal.stall .mb{max-height:56vh;overflow:auto;padding:10px 14px 6px}
+.modal.stall .mf.stallfoot{flex-wrap:wrap;gap:8px 10px;padding:10px 16px 14px;border-top:1px solid var(--border)}
+.modal.stall .mf.stallfoot label{font-size:11.5px;color:var(--text-3);display:inline-flex;align-items:center;gap:4px}
+.modal.stall .mf.stallfoot input{width:58px;padding:3px 6px;border:1px solid var(--border);border-radius:7px;background:var(--panel);color:var(--text);font:12px var(--mono)}
+.stallnote{font-size:11.5px;color:var(--text-3);padding:4px 14px 8px}
+.strow{display:flex;align-items:flex-start;gap:10px;padding:9px 10px;border:1px solid var(--border);border-radius:10px;margin:6px 0;background:var(--panel)}
+.strow.bad{border-color:color-mix(in srgb,var(--st-blocked) 45%,var(--border));background:color-mix(in srgb,var(--st-blocked) 5%,var(--panel))}
+.strow.warn{border-color:color-mix(in srgb,#b9821f 42%,var(--border));background:color-mix(in srgb,#b9821f 5%,var(--panel))}
+.strow .sttag{flex:0 0 auto;font:700 10.5px var(--mono);padding:2px 7px;border-radius:999px;border:1px solid var(--border);color:var(--text-3);white-space:nowrap}
+.strow.bad .sttag{color:#fff;background:var(--st-blocked);border-color:var(--st-blocked)}
+.strow.warn .sttag{color:#fff;background:#b9821f;border-color:#b9821f}
+.strow .stmain{flex:1 1 auto;min-width:0}
+.strow .stid{font:600 11.5px var(--mono);color:var(--text-2)}
+.strow .sttitle{font-size:13px;color:var(--text);margin:1px 0 2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.strow .stmeta{font-size:11.5px;color:var(--text-3)}
+.strow .stwhy{font-size:11.5px;color:var(--text-2);margin-top:2px}
+.strow .stacts{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.strow .stacts .btn{font-size:11.5px;padding:3px 9px}
+.plat-esc{font-size:11px;color:var(--text-3);border:0;background:transparent;padding:0;margin-left:8px;text-decoration:underline;cursor:pointer}
+.stallsec .irow{margin:4px 0}
+.stallhead{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:2px 2px 6px;font-size:12px;color:var(--text-2)}
+.stallhead .stpill{padding:1px 8px;border-radius:999px;font:600 11px var(--mono);border:1px solid var(--border)}
+.stallhead .stpill.bad{color:#fff;background:var(--st-blocked);border-color:var(--st-blocked)}
+.stallhead .stpill.warn{color:#fff;background:#b9821f;border-color:#b9821f}
+.stallhead .stpill.ok{color:#2f7a4b;border-color:color-mix(in srgb,#2f7a4b 40%,transparent)}
+.stallhead .sbtn{margin-left:auto}

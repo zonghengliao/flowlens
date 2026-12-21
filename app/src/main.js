@@ -37,6 +37,7 @@ import {
   linkConfirm, unlinkConfirm, linkDoneText, unlinkDoneText, draftPath
 } from './links.js';
 import { aiModelOptions, aiSummaryArgs, aiBriefAllowed } from './aibrief.js';
+import { stallSummary, stallChipText, stallTone, stallLevelLabel, stallMeta, stallRecoverCmd, stallPrefsGet, stallPrefsSet, fmtAge } from './stall.js';
 
 /* ---------- tiny dom helpers ---------- */
 const $ = (s, r) => (r || document).querySelector(s);
@@ -2199,6 +2200,22 @@ function bind() {
   if (critChip) critChip.addEventListener('click', () => setCrit(!st.crit));
   $('#themeBtn').addEventListener('click', () => { setTheme(st.theme === 'light' ? 'dark' : 'light'); saveState(); });
   $('#alertBtn').addEventListener('click', openAlerts);
+  { const sb = $('#stallBtn'); if (sb) sb.addEventListener('click', openStall);
+    const sx = $('#stallX'); if (sx) sx.addEventListener('click', closeStall);
+    const sm = $('#stallMask'); if (sm) sm.addEventListener('pointerdown', e => { if (e.target === sm) closeStall(); });
+    const srf = $('#stallRefresh'); if (srf) srf.addEventListener('click', () => { lastStallPoll = 0; pollStall(true); });
+    const ssv = $('#stallSave'); if (ssv) ssv.addEventListener('click', () => {
+      const a = $('#stallSlowMin'), b = $('#stallStallMin');
+      const P = stallPrefsSet(a ? a.value : 10, b ? b.value : 20);
+      if (a) a.value = String(P.slowMin); if (b) b.value = String(P.stallMin);
+      lastStallPoll = 0; pollStall(true);
+      toast('卡死雷达阈值：偏慢 ≥' + P.slowMin + ' 分 · 卡死 ≥' + P.stallMin + ' 分');
+    });
+    const sb2 = $('#stallBody'); if (sb2) sb2.addEventListener('click', e => {
+      const b = e.target && e.target.closest ? e.target.closest('[data-sact]') : null;
+      if (b) stallModalAct(b.dataset.sact, b.dataset.id);
+    });
+  }
   $('#alertX').addEventListener('click', closeAlerts);
   $('#alertMask').addEventListener('pointerdown', e => { if (e.target === $('#alertMask')) closeAlerts(); });
   $('#alertSys').addEventListener('change', e => { alertsEnabled = !!e.target.checked; saveAlerts(); });
@@ -2444,7 +2461,7 @@ function bind() {
       else if (e.key === 'Enter') { e.preventDefault(); palRun(); }
       return;
     }
-    if (e.key === 'Escape') { if (LKC) closeLkPop(); else if (!$('#palMask').hidden) closePalette(); else if (!$('#allBoardsMask').hidden) closeAllBoards(); else if (!$('#newBoardMask').hidden) closeNewBoard(); else if (!$('#newProjectMask').hidden) closeNewProject(); else if (!$('#newMask').hidden) closeNewTask(); else if (!$('#insightMask').hidden) closeInsights(); else if (!$('#alertMask').hidden) closeAlerts(); else if (!$('#portMask').hidden) closePortfolio(); else if (!$('#gsMask').hidden) closeGlobalSearch(); else if (!$('#watchMask').hidden) closeWatch(); else if (!$('#viewMask').hidden) closeSaveView(); else if (!$('#helpMask').hidden) closeHelp(); else if (!$('#connMask').hidden) closeConn(); else if ($('#filterPop') && !$('#filterPop').hidden) closeFilterPop(); else if (menuEl) closeMenu(); else closeDrawer(); }
+    if (e.key === 'Escape') { if (LKC) closeLkPop(); else if (!$('#palMask').hidden) closePalette(); else if (!$('#allBoardsMask').hidden) closeAllBoards(); else if (!$('#newBoardMask').hidden) closeNewBoard(); else if (!$('#newProjectMask').hidden) closeNewProject(); else if (!$('#newMask').hidden) closeNewTask(); else if (!$('#stallMask').hidden) closeStall(); else if (!$('#insightMask').hidden) closeInsights(); else if (!$('#alertMask').hidden) closeAlerts(); else if (!$('#portMask').hidden) closePortfolio(); else if (!$('#gsMask').hidden) closeGlobalSearch(); else if (!$('#watchMask').hidden) closeWatch(); else if (!$('#viewMask').hidden) closeSaveView(); else if (!$('#helpMask').hidden) closeHelp(); else if (!$('#connMask').hidden) closeConn(); else if ($('#filterPop') && !$('#filterPop').hidden) closeFilterPop(); else if (menuEl) closeMenu(); else closeDrawer(); }
     else if (e.key === '?') { openHelp(); }
     else if (e.key === 'g' || e.key === 'G') { openGlobalSearch(); }
     else if (e.key === 'w' || e.key === 'W') { openWatch(); }
@@ -2464,7 +2481,7 @@ function bind() {
   });
   window.addEventListener('resize', () => { applyView(); });
   /* 回到窗口时补一帧；暂停自动刷新期间不抢跑（仍可点 ⟳ 立即刷新） */
-  window.addEventListener('focus', () => { if (!isPollPaused(st.pollMs)) { poll(true); pollLive(); } });
+  window.addEventListener('focus', () => { if (!isPollPaused(st.pollMs)) { poll(true); pollLive(); pollStall(true); } });
 }
 function matchNode(n, q) {
   if (!q) return true;
@@ -2631,6 +2648,7 @@ const poller = createPoller({
   run: async () => {
     await poll(false);
     await pollLive();
+    await pollStall(false);
   }
 });
 function applyPollUi() {
@@ -2658,6 +2676,7 @@ function setPollMs(ms, opts) {
 async function refreshNow() {
   const ok = await poll(true);
   await pollLive();
+  await pollStall(true);
   toast(ok ? '已刷新' : '刷新失败：保留上一帧');
   return ok;
 }
@@ -4241,6 +4260,141 @@ async function pollBudget() {
   if (alertsEnabled) invoke('system_notify', { title: 'FlowLens · 预算提醒', body: msg }).catch(() => {});
 }
 
+/* ---------- 卡死雷达（FlowLens-44） ----------
+   数据源：后端 stall_scan（只读）——运行中任务的最近事件/心跳、日志 mtime、worker pid 是否存活、孤儿 run。
+   展示：顶栏 chip（有卡死/偏慢才出现）→ 点开清单；体检面板一块；阈值存本机 fl.stall。 */
+let STALL = null, STALL_BOARD = '', lastStallPoll = 0, stallBusy = false;
+
+function stallHeadHtml() {
+  const S = stallSummary(STALL);
+  const slow = Math.round(((STALL && STALL.slowSecs) || 0) / 60);
+  const st = Math.round(((STALL && STALL.stallSecs) || 0) / 60);
+  const pill = S.stalled ? '疑似卡死 ' + S.stalled : (S.slow ? '偏慢 ' + S.slow : '全部正常');
+  return '<div class="stallhead"><span class="stpill ' + S.level + '">' + esc(pill) + '</span>' +
+    '<span>执行中 ' + S.total + ' 个 · 阈值 偏慢 ≥' + slow + ' 分 / 卡死 ≥' + st + ' 分' +
+    (S.attention ? ' · 正常 ' + (S.total - S.attention) + ' 个' : '') + '</span></div>';
+}
+function stallEmptyHint() {
+  if (!isTauri || CUR_MODE === 'remote') return '<div class="iempty">卡死雷达只在本机模式可用</div>';
+  if (!STALL) return '<div class="iempty">正在扫描…</div>';
+  return '';
+}
+function stallInnerHtml() {
+  const e = stallEmptyHint(); if (e) return e;
+  const S = stallSummary(STALL);
+  let h = stallHeadHtml();
+  if (!S.total) return h + '<div class="iempty">当前没有执行中的任务</div>';
+  if (!S.attention) return h + '<div class="iempty">' + S.total + ' 个执行中任务心跳正常 ✓</div>';
+  h += S.items.filter(x => stallTone(x.level) !== 'ok').slice(0, 6).map(x =>
+    '<button class="irow" data-jump="' + esc(x.taskId) + '" title="' + esc(x.reason || '') + '"><span class="idot" style="--ic:var(--st-' + (stallTone(x.level) === 'bad' ? 'blocked' : 'running') + ')"></span><span class="iid">' + esc(x.taskId) + '</span><span class="ititle">' + esc(x.title || '（无标题）') + '</span><span class="ierr">' + esc(stallLevelLabel(x.level) + '：' + (x.reason || '')) + '</span><span class="imeta">' + esc('空闲 ' + fmtAge(x.idleSecs)) + '</span></button>').join('');
+  if (S.attention > 6) h += '<div class="iempty">另有 ' + (S.attention - 6) + ' 个，点右上「打开雷达」看全部</div>';
+  return h;
+}
+function stallRowHtml(it) {
+  const tone = stallTone(it.level);
+  const cmd = stallRecoverCmd(st.board, it);
+  let h = '<div class="strow ' + tone + '"><span class="sttag">' + esc(stallLevelLabel(it.level)) + '</span><div class="stmain">';
+  h += '<div class="stid">' + esc(it.taskId) + '</div><div class="sttitle" title="' + esc(it.title || '') + '">' + esc(it.title || '（无标题）') + '</div>';
+  h += '<div class="stmeta">' + esc(stallMeta(it)) + '</div>';
+  if (it.reason) h += '<div class="stwhy">' + esc(it.reason) + '</div>';
+  h += '<div class="stacts"><button class="btn" data-sact="logs" data-id="' + esc(it.taskId) + '">看日志</button>' +
+    '<button class="btn" data-sact="diag" data-id="' + esc(it.taskId) + '">AI 诊断</button>' +
+    (cmd ? '<button class="btn" data-sact="cmd" data-id="' + esc(it.taskId) + '" title="只复制到剪贴板，不会自动执行">复制恢复命令</button>' : '') +
+    '</div></div></div>';
+  return h;
+}
+function stallModalInnerHtml() {
+  const e = stallEmptyHint(); if (e) return e;
+  const S = stallSummary(STALL);
+  let h = stallHeadHtml();
+  if (!S.total) return h + '<div class="iempty">当前没有执行中的任务</div>';
+  const att = S.items.filter(x => stallTone(x.level) !== 'ok');
+  if (!att.length) return h + '<div class="iempty">' + S.total + ' 个执行中任务心跳正常，日志也在写 ✓</div>';
+  h += att.map(stallRowHtml).join('');
+  h += '<div class="stallnote">判定依据：最近事件/心跳时间、日志文件最后写入时间、worker pid 是否存活、当前 run 是否已结束（孤儿）。命令只复制不执行；看日志 / AI 诊断会打开任务抽屉。</div>';
+  return h;
+}
+function stallChipPaint() {
+  const b = $('#stallBtn');
+  if (!b) return;
+  const txt = (isTauri && CUR_MODE !== 'remote') ? stallChipText(STALL) : '';
+  b.hidden = !txt;
+  if (!txt) return;
+  const S = stallSummary(STALL);
+  b.classList.toggle('bad', S.level === 'bad');
+  b.classList.toggle('warn', S.level === 'warn');
+  const c = $('#stallCnt'), t = $('#stallTxt');
+  if (c) c.textContent = String(S.level === 'bad' ? S.stalled : S.slow);
+  if (t) t.textContent = S.level === 'bad' ? '疑似卡死' : '偏慢';
+  b.title = '卡死雷达：' + txt + '（点击看清单）';
+}
+function bindStallBox() {
+  $$('#stallBox [data-jump]').forEach(x => x.addEventListener('click', (ev) => { ev.stopPropagation(); closeInsights(); jumpToNode(x.dataset.jump); }));
+  const more = $('#stallMore'); if (more) more.addEventListener('click', (ev) => { ev.stopPropagation(); openStall(); });
+}
+function paintStall() {
+  stallChipPaint();
+  const box = $('#stallBox');
+  if (box) { box.innerHTML = stallInnerHtml(); bindStallBox(); }
+  const mm = $('#stallMask');
+  if (mm && !mm.hidden) {
+    const bd = $('#stallBody'); if (bd) bd.innerHTML = stallModalInnerHtml();
+    const sub = $('#stallSub');
+    if (sub) sub.textContent = (st.board || '') + ' · 只读巡检' + (STALL && STALL.at ? ' · 最后 ' + rel(STALL.at * 1000) : '');
+  }
+}
+async function pollStall(force) {
+  if (!isTauri || CUR_MODE === 'remote' || !st.board) { STALL = null; paintStall(); return; }
+  if (STALL_BOARD !== st.board) { STALL = null; STALL_BOARD = st.board; lastStallPoll = 0; }
+  const now = Date.now();
+  if (!force && now - lastStallPoll < 15000) return;
+  if (stallBusy) return;
+  lastStallPoll = now; stallBusy = true;
+  const P = stallPrefsGet();
+  try { STALL = await invoke('stall_scan', { board: st.board, slowSecs: P.slowSecs, stallSecs: P.stallSecs }); }
+  catch (_) { STALL = null; }
+  stallBusy = false;
+  paintStall();
+}
+function stallSectionHtml() {
+  return '<div class="isec stallsec"><h4>卡死雷达 <em>心跳 · 日志 · 进程</em><button class="sbtn" id="stallMore" title="打开卡死雷达：全部清单 + 阈值 + 恢复命令">打开雷达</button></h4><div id="stallBox"><div class="iempty">正在扫描…</div></div></div>';
+}
+function bindStallUi() { bindStallBox(); }
+function openStall() {
+  const m = $('#stallMask'); if (!m) return;
+  const P = stallPrefsGet();
+  const a = $('#stallSlowMin'), b = $('#stallStallMin');
+  if (a) a.value = String(P.slowMin);
+  if (b) b.value = String(P.stallMin);
+  m.hidden = false;
+  paintStall();
+  pollStall(true);
+}
+function closeStall() { const m = $('#stallMask'); if (m) m.hidden = true; }
+function openTaskTab(id, tab) {
+  if (!NM.has(id)) { toast('当前项目里没有任务 ' + id); return; }
+  selectNode(id);
+  st.tab = tab;
+  renderDrawer();
+}
+function stallModalAct(act, id) {
+  if (!id) return;
+  if (act === 'logs') { closeStall(); openTaskTab(id, 'logs'); return; }
+  if (act === 'diag') {
+    closeStall();
+    if (!NM.has(id)) { toast('当前项目里没有任务 ' + id); return; }
+    selectNode(id);
+    setTimeout(() => { const g = $('#dDiagGo'); if (g) { try { g.scrollIntoView({ block: 'center' }); g.focus(); } catch (_) { /* ignore */ } } }, 60);
+    return;
+  }
+  if (act === 'cmd') {
+    const it = ((STALL && STALL.items) || []).find(x => x.taskId === id);
+    const cmd = stallRecoverCmd(st.board, it || { taskId: id });
+    if (!cmd) return;
+    copyText(cmd).then(() => toast('已复制恢复命令（不会自动执行）')).catch(e => toast('复制失败：' + msgOf(e)));
+  }
+}
+
 /* ---------- 环境巡检 Doctor（FlowLens-32） ---------- */
 function doctorSectionHtml() {
   return '<div class="isec docsec"><h4>环境巡检 <em>看板 DB · 僵尸 claim · 孤儿 run · 队列 · gateway · 磁盘</em><button class="sbtn" id="docRefresh" title="重新巡检">重新巡检</button></h4><div id="docBox"><div class="iempty">正在巡检…</div></div></div>';
@@ -4344,6 +4498,7 @@ function openInsights() {
   h += '</div>';
   h += trendSectionHtml(T, C, BL);
   h += costTrendSectionHtml();
+  h += stallSectionHtml();
   h += doctorSectionHtml();
   h += chainSectionHtml(D);
   h += '<div class="isec"><h4>负责人负载 <em>' + T.owners.length + ' 人</em></h4>' + (T.owners.length
@@ -4383,8 +4538,10 @@ function openInsights() {
   if (prevScroll) $('#insightBody').scrollTop = prevScroll;
   bindAiBrief();
   bindDoctorUi();
+  bindStallUi();
   loadDoctor();
   loadCostTrend();
+  pollStall(true);
   lastInsights = I;
   $$('#insightBody [data-tdays]').forEach(b => b.addEventListener('click', () => {
     const want = Number(b.dataset.tdays) === 30 ? 30 : 7;
@@ -4443,5 +4600,5 @@ function copyText(text) {
   });
 }
 
-window.__flow = { st: st, L: () => L, fit: fit, selectNode: selectNode, relayout: relayout, focusRunning: focusRunning, poll: poll, pollNow: refreshNow, poller: poller, openPollMenu: openPollMenu, exportPng: exportPng, exportSvgDiagram: exportSvgDiagram, exportMarkdownReport: exportMarkdownReport, exportMermaidDiagram: exportMermaidDiagram, exportCsvTable: exportCsvTable, exportHtmlReport: exportHtmlReport, openInsights: openInsights, closeInsights: closeInsights, openAlerts: openAlerts, openPortfolio: openPortfolio, jumpToNode: jumpToNode, setMinimap: setMinimap, setView: setView, renderTimeline: renderTimeline, setLayout: setLayout, generateBrief: generateBrief, maybeAutoBrief: maybeAutoBrief, lkState: () => ({ dragging: !!LK, pop: LKC ? { kind: LKC.kind, parent: LKC.parent, child: LKC.child, busy: LKC.busy, err: LKC.err } : null }), get data() { return D; } };
+window.__flow = { st: st, L: () => L, fit: fit, selectNode: selectNode, relayout: relayout, focusRunning: focusRunning, poll: poll, pollNow: refreshNow, poller: poller, openPollMenu: openPollMenu, exportPng: exportPng, exportSvgDiagram: exportSvgDiagram, exportMarkdownReport: exportMarkdownReport, exportMermaidDiagram: exportMermaidDiagram, exportCsvTable: exportCsvTable, exportHtmlReport: exportHtmlReport, openInsights: openInsights, closeInsights: closeInsights, openAlerts: openAlerts, openStall: openStall, closeStall: closeStall, pollStall: pollStall, openPortfolio: openPortfolio, jumpToNode: jumpToNode, setMinimap: setMinimap, setView: setView, renderTimeline: renderTimeline, setLayout: setLayout, generateBrief: generateBrief, maybeAutoBrief: maybeAutoBrief, lkState: () => ({ dragging: !!LK, pop: LKC ? { kind: LKC.kind, parent: LKC.parent, child: LKC.child, busy: LKC.busy, err: LKC.err } : null }), get data() { return D; } };
 boot();

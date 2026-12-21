@@ -16,6 +16,7 @@ pub mod notify;
 pub mod project_add;
 pub mod remote;
 pub mod settings;
+pub mod stall;
 pub mod task_action;
 pub mod task_create;
 pub mod task_link;
@@ -241,6 +242,68 @@ fn run_doctor(board: String) -> doctor::DoctorReport {
         };
     }
     doctor::report(&board)
+}
+
+/// 卡死雷达（只读）：运行中任务的心跳 / 事件 / 日志 / worker 进程活跃度巡检。
+#[tauri::command]
+fn stall_scan(
+    board: String,
+    slow_secs: Option<i64>,
+    stall_secs: Option<i64>,
+) -> stall::StallReport {
+    if let Err(e) = require_local_mode("卡死雷达") {
+        return stall::StallReport {
+            at: stall::now_sec(),
+            slow_secs: slow_secs.unwrap_or(stall::SLOW_DEFAULT_SECS),
+            stall_secs: stall_secs.unwrap_or(stall::STALL_DEFAULT_SECS),
+            stalled: 0,
+            slow: 0,
+            items: vec![stall::StallItem {
+                task_id: String::new(),
+                title: "远程模式".to_string(),
+                assignee: String::new(),
+                started_at: None,
+                running_secs: 0,
+                idle_secs: 0,
+                log_idle_secs: None,
+                worker_pid: None,
+                pid_alive: None,
+                orphan: false,
+                last_kind: String::new(),
+                level: "ok".to_string(),
+                reason: e,
+            }],
+        };
+    }
+    match stall::scan(
+        &board,
+        slow_secs.unwrap_or(stall::SLOW_DEFAULT_SECS),
+        stall_secs.unwrap_or(stall::STALL_DEFAULT_SECS),
+    ) {
+        Ok(r) => r,
+        Err(e) => stall::StallReport {
+            at: stall::now_sec(),
+            slow_secs: slow_secs.unwrap_or(stall::SLOW_DEFAULT_SECS),
+            stall_secs: stall_secs.unwrap_or(stall::STALL_DEFAULT_SECS),
+            stalled: 0,
+            slow: 0,
+            items: vec![stall::StallItem {
+                task_id: String::new(),
+                title: "巡检".to_string(),
+                assignee: String::new(),
+                started_at: None,
+                running_secs: 0,
+                idle_secs: 0,
+                log_idle_secs: None,
+                worker_pid: None,
+                pid_alive: None,
+                orphan: false,
+                last_kind: String::new(),
+                level: "ok".to_string(),
+                reason: format!("扫描失败：{e}"),
+            }],
+        },
+    }
 }
 
 /// 单卡 AI 诊断（本机模式、手动触发）：只读采集任务现场后调本机 Hermes 做一次问答，不落盘。
@@ -1190,6 +1253,7 @@ pub fn run() {
             git_info,
             task_log,
             run_doctor,
+            stall_scan,
             diagnose_task,
             usage_daily,
             git_commits,

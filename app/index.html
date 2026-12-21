@@ -28,6 +28,10 @@
       <span id="pollTxt">刷新 1.5s</span>
     </button>
     <button class="iconbtn" id="refreshBtn" title="立即刷新：现在拉一次流程与活动会话（不影响自动刷新频率）" aria-label="立即刷新">⟳</button>
+    <button class="livebtn stallbtn" id="stallBtn" hidden title="卡死雷达：执行中任务的心跳 / 日志 / 进程活跃度巡检（点击看清单）">
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+      <b id="stallCnt">0</b><span id="stallTxt">偏慢</span>
+    </button>
     <button class="livebtn alertbtn" id="alertBtn" title="动态与提醒：任务开始 / 阻塞 / 完成 / 超时（N）">
       <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 8-3 8h18s-3-1-3-8"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg>
       <b id="alertCnt" hidden>0</b><span>动态</span>
@@ -417,6 +421,25 @@
     </div>
     <div class="mb" id="insightBody"></div>
     <div class="mf"><span class="ihint">只读 · 点击条目定位到流程图 · 按 I 或 Esc 关闭</span><button class="btn idesc" id="insightCopy" title="复制纯文本摘要，方便贴到日报 / 群聊">复制摘要</button></div>
+  </div>
+</div>
+<div class="modal-mask" id="stallMask" hidden>
+  <div class="modal stall" role="dialog" aria-modal="true" aria-labelledby="stallTitle">
+    <div class="mh">
+      <div>
+        <div class="mt" id="stallTitle">卡死雷达</div>
+        <div class="ms" id="stallSub"></div>
+      </div>
+      <button class="mx" id="stallX" title="关闭 (Esc)">×</button>
+    </div>
+    <div class="mb" id="stallBody"></div>
+    <div class="mf stallfoot">
+      <label>偏慢 ≥ <input id="stallSlowMin" type="number" min="1" max="240" step="1" value="10"> 分钟</label>
+      <label>卡死 ≥ <input id="stallStallMin" type="number" min="1" max="480" step="1" value="20"> 分钟</label>
+      <button class="btn" id="stallSave" title="保存阈值（存本机 fl.stall）">保存阈值</button>
+      <span class="spacer"></span>
+      <button class="btn" id="stallRefresh" title="重新扫描">重新扫描</button>
+    </div>
   </div>
 </div>
 <div class="modal-mask" id="viewMask" hidden>
