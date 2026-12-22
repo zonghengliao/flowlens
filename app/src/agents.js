@@ -3,13 +3,13 @@
 // 当前任务 / 最近命令，以及全局命令流。
 
 export const AGENT_TEAMS = [
-  { key: 'dev', label: '开发团队', color: '#4F86C6', glyph: '⚙' },
-  { key: 'stock', label: '股票团队', color: '#2F9E6A', glyph: '◈' },
-  { key: 'writing', label: '写作团队', color: '#7A63A8', glyph: '✎' },
-  { key: 'other', label: '独立 / 辅助', color: '#B79D88', glyph: '✦' }
+  { key: 'dev', label: '开发团队', color: '#41606F', glyph: '⚙' },
+  { key: 'stock', label: '股票团队', color: '#44705A', glyph: '◈' },
+  { key: 'writing', label: '写作团队', color: '#6B5E80', glyph: '✎' },
+  { key: 'other', label: '独立 / 辅助', color: '#8A7868', glyph: '✦' }
 ];
 
-export const ROOT_COLOR = '#D9A441';
+export const ROOT_COLOR = '#8C6D3F';
 
 export function escHtml(s) {
   return String(s == null ? '' : s)

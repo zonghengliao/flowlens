@@ -8,27 +8,27 @@
 <body>
 <aside class="sidebar" id="sidebar" aria-label="主导航">
   <div class="sb-top">
-    <span class="sb-mark" aria-hidden="true">F</span>
-    <button type="button" class="sb-toggle" id="sbToggle" title="收起 / 展开侧栏" aria-label="收起或展开侧栏">«</button>
+    <span class="sb-brand"><span class="sb-mark" aria-hidden="true">F</span><span class="sb-word">FlowLens</span></span>
+    <button type="button" class="sb-toggle" id="sbToggle" title="收起 / 展开侧栏" aria-label="收起或展开侧栏"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="3"/><path d="M9 4.5v15"/></svg></button>
   </div>
   <nav class="sb-nav" aria-label="页面">
-    <button type="button" class="navitem on" id="navCommand" data-page="command" title="指挥中心"><span class="ni" aria-hidden="true">⌂</span><span class="nl">指挥中心</span></button>
-    <button type="button" class="navitem" id="navTasks" data-page="tasks" title="任务：流程图 / 时间线 / 表格"><span class="ni" aria-hidden="true">◈</span><span class="nl">任务</span></button>
-    <button type="button" class="navitem" id="agentBtn" data-page="agents" title="Agent 架构与会话（A / L）"><span class="ni" aria-hidden="true">✦</span><span class="nl">Agent</span></button>
-    <button type="button" class="navitem" id="navInbox" data-page="inbox" title="待我处理"><span class="ni" aria-hidden="true">◎</span><span class="nl">待我处理</span><span class="nb" id="navInboxBadge" hidden>0</span></button>
-    <button type="button" class="navitem" id="navInsights" data-page="insights" title="洞察：体检 / 趋势 / 费用 / 指纹（I）"><span class="ni" aria-hidden="true">◔</span><span class="nl">洞察</span></button>
-    <button type="button" class="navitem" id="alertBtn" data-page="activity" title="动态与提醒（N）"><span class="ni" aria-hidden="true">◉</span><span class="nl">动态</span><span class="nb" id="alertCnt" hidden>0</span></button>
+    <div class="sb-sec">工作台</div>
+    <button type="button" class="navitem on" id="navCommand" data-page="command" title="指挥中心"><span class="ni" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="7" height="7" rx="1.6"/><rect x="13" y="4" width="7" height="7" rx="1.6"/><rect x="4" y="13" width="7" height="7" rx="1.6"/><rect x="13" y="13" width="7" height="7" rx="1.6"/></svg></span><span class="nl">指挥中心</span></button>
+    <button type="button" class="navitem" id="navTasks" data-page="tasks" title="任务：流程图 / 时间线 / 表格"><span class="ni" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 6.5h15M4.5 12h15M4.5 17.5h9"/></svg></span><span class="nl">任务</span></button>
+    <button type="button" class="navitem" id="agentBtn" data-page="agents" title="Agent 架构与会话（A / L）"><span class="ni" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5.5" r="2.2"/><circle cx="5.5" cy="18" r="2.2"/><circle cx="18.5" cy="18" r="2.2"/><path d="M11 7.5c-.8 3-2.7 5.3-4.3 8.3M13 7.5c.8 3 2.7 5.3 4.3 8.3M7.7 18h8.6"/></svg></span><span class="nl">Agent</span></button>
+    <button type="button" class="navitem" id="navInbox" data-page="inbox" title="待我处理"><span class="ni" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 13.5h4.2l1.4 2.8h4.8l1.4-2.8H20"/><path d="M5.6 5.5h12.8L20 13.5v4.2a1.3 1.3 0 0 1-1.3 1.3H5.3A1.3 1.3 0 0 1 4 17.7v-4.2z"/></svg></span><span class="nl">待我处理</span><span class="nb" id="navInboxBadge" hidden>0</span></button>
+    <button type="button" class="navitem" id="navInsights" data-page="insights" title="洞察：体检 / 趋势 / 费用 / 指纹（I）"><span class="ni" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 19.5V10M12 19.5V4.5M19 19.5v-6.5"/></svg></span><span class="nl">洞察</span></button>
+    <button type="button" class="navitem" id="alertBtn" data-page="activity" title="动态与提醒（N）"><span class="ni" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12.5h4l2.4-6.5 4.2 13 2.4-6.5h5"/></svg></span><span class="nl">动态</span><span class="nb" id="alertCnt" hidden>0</span></button>
   </nav>
   <div class="sb-foot">
-    <button type="button" class="navitem" id="connBtn" data-page="settings" title="设置：连接 / Harness / 通知 / 简报 / 界面 / 审计 / 高级"><span class="ni" aria-hidden="true">⚙</span><span class="nl">设置</span><span class="cmod" id="connTxt">本地</span></button>
+    <button type="button" class="navitem" id="connBtn" data-page="settings" title="设置：连接 / Harness / 通知 / 简报 / 界面 / 审计 / 高级"><span class="ni" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7.5h8.5M17 7.5h3M4 16.5h3M11.5 16.5H20"/><circle cx="14.8" cy="7.5" r="2.2"/><circle cx="9.2" cy="16.5" r="2.2"/></svg></span><span class="nl">设置</span><span class="cmod" id="connTxt">本地</span></button>
   </div>
 </aside>
 <div class="app">
   <header class="topbar" data-tauri-drag-region>
     <div class="brand" data-tauri-drag-region>
-      <svg class="logo" viewBox="0 0 24 24" width="25" height="25" aria-hidden="true">
-        <defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#4A6274"/><stop offset="1" stop-color="#89ABC2"/></linearGradient></defs>
-        <rect x="1" y="1" width="22" height="22" rx="6.5" fill="url(#lg)"/>
+      <svg class="logo" viewBox="0 0 24 24" width="23" height="23" aria-hidden="true">
+        <rect x="1" y="1" width="22" height="22" rx="6.5" fill="#3A4E5C"/>
         <path d="M6 8.4h4.3a2.2 2.2 0 0 1 0 4.4H9.6a2.2 2.2 0 0 0 0 4.4H14" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/>
         <circle cx="17.3" cy="8.4" r="1.55" fill="#fff"/><circle cx="17.3" cy="17.2" r="1.55" fill="#fff"/>
       </svg>

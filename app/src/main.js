@@ -4479,7 +4479,7 @@ const BASE_PANES = { command: 'pageCommand', tasks: 'pageTasks', inbox: 'pageInb
 
 function syncSidebarState() {
   const collapsed = document.body.classList.contains('sb-collapsed');
-  const t = $('#sbToggle'); if (t) { t.textContent = collapsed ? '»' : '«'; t.title = collapsed ? '展开侧栏' : '收起侧栏'; }
+  const t = $('#sbToggle'); if (t) { t.title = collapsed ? '展开侧栏' : '收起侧栏'; t.setAttribute('aria-label', collapsed ? '展开侧栏' : '收起侧栏'); t.setAttribute('aria-expanded', collapsed ? 'false' : 'true'); }
 }
 
 function applySidebar(collapsed, persist) {
@@ -4714,7 +4714,7 @@ function renderCommandCenter(forcePort) {
   if (!el) return;
   if (!D) {
     el.innerHTML = '<div class="cmd-wrap"><div class="cmd-hero cmd-head"><div class="cmd-hero-main">' +
-      '<div class="cmd-eyebrow"><span class="cmd-live-dot"></span>COMMAND DECK<span class="cmd-eyebrow-sep">·</span>只读监控</div>' +
+      '<div class="cmd-eyebrow"><span class="cmd-live-dot"></span>实时监控<span class="cmd-eyebrow-sep">·</span>只读</div>' +
       '<h2>指挥中心</h2><div class="cmd-sub"><span>正在读取看板数据…</span></div></div></div>' +
       '<div class="cmd-card"><div class="cmd-empty">数据加载后这里会显示当前项目的进度、运行中任务、待处理与最近动态。</div></div></div>';
     return;
@@ -4726,7 +4726,7 @@ function renderCommandCenter(forcePort) {
   const m = buildDashboard(D, LIVE, ALERTS, now, { avgDurMs: I.avgDur, costUsd: cost.total, hasCost: cost.has, usageTasks: U.total.tasks, unread: alertUnread });
   const header = '<div class="cmd-hero cmd-head">' +
     '<div class="cmd-hero-main">' +
-      '<div class="cmd-eyebrow"><span class="cmd-live-dot"></span>COMMAND DECK<span class="cmd-eyebrow-sep">·</span>只读监控</div>' +
+      '<div class="cmd-eyebrow"><span class="cmd-live-dot"></span>实时监控<span class="cmd-eyebrow-sep">·</span>只读</div>' +
       '<h2>指挥中心</h2>' +
       '<div class="cmd-sub"><span class="cmd-chip">看板 ' + esc(st.board || '') + '</span><span class="cmd-chip">' + esc(m.project || '') + '</span>' +
         '<span>' + esc(m.total + ' 个任务 · 完成 ' + m.pct + '%') + '</span><span class="cmd-sep">·</span>' +
