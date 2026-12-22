@@ -13,6 +13,7 @@ pub mod gitinfo;
 pub mod harness;
 pub mod harness_status;
 pub mod hermes;
+pub mod inbox;
 pub mod live;
 pub mod macnotify;
 pub mod model;
@@ -276,6 +277,15 @@ fn failure_signatures(board: String) -> failsig::SigReport {
             ..Default::default()
         },
     }
+}
+
+/// 待我处理（只读）：跨所有看板汇总 review / blocked / stalled / orphan 任务。
+#[tauri::command]
+fn inbox_scan(slow_secs: Option<i64>, stall_secs: Option<i64>) -> inbox::InboxReport {
+    inbox::scan(
+        slow_secs.unwrap_or(stall::SLOW_DEFAULT_SECS),
+        stall_secs.unwrap_or(stall::STALL_DEFAULT_SECS),
+    )
 }
 
 /// 卡死雷达（只读）：运行中任务的心跳 / 事件 / 日志 / worker 进程活跃度巡检。
@@ -1367,6 +1377,7 @@ pub fn run() {
             task_log,
             run_doctor,
             stall_scan,
+            inbox_scan,
             failure_signatures,
             diagnose_task,
             usage_daily,

@@ -37,7 +37,8 @@ import {
 } from './brief.js';
 import {
   ACTION_LABELS, BLOCK_KIND_OPTIONS, actionMatrix, gateFor, buildActionPayload, confirmText,
-  priorityChoices, priorityDefault, assigneeChoices, modelSelectOptions, actionDoneText
+  priorityChoices, priorityDefault, assigneeChoices, modelSelectOptions, actionDoneText,
+  REVIEW_ACTION_LABELS, REVIEW_ACTION_IDS, reviewActionMatrix, gateForReview, verifyAfter
 } from './task-actions.js';
 import {
   validateLink, validateUnlink, linkBlockedReason,
@@ -1358,7 +1359,7 @@ let OP = null;              /* { taskId, action, draft, phase:'form'|'confirm', 
 let OPS_MODELS = null;      /* list_models 结果（改模型下拉共用，首次打开时拉一次） */
 let OPS_MODELS_ERR = '';
 let opsModelsPending = false;
-const OP_FIELD_IDS = ['opReason', 'opKind', 'opTo', 'opModel', 'opPriority'];
+const OP_FIELD_IDS = ['opReason', 'opKind', 'opTo', 'opModel', 'opPriority', 'opSummary', 'opText'];
 
 /* 是否允许显示操作区：非 Tauri（浏览器预览）没有 invoke；远程模式只读，整块不显示。
  * 与「新建任务」「通知区」同一口径：CUR_MODE 或顶栏连接徽标为远程都算远程。 */
@@ -1381,6 +1382,14 @@ function opsFootHtml(n) {
       '<button class="opbtn' + (a.ok ? '' : ' dis') + (cur === a.id ? ' on' : '') + '" data-op="' + a.id + '"' +
       (a.ok ? '' : ' aria-disabled="true"') + ' title="' + esc(a.title) + '">' + esc(a.label) + '</button>').join('') +
     '</div>';
+  /* 待审任务多一排「验收」按钮（通过验收 / 打回 / 评论）；与基础操作共用 OP 表单与二次确认 */
+  if (String(n.status) === 'review') {
+    const rv = reviewActionMatrix(n);
+    h += '<div class="opsbtns opsrv">' + rv.map(a =>
+      '<button class="opbtn rv' + (a.ok ? '' : ' dis') + (cur === a.id ? ' on' : '') + '" data-op="' + a.id + '"' +
+      (a.ok ? '' : ' aria-disabled="true"') + ' title="' + esc(a.title) + '">' + esc(a.label) + '</button>').join('') +
+    '</div>';
+  }
   if (cur) h += opsFormHtml(n);
   h += '</div>';
   return h;
@@ -1389,7 +1398,7 @@ function opsFootHtml(n) {
 function opsFormHtml(n) {
   const op = OP, a = op.action;
   let h = '<div class="opform" id="opForm">' +
-    '<div class="opfrow"><b>' + esc(ACTION_LABELS[a] || a) + '</b><span class="opfmeta">' + esc(n.id) +
+    '<div class="opfrow"><b>' + esc(ACTION_LABELS[a] || REVIEW_ACTION_LABELS[a] || a) + '</b><span class="opfmeta">' + esc(n.id) +
     (a === 'reassign' ? ' · 当前负责人 ' + esc(n.assignee || '未指派') : '') +
     (a === 'priority' ? ' · 当前优先级 ' + esc(String(priorityDefault(n.priority))) : '') + '</span></div>' +
     opFieldsHtml(n, a, op.draft);
@@ -1427,6 +1436,12 @@ function opFieldsHtml(n, a, d) {
     return field('优先级', sel('opPriority', 'priority', opts, String(d.priority)), '数值越大越优先（0 低 / 1 中 / 2 高）');
   }
   if (a === 'archive') return '<div class="ophint">归档后不在默认视图显示，可在「已归档」里找回；不是永久删除。</div>';
+  if (a === 'complete') {
+    return field('验收结论（可选）', reason('例如：走查 56/56，只读校验通过')) +
+      field('完成总结（可选）', '<input id="opSummary" data-opf="summary" type="text" maxlength="500" placeholder="写进完成记录，一两句人话" value="' + esc(d.summary || '') + '" autocomplete="off" spellcheck="false">', '任务转「已完成」并带上这段总结');
+  }
+  if (a === 'request_changes') return field('打回原因（必填）', reason('例如：缺回归 / 验收点没覆盖'), '退回「待办」，原因写进事件');
+  if (a === 'comment') return field('评论内容（必填）', '<input id="opText" data-opf="text" type="text" maxlength="500" placeholder="例如：看过了，注意边界条件" value="' + esc(d.text || '') + '" autocomplete="off" spellcheck="false">', '只记事件，不改任务状态');
   return '';
 }
 /* 改模型下拉：模型清单未拉到时先给占位并异步拉一次，拉到后原地重画抽屉 */
@@ -1512,7 +1527,7 @@ function onOpClick(taskId, action) {
   const n = NM.get(taskId);
   if (!n || (OP && OP.busy)) return;
   if (OP && OP.taskId === taskId && OP.action === action) { OP = null; renderDrawerKeepScroll(); return; }
-  const gate = gateFor(action, n);
+  const gate = REVIEW_ACTION_IDS.includes(action) ? gateForReview(action, n) : gateFor(action, n);
   if (!gate.ok) { toast(String(gate.title || '').replace(/^不可用：/, '')); return; }
   let to = n.assignee || '';
   if (action === 'reassign') {
@@ -1521,7 +1536,7 @@ function onOpClick(taskId, action) {
   }
   OP = {
     taskId, action,
-    draft: { reason: '', kind: '', to, modelKey: '', priority: priorityDefault(n.priority) },
+    draft: { reason: '', kind: '', to, modelKey: '', priority: priorityDefault(n.priority), result: '', summary: '', text: '' },
     phase: 'form', payload: null, confirm: '', busy: false, err: ''
   };
   if (action === 'set_model') ensureOpsModels();
@@ -1580,6 +1595,32 @@ async function opRun() {
   if (!ok && polling) { await new Promise(r => setTimeout(r, 350)); ok = await poll(true); }
   await pollLive();
   if (!ok && st.selected && $('#drawer').classList.contains('open')) renderDrawerKeepScroll();
+  verifyOpAfterMath(job.action, st.board, st.project, job.taskId, ok);
+  refreshInboxIfOpen();
+}
+
+/* 写后回读核验（抽屉操作）：用最新流程状态核对动作应得的结果；不一致就明确提示，不假装成功 */
+async function verifyOpAfterMath(action, board, project, taskId, polled) {
+  const expect = verifyAfter(action, '');
+  if (expect.ok === null) return;
+  let status = '';
+  const node = polled && NM.get(taskId);
+  if (node) status = node.status;
+  else {
+    try {
+      const d = await invoke('get_flow', { board, project });
+      const n = (d.nodes || []).find(x => x.id === taskId);
+      status = n ? n.status : '';
+    } catch (e) { toast('⚠ 已执行，但回读核验失败：' + msgOf(e)); return; }
+  }
+  const v = verifyAfter(action, status);
+  if (v.ok) toast('已核验：状态 → ' + (STATUS_TEXT_SHORT[status] || status || '未知'));
+  else toast('⚠ 已执行，但读回状态是「' + (STATUS_TEXT_SHORT[status] || status || '读不到') + '」，期望 ' + v.expect + '，请手动核对');
+}
+const STATUS_TEXT_SHORT = { triage: '待分诊', todo: '待办', scheduled: '已排期', ready: '就绪', running: '执行中', blocked: '阻塞', review: '待审', done: '已完成', archived: '已归档' };
+/* 收件箱页开着时，任何写操作成功后都刷新一次（跨看板聚合，和当前看板轮询无关） */
+function refreshInboxIfOpen() {
+  if (typeof document !== 'undefined' && document.body && document.body.dataset.page === 'inbox') loadInbox(true);
 }
 /* 工作区 git 现场区块：异步填充，不阻塞抽屉打开；每次渲染（打开 / 切回概览 / 数据刷新）都重新拉，
    不缓存旧值；无 workspace 不发起调用；出错只在区块内显示说明，不弹错。 */
@@ -2451,7 +2492,16 @@ function bind() {
     if (c) openLiveTask(c.dataset.task);
   });
   const cmdP = $('#pageCommand'); if (cmdP) cmdP.addEventListener('click', cmdClick);
-  const inbP = $('#pageInbox'); if (inbP) inbP.addEventListener('click', inboxClick);
+  const inbP = $('#pageInbox');
+  if (inbP) {
+    inbP.addEventListener('click', inboxClick);
+    inbP.addEventListener('input', inboxInput);
+    inbP.addEventListener('keydown', e => {
+      if (!IB.act || IB.act.busy) return;
+      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); runInboxAct(); }
+      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); IB.act = null; renderInbox(); }
+    });
+  }
   const gst = $('#globalSearchTop'); if (gst) gst.addEventListener('click', openGlobalSearch);
   const ntt = $('#newTaskTop'); if (ntt) ntt.addEventListener('click', openNewTask);
   const adn = $('#advancedDone'); if (adn) adn.addEventListener('click', closeConn);
@@ -4529,10 +4579,144 @@ async function renderCmdPortfolio(force) {
   }
 }
 
-/* 待我处理：阶段 1 只读预览（当前项目待审 / 阻塞），写操作在阶段 2 接入 */
+/* ---------- 待我处理（阶段 2）：跨看板聚合 + 行内写动作 ----------
+ * 数据：invoke('inbox_scan')（只读扫全部看板：待审 / 阻塞 / 疑似卡死 / 僵尸认领）。
+ * 写动作：通过验收 / 打回 / 评论 / 解阻塞 —— 只在本机模式出现，走 task_action（官方 CLI），
+ * 表单 + 二次确认 + 写后回读核验；远程模式退回「当前项目只读预览」。 */
+const IB = { data: null, at: 0, err: '', loading: false, kind: 'all', seq: 0, act: null };
+const IB_KINDS = [
+  ['all', '全部'], ['review', '待审'], ['blocked', '阻塞'], ['stalled', '疑似卡死'], ['orphan', '僵尸认领']
+];
+function ibKindLabel(k) {
+  return { review: '待审', blocked: '阻塞', stalled: '疑似卡死', orphan: '僵尸认领' }[k] || k || '';
+}
+/* 能否跨看板扫描 + 写：只有本机 Tauri 模式；远程 / 浏览器预览走只读兜底 */
+function inboxLocalAllowed() {
+  if (!isTauri) return false;
+  if (CUR_MODE === 'remote') return false;
+  const cb = $('#connBtn');
+  if (cb && cb.classList.contains('remote')) return false;
+  return true;
+}
+async function loadInbox(force) {
+  if (!inboxLocalAllowed()) return;
+  if (IB.loading && !force) return;
+  const seq = ++IB.seq;
+  IB.loading = true; IB.err = '';
+  if (document.body.dataset.page === 'inbox') renderInbox();
+  try {
+    const d = await invoke('inbox_scan', {});
+    if (seq !== IB.seq) return;
+    IB.data = d || { items: [], boards: 0, errors: [], at: 0 };
+    IB.at = Date.now();
+  } catch (e) {
+    if (seq !== IB.seq) return;
+    IB.err = msgOf(e);
+  } finally {
+    if (seq === IB.seq) {
+      IB.loading = false;
+      if (document.body.dataset.page === 'inbox') renderInbox();
+    }
+  }
+}
+function ibWait(it) {
+  const s = Number(it.since) || 0;
+  if (!s) return '';
+  const ms = Date.now() - (s > 1e11 ? s : s * 1000);
+  return ms > 0 ? '已等待 ' + fsDur(ms) : '';
+}
+function ibItemHtml(it) {
+  const w = inboxLocalAllowed();
+  const acts = [];
+  if (w) {
+    if (it.kind === 'review') {
+      acts.push('<button type="button" class="ibbtn pri" data-ia="complete" data-id="' + esc(it.id) + '">通过</button>');
+      acts.push('<button type="button" class="ibbtn" data-ia="request_changes" data-id="' + esc(it.id) + '">打回</button>');
+      acts.push('<button type="button" class="ibbtn" data-ia="comment" data-id="' + esc(it.id) + '">评论</button>');
+    } else if (it.kind === 'blocked') {
+      acts.push('<button type="button" class="ibbtn pri" data-ia="unblock" data-id="' + esc(it.id) + '">解阻塞</button>');
+    }
+  }
+  acts.push('<button type="button" class="ibbtn" data-ia="open" data-id="' + esc(it.id) + '">打开 →</button>');
+  const meta = [
+    it.board + (it.project_name || it.project ? ' / ' + (it.project_name || it.project) : ''),
+    it.assignee ? '负责人 ' + it.assignee : '未分配',
+    ibWait(it),
+    it.workerPid ? 'pid ' + it.workerPid : ''
+  ].filter(Boolean).join(' · ');
+  const reason = String(it.reason || '').replace(/\s+/g, ' ').trim();
+  return '<div class="inbox-item' + (IB.act && IB.act.id === it.id ? ' on' : '') + '" data-row="' + esc(it.id) + '">' +
+    '<span class="ibk ' + esc(it.kind) + '">' + esc(ibKindLabel(it.kind)) + '</span>' +
+    '<span class="ibm"><span class="ibt">' + esc(it.title || it.id) + '</span>' +
+    '<span class="ibs">' + esc(it.id + ' · ' + meta) + '</span>' +
+    (reason ? '<span class="ibr">' + esc(reason) + '</span>' : '') + '</span>' +
+    '<span class="ibacts">' + acts.join('') + '</span></div>';
+}
+function ibActFormHtml() {
+  const a = IB.act;
+  if (!a || !a.item) return '';
+  const lbl = REVIEW_ACTION_LABELS[a.action] || ACTION_LABELS[a.action] || a.action;
+  const d = a.draft || {};
+  let fields = '';
+  if (a.action === 'complete') {
+    fields =
+      '<label class="ibf"><span>验收结论（可选）</span><input id="ibReason" data-ibf="result" type="text" maxlength="500" placeholder="例如：走查 56/56，只读校验通过" value="' + esc(d.result || '') + '" autocomplete="off"></label>' +
+      '<label class="ibf"><span>完成总结（可选）</span><input id="ibSummary" data-ibf="summary" type="text" maxlength="500" placeholder="写进完成记录，一两句人话" value="' + esc(d.summary || '') + '" autocomplete="off"></label>';
+  } else if (a.action === 'request_changes') {
+    fields = '<label class="ibf"><span>打回原因（必填）</span><textarea id="ibReason" data-ibf="reason" rows="2" maxlength="500" placeholder="例如：缺回归 / 验收点没覆盖">' + esc(d.reason || '') + '</textarea></label>';
+  } else if (a.action === 'comment') {
+    fields = '<label class="ibf"><span>评论内容（必填）</span><textarea id="ibReason" data-ibf="text" rows="2" maxlength="500" placeholder="例如：看过了，注意边界条件">' + esc(d.text || '') + '</textarea></label>';
+  } else if (a.action === 'unblock') {
+    fields = '<label class="ibf"><span>解阻塞说明（可选）</span><input id="ibReason" data-ibf="reason" type="text" maxlength="200" placeholder="例如：前置依赖已完成" value="' + esc(d.reason || '') + '" autocomplete="off"></label>';
+  }
+  const res = a.result;
+  const line = res
+    ? '<div class="ibres ' + (res.ok ? 'ok' : 'warn') + '">' + esc(res.text) + '</div>'
+    : (a.err ? '<div class="ibres bad">' + esc(a.err) + '</div>' : '');
+  const btns = res
+    ? '<button type="button" class="btn" data-act="close">关闭</button>'
+    : '<button type="button" class="btn pri" data-act="confirm"' + (a.busy ? ' disabled' : '') + '>' + (a.busy ? '执行中…' : '确认执行') + '</button>' +
+      '<button type="button" class="btn" data-act="cancel"' + (a.busy ? ' disabled' : '') + '>取消</button>';
+  return '<div class="inbox-act" id="inboxAct">' +
+    '<div class="ibah"><b>' + esc(lbl) + '</b><span class="ibaid">' + esc(a.item.id) + '</span><span class="ibat">' + esc(a.item.title || '') + '</span></div>' +
+    '<div class="ibah2">只在本机走 Hermes 官方 CLI（kanban ' + esc(a.action === 'request_changes' ? 'reopen-review' : a.action) + '），执行前二次确认、执行后回读状态核验。</div>' +
+    fields + line +
+    '<div class="ibab">' + btns + '</div></div>';
+}
+function ibFiltered() {
+  const items = (IB.data && IB.data.items) || [];
+  return IB.kind === 'all' ? items : items.filter(i => i.kind === IB.kind);
+}
+function renderInboxLocal() {
+  const el = $('#pageInbox');
+  if (!IB.data && !IB.err && !IB.loading) loadInbox();
+  const all = (IB.data && IB.data.items) || [];
+  const counts = { all: all.length, review: 0, blocked: 0, stalled: 0, orphan: 0 };
+  for (const it of all) counts[it.kind] = (counts[it.kind] || 0) + 1;
+  const shown = ibFiltered();
+  const chips = '<div class="ibtabs">' + IB_KINDS.map(([k, label]) =>
+    '<button type="button" class="ibtab' + (IB.kind === k ? ' on' : '') + '" data-kk="' + k + '">' + label + '<em>' + (counts[k] || 0) + '</em></button>').join('') +
+    '<button type="button" class="ibtab refresh" data-act="refresh" title="重新扫描全部看板（只读）">' + (IB.loading ? '扫描中…' : '刷新') + '</button></div>';
+  let body;
+  if (IB.err) body = '<div class="cmd-card"><div class="cmd-empty">扫描失败：' + esc(IB.err) + '</div></div>';
+  else if (!IB.data) body = '<div class="inbox-note">正在扫描全部看板…</div>';
+  else if (!shown.length) body = '<div class="cmd-card"><div class="cmd-empty">' + (IB.kind === 'all' ? '现在没有待审、阻塞或卡死的任务' : '这一类现在是空的') + '</div></div>';
+  else body = shown.map(ibItemHtml).join('');
+  const errs = (IB.data && IB.data.errors && IB.data.errors.length)
+    ? '<div class="inbox-note">有 ' + IB.data.errors.length + ' 个来源读取失败：' + esc(IB.data.errors.join('；')) + '</div>' : '';
+  el.innerHTML = '<div class="inbox-wrap"><h2>待我处理</h2>' +
+    '<div class="inbox-note">跨 ' + ((IB.data && IB.data.boards) || 0) + ' 个看板扫描：待审 ' + counts.review + ' · 阻塞 ' + counts.blocked +
+    ' · 疑似卡死 ' + counts.stalled + ' · 僵尸认领 ' + counts.orphan + '（不含「偏慢」提示）' +
+    (IB.at ? ' · 扫描于 ' + rel(IB.at) : '') + '<br>写动作（通过验收 / 打回 / 评论 / 解阻塞）只在本机模式出现，走官方 CLI 并回读核验；跨看板打开任务会切到对应看板。</div>' +
+    chips + (IB.act ? ibActFormHtml() : '') +
+    '<div class="inbox-list">' + body + '</div>' + errs + '</div>';
+}
+
+/* 待我处理：远程 / 浏览器预览的只读兜底（当前项目待审 / 阻塞），写操作不出现 */
 function renderInbox() {
   const el = $('#pageInbox');
   if (!el) return;
+  if (inboxLocalAllowed()) { renderInboxLocal(); return; }
   if (!D) {
     el.innerHTML = '<div class="inbox-wrap"><h2>待我处理</h2><div class="inbox-note">正在读取看板数据…</div></div>';
     return;
@@ -4546,7 +4730,7 @@ function renderInbox() {
       '<span class="ibact">查看任务 →</span></button>';
   }).join('');
   el.innerHTML = '<div class="inbox-wrap"><h2>待我处理</h2>' +
-    '<div class="inbox-note">当前项目 ' + m.pendingCount + ' 项需要关注（待审 ' + m.reviewCount + ' · 阻塞/僵尸 ' + m.blockedCount + '）' + (m.alerts.unread ? ' · 未读动态 ' + m.alerts.unread : '') + '<br>阶段 1 仅只读预览：验收通过 / 打回 / 解阻塞 / 改派等写操作与全部看板聚合在阶段 2 开放，入口仍走抽屉与官方 CLI。</div>' +
+    '<div class="inbox-note">当前项目 ' + m.pendingCount + ' 项需要关注（待审 ' + m.reviewCount + ' · 阻塞/僵尸 ' + m.blockedCount + '）' + (m.alerts.unread ? ' · 未读动态 ' + m.alerts.unread : '') + '<br>跨看板聚合与写动作（通过验收 / 打回 / 评论 / 解阻塞）仅本机模式可用；当前为只读预览。</div>' +
     '<div class="inbox-list">' + (items || '<div class="cmd-card"><div class="cmd-empty">当前项目现在没有待审或阻塞任务</div></div>') + '</div>' +
     (m.alerts.unread ? '<div class="cmd-card"><div class="cmd-card-h"><h3>未读动态</h3><button class="cmd-link" data-inbox="__activity">查看动态 →</button></div><div class="cmd-empty" style="text-align:left">有 ' + m.alerts.unread + ' 条未读提醒，动态页查看历史与规则。</div></div>' : '') +
     '</div>';
@@ -4599,12 +4783,97 @@ function cmdClick(e) {
   if (cmd === 'newtask') { openNewTask(); return; }
 }
 
-/* 待我处理：条目点击（阶段 1 只读）→ 定位当前项目任务 / 动态页 */
+/* 待我处理：点击分派（本机模式：筛选 / 行内动作 / 确认面板 / 刷新；只读兜底沿用旧行为） */
 function inboxClick(e) {
-  const t = e.target.closest('[data-inbox]');
-  if (!t) return;
-  if (t.dataset.inbox === '__activity') { navigate('activity'); return; }
-  navigateToTask(t.dataset.inbox);
+  if (!inboxLocalAllowed()) {
+    const t0 = e.target.closest('[data-inbox]');
+    if (!t0) return;
+    if (t0.dataset.inbox === '__activity') { navigate('activity'); return; }
+    navigateToTask(t0.dataset.inbox);
+    return;
+  }
+  const tab = e.target.closest('[data-kk]');
+  if (tab) { IB.kind = tab.dataset.kk; renderInbox(); return; }
+  const act = e.target.closest('[data-act]');
+  if (act) {
+    const a = act.dataset.act;
+    if (a === 'refresh') { loadInbox(true); return; }
+    if (a === 'cancel' || a === 'close') { if (IB.act && !IB.act.busy) { IB.act = null; renderInbox(); } return; }
+    if (a === 'confirm') { runInboxAct(); return; }
+  }
+  const btn = e.target.closest('[data-ia]');
+  if (btn) {
+    const it = ibFind(btn.dataset.id);
+    if (!it) return;
+    if (btn.dataset.ia === 'open') { openInboxItem(it); return; }
+    IB.act = { id: it.id, item: it, action: btn.dataset.ia, draft: {}, busy: false, err: '', result: null };
+    renderInbox();
+    const f = $('#ibReason'); if (f) f.focus();
+    return;
+  }
+  const row = e.target.closest('[data-row]');
+  if (row) {
+    const it = ibFind(row.dataset.row);
+    if (it) openInboxItem(it);
+  }
+}
+function ibFind(id) {
+  return ((IB.data && IB.data.items) || []).find(i => i.id === id) || null;
+}
+/* 收件箱输入绑定（在确认面板里改字）：只更新草稿，不整页重画，避免丢焦点 */
+function inboxInput(e) {
+  const f = e.target.closest('[data-ibf]');
+  if (!f || !IB.act) return;
+  IB.act.draft = IB.act.draft || {};
+  IB.act.draft[f.dataset.ibf] = f.value;
+  if (IB.act.err) { IB.act.err = ''; const er = $('#inboxAct .ibres.bad'); if (er) er.remove(); }
+}
+/* 跨看板/跨项目打开任务：切过去、等流程读回，再定位节点 */
+async function openInboxItem(it) {
+  if (!it) return;
+  try {
+    if (it.board && it.board !== st.board) await switchBoard(it.board);
+    if (it.project && it.project !== st.project) await switchProject(it.project);
+    navigate('tasks');
+    if (D && NM.has(it.id)) { navigateToTask(it.id); return; }
+    await loadFlow(true);
+    if (NM.has(it.id)) navigateToTask(it.id);
+    else toast('任务 ' + it.id + ' 不在当前流程快照里（可能属于其它项目）');
+  } catch (e) {
+    toast('打开失败：' + msgOf(e));
+  }
+}
+/* 执行收件箱行内写动作：校验 → task_action（官方 CLI）→ 回读 get_flow 核验 → 刷新扫描与当前流程 */
+async function runInboxAct() {
+  const a = IB.act;
+  if (!a || a.busy) return;
+  if (!inboxLocalAllowed()) { a.err = '远程模式下只读：写动作只在本机模式可用'; renderInbox(); return; }
+  const v = buildActionPayload(a.action, a.draft || {});
+  if (!v.ok) { a.err = v.error || '填写有误'; renderInbox(); return; }
+  a.busy = true; a.err = ''; renderInbox();
+  let out = '';
+  try {
+    out = await invoke('task_action', { board: a.item.board, taskId: a.item.id, action: a.action, payload: v.payload || {} });
+  } catch (e) {
+    a.busy = false; a.err = msgOf(e); renderInbox(); return;
+  }
+  let status = '', readErr = '';
+  try {
+    const d = await invoke('get_flow', { board: a.item.board, project: a.item.project || st.project });
+    const n = (d.nodes || []).find(x => x.id === a.item.id);
+    status = n ? n.status : '';
+  } catch (e) { readErr = msgOf(e); }
+  const ver = verifyAfter(a.action, status);
+  let text = actionDoneText(a.action, out);
+  let ok = true;
+  if (readErr) { text += '；回读核验失败：' + readErr; ok = false; }
+  else if (ver.ok === false) { text += '；⚠ 回读状态是「' + (STATUS_TEXT_SHORT[status] || status || '读不到') + '」，期望 ' + ver.expect; ok = false; }
+  else if (ver.ok === true) { text += '；已核验：状态 → ' + (STATUS_TEXT_SHORT[status] || status); }
+  a.busy = false; a.result = { ok, text };
+  toast(text);
+  if (st.board === a.item.board && (a.item.project || '') === (st.project || '')) { try { await poll(true); } catch (e) { /* 轮询失败不影响写结果 */ } }
+  await loadInbox(true);
+  renderInbox();
 }
 
 /* 从任意页面跳到任务页并定位节点：先切页、收起其他页面，等画布铺开后再定位 */

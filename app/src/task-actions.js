@@ -104,6 +104,44 @@ export function actionMatrix(node) {
   return ACTION_IDS.map(id => Object.assign({ id, label: ACTION_LABELS[id] }, gateFor(id, node)));
 }
 
+/* 验收区动作（阶段 2：抽屉「待审」区 + 收件箱行内）：契约对应后端 task_action.rs：
+ *   complete        { result?, summary? }   —— 通过验收，任务转 done（绝不带 --force）
+ *   request_changes { reason(必填) }         —— 打回，任务退回待办
+ *   comment         { text(必填) }           —— 纯评论，不改状态
+ * 与上面 7 个基础动作分开列出，避免影响既有 ACTION_IDS 的固定顺序测试。 */
+export const REVIEW_ACTION_IDS = ['complete', 'request_changes', 'comment'];
+
+export const REVIEW_ACTION_LABELS = {
+  complete: '通过验收',
+  request_changes: '打回',
+  comment: '评论'
+};
+
+/* 验收动作可用性（与 gateFor 同形：{ ok, title }） */
+export function gateForReview(action, node) {
+  const n = node || {};
+  const st = n.status ? String(n.status) : '';
+  const text = STATUS_TEXT[st] || st || '未知状态';
+  if (action === 'complete') {
+    if (st === 'review') return YES('通过验收：任务转「已完成」并写摘要（complete）');
+    return NO('只有「待审」能通过验收（当前：' + text + '）');
+  }
+  if (action === 'request_changes') {
+    if (st === 'review') return YES('打回：退回「待办」并写清原因（reopen-review）');
+    return NO('只有「待审」能打回（当前：' + text + '）');
+  }
+  if (action === 'comment') {
+    if (st === 'archived') return NO('已归档：不再支持评论');
+    return YES('评论：只记一条事件，不改状态（comment）');
+  }
+  return NO('未知操作');
+}
+
+/* 抽屉验收区按钮清单（每项带 ok / title） */
+export function reviewActionMatrix(node) {
+  return REVIEW_ACTION_IDS.map(id => Object.assign({ id, label: REVIEW_ACTION_LABELS[id] }, gateForReview(id, node)));
+}
+
 /* ---------- 表单校验 ---------- */
 
 const CTRL_RE = /[\u0000-\u0009\u000b-\u001f\u007f]/;
@@ -250,6 +288,26 @@ export function buildActionPayload(action, draft) {
     }
     case 'archive':
       return { ok: true, payload: {} };
+    case 'complete': {
+      const r = checkReason(d.result, { required: false, label: '验收结论' });
+      if (!r.ok) return r;
+      const s = checkReason(d.summary, { required: false, label: '完成总结' });
+      if (!s.ok) return s;
+      const payload = {};
+      if (r.value) payload.result = r.value;
+      if (s.value) payload.summary = s.value;
+      return { ok: true, payload };
+    }
+    case 'request_changes': {
+      const r = checkReason(d.reason, { required: true, label: '打回原因' });
+      if (!r.ok) return r;
+      return { ok: true, payload: { reason: r.value } };
+    }
+    case 'comment': {
+      const r = checkReason(d.text, { required: true, label: '评论内容' });
+      if (!r.ok) return r;
+      return { ok: true, payload: { text: r.value } };
+    }
     default:
       return { ok: false, error: '未知的操作：' + (a || '(空)') };
   }
@@ -304,14 +362,37 @@ export function confirmText(action, node, payload) {
       return '确认改优先级：' + head + ' ' + priorityDefault(n.priority) + ' → ' + p.value + '（' + priorityText(p.value) + '）？';
     case 'archive':
       return '确认归档：' + head + '？归档后不在默认视图显示（可恢复，不是永久删除）。';
+    case 'complete':
+      return '确认通过验收：' + head + ' → 已完成（done）' +
+        (p.result ? '，结论：' + clip(p.result, 60) : '') +
+        (p.summary ? '，总结：' + clip(p.summary, 60) : '') + '？';
+    case 'request_changes':
+      return '确认打回：' + head + ' → 待办（todo），原因：' + clip(p.reason || '', 60) + '？';
+    case 'comment':
+      return '确认评论：' + head + ' ← ' + clip(p.text || '', 60) + '？';
     default:
       return '确认执行 ' + action + '：' + head + '？';
   }
 }
 
+/* 写后回读核验：动作执行完重新读流程，按动作应得的状态核对。返回 { ok: true|false|null, expect }
+ * ok=null 表示该动作不强制改状态（评论 / 改派 / 改模型 / 改优先级），只报执行成功。 */
+export function verifyAfter(action, status) {
+  const st = String(status == null ? '' : status);
+  switch (action) {
+    case 'complete': return { ok: st === 'done', expect: '已完成（done）' };
+    case 'request_changes': return { ok: ['todo', 'ready', 'scheduled'].includes(st), expect: '待办（todo）' };
+    case 'unblock': return { ok: st !== 'blocked' && st !== 'scheduled', expect: '非阻塞' };
+    case 'promote': return { ok: ['ready', 'running', 'review', 'done'].includes(st), expect: '就绪 / 执行中' };
+    case 'block': return { ok: st === 'blocked', expect: '阻塞（blocked）' };
+    case 'archive': return { ok: st === 'archived', expect: '已归档（archived）' };
+    default: return { ok: null, expect: '' };
+  }
+}
+
 /* 成功提示（toast）：动作名 + 后端返回的 stdout 摘要（压成一行、截断） */
 export function actionDoneText(action, out) {
-  const label = ACTION_LABELS[action] || String(action || '操作');
+  const label = ACTION_LABELS[action] || REVIEW_ACTION_LABELS[action] || String(action || '操作');
   const s = String(out == null ? '' : out).replace(/\s+/g, ' ').trim();
   return '✓ ' + label + ' 成功' + (s ? '：' + clip(s, 110) : '');
 }

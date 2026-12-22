@@ -297,9 +297,40 @@ pub fn build_args(
             a.push("archive".to_string());
             a.push(task_id.to_string());
         }
+        // 验收通过/完成：`complete <id> [--result R] [--summary S]`（绝不传 --force：不覆盖在跑的认领）
+        "complete" => {
+            a.push("complete".to_string());
+            a.push(task_id.to_string());
+            if let Some(r) = opt_reason(payload, "result", "结果说明")? {
+                a.push("--result".to_string());
+                a.push(r);
+            }
+            if let Some(s) = opt_reason(payload, "summary", "完成总结")? {
+                a.push("--summary".to_string());
+                a.push(s);
+            }
+        }
+        // 打回：`reopen-review <id> --reason <reason>`（人工审阅 review 任务打回，回到 ready/todo 并留评论；
+        // CLI 的 `request-changes` 只接受「正在跑的评审 run」，对停在 review 的任务会报 not in an active review run）
+        "request_changes" => {
+            let reason = opt_reason(payload, "reason", "打回原因")?
+                .ok_or_else(|| "打回原因不能为空".to_string())?;
+            a.push("reopen-review".to_string());
+            a.push(task_id.to_string());
+            a.push("--reason".to_string());
+            a.push(reason);
+        }
+        // 评论：`comment <id> <text...>`（纯评论，不改状态）
+        "comment" => {
+            let text = opt_reason(payload, "text", "评论内容")?
+                .ok_or_else(|| "评论内容不能为空".to_string())?;
+            a.push("comment".to_string());
+            a.push(task_id.to_string());
+            a.push(text);
+        }
         other => {
             return Err(format!(
-                "未知的操作：{other}（支持 unblock / block / promote / reassign / set_model / priority / archive）"
+                "未知的操作：{other}（支持 unblock / block / promote / reassign / set_model / priority / archive / complete / request_changes / comment）"
             ));
         }
     }
@@ -782,6 +813,70 @@ mod tests {
     }
 
     #[test]
+    fn complete_request_changes_comment_args() {
+        // 通过（验收）：complete <id> [--result R] [--summary S]，永不带 --force
+        assert_eq!(
+            args(
+                "complete",
+                "flowlens",
+                ID,
+                json!({"result": " 已验收 ", "summary": "测试全绿", "force": true})
+            ),
+            v(&[
+                "kanban",
+                "--board",
+                "flowlens",
+                "complete",
+                ID,
+                "--result",
+                "已验收",
+                "--summary",
+                "测试全绿"
+            ])
+        );
+        assert_eq!(
+            args("complete", "flowlens", ID, json!({})),
+            v(&["kanban", "--board", "flowlens", "complete", ID])
+        );
+        // 打回：必须给原因
+        assert_eq!(
+            args(
+                "request_changes",
+                "flowlens",
+                ID,
+                json!({"reason": " 缺回归 "})
+            ),
+            v(&[
+                "kanban",
+                "--board",
+                "flowlens",
+                "reopen-review",
+                ID,
+                "--reason",
+                "缺回归"
+            ])
+        );
+        let e = build_args("request_changes", "flowlens", ID, &json!({})).unwrap_err();
+        assert!(e.contains("打回原因"), "{e}");
+        let e =
+            build_args("request_changes", "flowlens", ID, &json!({"reason": "-x"})).unwrap_err();
+        assert!(e.contains("不能以 - 开头"), "{e}");
+        // 评论：必须给内容
+        assert_eq!(
+            args("comment", "flowlens", ID, json!({"text": "看过了，没问题"})),
+            v(&[
+                "kanban",
+                "--board",
+                "flowlens",
+                "comment",
+                ID,
+                "看过了，没问题"
+            ])
+        );
+        assert!(build_args("comment", "flowlens", ID, &json!({"text": "  "})).is_err());
+    }
+
+    #[test]
     fn unknown_action_and_bad_inputs() {
         // 未知 action / 空 action
         let e = build_args("reclaim", "flowlens", ID, &json!({})).unwrap_err();
@@ -847,6 +942,12 @@ mod tests {
             ("set_model", json!({"model": "none"})),
             ("priority", json!({"value": 2})),
             ("archive", json!({})),
+            (
+                "complete",
+                json!({"result": "已验收", "summary": "测试全绿"}),
+            ),
+            ("request_changes", json!({"reason": "缺回归"})),
+            ("comment", json!({"text": "看过了"})),
         ];
         let bin = hermes_bin();
         for (action, payload) in cases {

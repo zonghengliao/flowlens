@@ -8,7 +8,8 @@ import {
   REASON_MAX, MODEL_MAX, PROVIDER_MAX, PROFILE_MAX, PRIORITY_MIN, PRIORITY_MAX,
   gateFor, actionMatrix, checkReason, modelOptionValue, decodeModelChoice, modelSelectOptions,
   assigneeChoices, priorityChoices, priorityDefault, buildActionPayload, clip, kindLabel,
-  priorityText, confirmText, actionDoneText
+  priorityText, confirmText, actionDoneText,
+  REVIEW_ACTION_IDS, REVIEW_ACTION_LABELS, gateForReview, reviewActionMatrix, verifyAfter
 } from '../src/task-actions.js';
 
 const node = (over = {}) => Object.assign({
@@ -415,4 +416,83 @@ test('后端契约：lib.rs 注册了 task_action 且仅本机模式放行；7 �
   const lib = fs.readFileSync(new URL('../src-tauri/src/lib.rs', import.meta.url), 'utf8');
   assert.ok(lib.includes('fn task_action('));
   assert.ok(lib.includes('仅本机模式支持写入'), '远程模式要拒绝写入');
+});
+
+/* ---------- 阶段 2：验收区动作（complete / request_changes / comment） ---------- */
+
+test('验收动作：3 个 id 固定，标签齐全，与原 7 个基础动作不交集', () => {
+  assert.deepEqual(REVIEW_ACTION_IDS, ['complete', 'request_changes', 'comment']);
+  for (const id of REVIEW_ACTION_IDS) assert.equal(typeof REVIEW_ACTION_LABELS[id], 'string');
+  for (const id of REVIEW_ACTION_IDS) assert.ok(!ACTION_IDS.includes(id), '不要混进 ACTION_IDS 固定顺序：' + id);
+  assert.equal(REVIEW_ACTION_LABELS.complete, '通过验收');
+  assert.equal(REVIEW_ACTION_LABELS.request_changes, '打回');
+  assert.equal(REVIEW_ACTION_LABELS.comment, '评论');
+});
+
+test('验收门禁：通过/打回只在待审开放，评论不开放给已归档', () => {
+  assert.equal(gateForReview('complete', node({ status: 'review' })).ok, true);
+  assert.equal(gateForReview('request_changes', node({ status: 'review' })).ok, true);
+  for (const st of ['todo', 'ready', 'running', 'blocked', 'done', 'archived']) {
+    assert.equal(gateForReview('complete', node({ status: st })).ok, false, 'complete 不该开放给 ' + st);
+    assert.equal(gateForReview('request_changes', node({ status: st })).ok, false, 'request_changes 不该开放给 ' + st);
+  }
+  assert.equal(gateForReview('comment', node({ status: 'review' })).ok, true);
+  assert.equal(gateForReview('comment', node({ status: 'done' })).ok, true);
+  assert.equal(gateForReview('comment', node({ status: 'archived' })).ok, false);
+  const mReview = reviewActionMatrix(node({ status: 'review' }));
+  assert.equal(mReview.length, 3);
+  assert.ok(mReview.every(a => a.ok && typeof a.title === 'string' && a.title.length > 0));
+  const mTodo = reviewActionMatrix(node({ status: 'todo' }));
+  assert.equal(mTodo.find(a => a.id === 'complete').ok, false);
+  assert.equal(mTodo.find(a => a.id === 'request_changes').ok, false);
+  assert.equal(mTodo.find(a => a.id === 'comment').ok, true, '评论不挑待审状态');
+});
+
+test('验收载荷：complete 只要非空字段、打回/评论必填且 trim、超长被截断', () => {
+  let r = buildActionPayload('complete', { result: '  走查全绿  ', summary: '  两句话  ', force: true });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.payload, { result: '走查全绿', summary: '两句话' });
+  assert.equal('force' in r.payload, false, '绝不把 force 交给后端');
+  assert.deepEqual(buildActionPayload('complete', {}).payload, {}, '两个字段都可选，空就不带');
+  r = buildActionPayload('request_changes', { reason: '  缺回归  ', force: true });
+  assert.deepEqual(r.payload, { reason: '缺回归' });
+  assert.equal('force' in r.payload, false);
+  assert.equal(buildActionPayload('request_changes', {}).ok, false, '打回必须给原因');
+  assert.equal(buildActionPayload('request_changes', { reason: '   ' }).ok, false, '纯空白不算');
+  r = buildActionPayload('comment', { text: ' 看过  ' });
+  assert.deepEqual(r.payload, { text: '看过' });
+  assert.equal(buildActionPayload('comment', { text: '' }).ok, false, '评论不能空');
+  assert.equal(buildActionPayload('comment', { text: 'x'.repeat(REASON_MAX + 50) }).ok, false, '超长要拒绝，不悄悄截断');
+});
+
+test('验收确认文案：三个动作都写明对象与去向', () => {
+  const n = node({ id: 't_1', title: '【FlowLens】某任务', status: 'review' });
+  assert.match(confirmText('complete', n, { result: '通过', summary: '绿' }), /已完成/);
+  assert.match(confirmText('request_changes', n, { reason: '缺回归' }), /打回.*待办.*缺回归/);
+  assert.match(confirmText('comment', n, { text: '看过了' }), /评论.*看过了/);
+  assert.match(actionDoneText('complete', 'x'), /通过验收/);
+  assert.match(actionDoneText('request_changes', 'x'), /打回/);
+  assert.match(actionDoneText('comment', 'x'), /评论/);
+});
+
+test('写后回读核验：按动作核对状态，非状态动作返回 null', () => {
+  assert.equal(verifyAfter('complete', 'done').ok, true);
+  assert.equal(verifyAfter('complete', 'review').ok, false);
+  assert.equal(verifyAfter('request_changes', 'todo').ok, true);
+  assert.equal(verifyAfter('request_changes', 'review').ok, false);
+  assert.equal(verifyAfter('unblock', 'todo').ok, true);
+  assert.equal(verifyAfter('unblock', 'blocked').ok, false);
+  assert.equal(verifyAfter('block', 'blocked').ok, true);
+  assert.equal(verifyAfter('archive', 'archived').ok, true);
+  for (const a of ['comment', 'reassign', 'set_model', 'priority']) assert.equal(verifyAfter(a, '').ok, null, a);
+  assert.ok(verifyAfter('complete', '').expect.includes('done'));
+});
+
+test('后端契约（阶段 2）：task_action.rs 有 complete / request_changes / comment 分支，且 complete 不带 --force', () => {
+  const rs = fs.readFileSync(new URL('../src-tauri/src/task_action.rs', import.meta.url), 'utf8');
+  for (const a of REVIEW_ACTION_IDS) assert.ok(rs.includes('"' + a + '" =>'), 'task_action.rs 缺少分支：' + a);
+  assert.ok(rs.includes('"--result"') && rs.includes('"--summary"'), 'complete 要带 --result / --summary');
+  assert.ok(rs.includes('"reopen-review"'), '打回映射到 CLI 的 reopen-review 子命令（人工审阅打回）');
+  assert.ok(rs.includes('"--reason"'), '打回原因走 --reason 选项');
+  assert.ok(!rs.includes('"--force"'), 'task_action.rs 里不该有 --force 开关');
 });

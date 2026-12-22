@@ -15,7 +15,7 @@
     <button type="button" class="navitem on" id="navCommand" data-page="command" title="指挥中心"><span class="ni" aria-hidden="true">⌂</span><span class="nl">指挥中心</span></button>
     <button type="button" class="navitem" id="navTasks" data-page="tasks" title="任务：流程图 / 时间线 / 表格"><span class="ni" aria-hidden="true">◈</span><span class="nl">任务</span></button>
     <button type="button" class="navitem" id="agentBtn" data-page="agents" title="Agent 架构与会话（A / L）"><span class="ni" aria-hidden="true">✦</span><span class="nl">Agent</span></button>
-    <button type="button" class="navitem" id="navInbox" data-page="inbox" title="待我处理（只读预览）"><span class="ni" aria-hidden="true">◎</span><span class="nl">待我处理</span><span class="nb" id="navInboxBadge" hidden>0</span></button>
+    <button type="button" class="navitem" id="navInbox" data-page="inbox" title="待我处理"><span class="ni" aria-hidden="true">◎</span><span class="nl">待我处理</span><span class="nb" id="navInboxBadge" hidden>0</span></button>
     <button type="button" class="navitem" id="navInsights" data-page="insights" title="洞察：体检 / 趋势 / 费用 / 指纹（I）"><span class="ni" aria-hidden="true">◔</span><span class="nl">洞察</span></button>
     <button type="button" class="navitem" id="alertBtn" data-page="activity" title="动态与提醒（N）"><span class="ni" aria-hidden="true">◉</span><span class="nl">动态</span><span class="nb" id="alertCnt" hidden>0</span></button>
   </nav>
@@ -476,7 +476,7 @@
         <div class="krow"><kbd>执行流</kbd><span>运行中任务卡片下方显示实时执行流末尾 5 条；僵尸认领不显示</span></div>
         <div class="krow"><kbd>连接</kbd><span>右上角「本地 / 远程」可切换数据源；远程只走 HTTP API，令牌仅存本地 600 权限文件</span></div>
         <div class="krow"><kbd>灵动岛</kbd><span>顶栏「灵动岛」切换为置顶悬浮小窗，可拖动到任意位置</span></div>
-        <div class="krow"><kbd>待我处理</kbd><span>侧栏「待我处理」（只读预览）：列出待审批 / 被阻塞 / 疑似卡死的条目，点条目直达任务抽屉；通过 / 打回 / 解阻塞等写动作尚未开放</span></div>
+        <div class="krow"><kbd>待我处理</kbd><span>侧栏「待我处理」：跨看板汇总待审 / 阻塞 / 疑似卡死 / 僵尸认领，可筛选；本机模式支持行内写动作（通过验收 / 打回 / 评论），走 Hermes 官方 CLI、二次确认、执行后回读核验；远程模式仍只读，点条目直达任务</span></div>
         <div class="krow"><kbd>查询台</kbd><span>只读查询台入口在 设置 → 高级（仅本机模式）</span></div>
         <div class="krow"><kbd>新建任务</kbd><span>筛选栏「＋ 新建任务」：标题必填，可选负责人 / 项目 / 说明；提交时调用本机 Hermes 官方 kanban 命令写入并自动定位新节点。仅本地模式可用，远程模式只读</span></div>
       </div>

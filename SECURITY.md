@@ -76,3 +76,15 @@ You can expect an initial reply within a few days. Please give us a reasonable w
 - 进入指挥中心默认复位为「当前项目」范围；只有显式「项目总览」（`O`）才读跨项目聚合。
 - 远程模式仍只读；既有写入口（新建任务 / 抽屉操作 / 画布连线 / 告警外发 / AI 诊断 / AI 周报）位置或文案可能变了，权限口径（仅本机模式）不变。
 - 只读不写库机械校验：`app/e2e/readonly-check.mjs` 把 `~/.hermes/kanban/` 复制到临时 `FLOWLENS_HOME`，回放走查记录的真实桥接调用（`bridge-calls.json`）后比对 4,683 个文件的 sha256 / size / mtime 全部一致，`kanban.db` 与 `-wal` 逐字节未变；SQLite `-shm` 是共享内存读缓存，只记录不判定。回放中 4 条未执行命令（`plugin:event|listen` ×3 属 e2e 桥未实现的事件订阅、`diagnose_task` ×1 属写/模型类）不涉及任何数据写入。
+
+## 指挥中心阶段 2 第一批（2026-12-22）收件箱写动作 · 仅本机模式
+
+- 收件箱跨看板汇总（`inbox_scan`）：只读各看板 `kanban.db`，复用卡死雷达判定，只收 `review` / `blocked` / `stalled` / `orphan`；`slow` 只是偏慢提示，不进「待我处理」；不写任何数据、不发网络请求。
+- 写动作只在本机模式出现，全部经 Hermes 官方 CLI（argv 数组、不经 shell、不直连改库）：
+  - 通过验收：`hermes kanban complete <id> [--result R] [--summary S]`，绝不传 `--force`（不覆盖在跑的认领）；
+  - 打回：`hermes kanban reopen-review <id> --reason <原因>`。注：CLI 的 `request-changes` 只接受「正在跑的评审 run」，对停在 `review` 的任务会报 `not in an active review run`，故人工打回映射为 `reopen-review`（回到 ready/todo 并写 `CHANGES REQUESTED: <原因>` 评论）；
+  - 评论：`hermes kanban comment <id> <文本>`（不改状态）。
+- 前端调用前校验：打回原因、评论内容必填，纯空白/超长直接拒绝不截断；动作执行前二次确认；执行后轮询 + `get_flow` 回读状态核验，不一致时明确提示不假报成功；沿用既有本机写入审计（设置 → 审计，含动作与任务号）。
+- 远程模式（远程 HTTP API）与浏览器预览下收件箱保持只读：不显示行内写按钮，点条目只跳任务详情。
+- 只读机械校验重跑（2026-12-22，阶段 2 走查产物）：回放 176 条桥接调用（172 成功、4 条未执行：`plugin:event|listen` ×3、`diagnose_task` ×1），`~/.hermes/kanban/` 4,683 个文件 sha256 / size / mtime 全部一致、`diff: []`；`kanban.db` 与 `-wal` 逐字节未变，`-shm` 只记录不判定。
+- 前端单测 410 / 410；Rust lib 193 passed / 0 failed / 3 ignored；走查 56 / 56、consoleErrors 0、桥接调用 176。

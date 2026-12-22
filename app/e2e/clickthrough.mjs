@@ -1317,7 +1317,7 @@ await step('Agent 架构视图（FlowLens-61）：打开 → 架构图/团队/�
   return { nodes: v.nodes, teams: v.teams, feed: v.feed };
 });
 
-await step('指挥中心 · 区块跳转 + 收件箱页（阶段 1 只读）', async () => {
+await step('指挥中心 · 区块跳转 + 收件箱页（阶段 2：跨看板扫描 + 行内确认面板）', async () => {
   await click('#navCommand');
   await page.waitForSelector('#pageCommand:not([hidden]) .cmd-card', { timeout: 8000 });
   await page.waitForFunction(() => document.querySelectorAll('#pageCommand .cmd-card').length >= 4, null, { timeout: 15000 });
@@ -1325,8 +1325,9 @@ await step('指挥中心 · 区块跳转 + 收件箱页（阶段 1 只读）', a
   await page.waitForSelector('#pageInbox:not([hidden])', { timeout: 6000 });
   await page.waitForFunction(() => {
     const p = document.querySelector('#pageInbox');
-    return p && p.innerText.includes('待我处理') && !p.innerText.includes('正在读取');
-  }, null, { timeout: 10000 });
+    return p && p.innerText.includes('待我处理') && !p.innerText.includes('正在读取') && !p.innerText.includes('正在扫描')
+      && (p.querySelector('.ibtabs') || p.querySelector('.inbox-item'));
+  }, null, { timeout: 15000 });
   const inb = await page.evaluate(() => {
     const p = document.querySelector('#pageInbox');
     const cur = document.querySelector('#sidebar .navitem.on');
@@ -1335,19 +1336,44 @@ await step('指挥中心 · 区块跳转 + 收件箱页（阶段 1 只读）', a
       page: document.body.dataset.page || '',
       cur: cur ? (cur.id || '') : '',
       items: p.querySelectorAll('.inbox-item').length,
-      note: note ? note.innerText.replace(/\s+/g, ' ').slice(0, 80) : '',
+      tabs: p.querySelectorAll('.ibtabs .ibtab').length,
+      chips: Array.from(p.querySelectorAll('.ibtabs .ibtab[data-kk]')).map(b => b.dataset.kk),
+      hasReviewBtn: !!p.querySelector('[data-ia="request_changes"]'),
+      note: note ? note.innerText.replace(/\s+/g, ' ').slice(0, 120) : '',
     };
   });
   must(inb.page === 'inbox' && inb.cur === 'navInbox', '没进收件箱页或侧栏没高亮：' + JSON.stringify(inb));
-  must(inb.note.includes('阶段 1') && inb.note.includes('只读'), '收件箱缺阶段 1 只读说明：' + inb.note);
+  must(inb.tabs >= 6 && inb.chips.includes('review') && inb.chips.includes('blocked') && inb.chips.includes('stalled') && inb.chips.includes('orphan'),
+    '收件箱筛选条不全：' + JSON.stringify(inb));
+  must(inb.note.includes('个看板扫描') && inb.note.includes('官方 CLI'), '收件箱缺跨看板 / CLI 说明：' + inb.note);
   await shot('00b-inbox');
-  if (inb.items > 0) {
-    await page.click('#pageInbox .inbox-item');
-    await page.waitForSelector('#pageTasks:not([hidden])', { timeout: 6000 });
-    await page.waitForSelector('#drawer.open', { timeout: 8000 });
-    await click('#dClose');
-    await page.waitForFunction(() => !document.querySelector('#drawer').classList.contains('open'), null, { timeout: 5000 });
+  /* 筛选切换：点「待审」再回到「全部」，轻量、不触发写动作 */
+  await click('#pageInbox .ibtabs .ibtab[data-kk="review"]');
+  await page.waitForFunction(() => {
+    const b = document.querySelector('#pageInbox .ibtabs .ibtab.on');
+    return b && b.dataset.kk === 'review';
+  }, null, { timeout: 4000 });
+  if (inb.hasReviewBtn) {
+    /* 打回（缺原因）→ 确认面板出现；空原因点确认必须拦在本地（有错误提示），不调 CLI */
+    await click('#pageInbox [data-ia="request_changes"]');
+    await page.waitForSelector('#inboxAct', { timeout: 5000 });
+    const panel = await page.evaluate(() => {
+      const a = document.querySelector('#inboxAct');
+      return { text: a.innerText.replace(/\s+/g, ' '), hasInput: !!a.querySelector('[data-ibf="reason"]'), hasConfirm: !!a.querySelector('[data-act="confirm"]') };
+    });
+    must(panel.hasInput && panel.hasConfirm && panel.text.includes('打回原因'), '打回确认面板不完整：' + JSON.stringify(panel));
+    await click('#inboxAct [data-act="confirm"]');
+    await page.waitForSelector('#inboxAct .ibres.bad', { timeout: 5000 });
+    const err = await page.evaluate(() => (document.querySelector('#inboxAct .ibres.bad') || {}).innerText || '');
+    must(/原因|必填|不能为空/.test(err), '空原因确认没拦住：' + err);
+    await click('#inboxAct [data-act="cancel"]');
+    await page.waitForFunction(() => !document.querySelector('#inboxAct'), null, { timeout: 4000 });
   }
+  await click('#pageInbox .ibtabs .ibtab[data-kk="all"]');
+  await page.waitForFunction(() => {
+    const b = document.querySelector('#pageInbox .ibtabs .ibtab.on');
+    return b && b.dataset.kk === 'all';
+  }, null, { timeout: 4000 });
   await click('#navCommand');
   await page.waitForSelector('#pageCommand:not([hidden]) .cmd-card', { timeout: 8000 });
   await click('#pageCommand [data-cmd="page"][data-page="agents"]');
@@ -1358,7 +1384,7 @@ await step('指挥中心 · 区块跳转 + 收件箱页（阶段 1 只读）', a
   await page.waitForFunction(() => document.querySelector('#agentPage').hidden && !document.body.classList.contains('ag-lock'), null, { timeout: 5000 });
   await click('#navTasks');
   await page.waitForSelector('#pageTasks:not([hidden])', { timeout: 5000 });
-  return { inboxItems: inb.items, note: inb.note, ag };
+  return { inboxItems: inb.items, tabs: inb.tabs, note: inb.note, ag };
 });
 
 await step('布局：1200 宽自动收起侧栏 + 无横向溢出；1560×940 深/浅主题截图', async () => {
