@@ -279,28 +279,14 @@ function usageNum(v) {
   return Number.isFinite(n) ? n : 0;
 }
 
-// 去掉小数尾部的 0：'1.00' -> '1'，'1.50' -> '1.5'，'12.3' 不变
-function trimZeros(s) {
-  if (s.indexOf('.') < 0) return s;
-  return s.replace(/0+$/, '').replace(/\.$/, '');
-}
-
 /**
- * token 紧凑写法：小于 1000 原样显示，1000 以上按 12.3k / 1.23M / 1.1B 缩写。
- * 非法输入按 0 处理，返回 '0'。
+ * token 完整数值显示：千分位分隔的完整整数（1,234,567），不做 k / M / B 缩写。
+ * 非法输入与负数按 0 处理，小数四舍五入到整数。
  */
 export function fmtTokens(v) {
   const n = usageNum(v);
   if (n <= 0) return '0';
-  const units = [[1e9, 'B'], [1e6, 'M'], [1e3, 'k']];
-  for (const [base, suffix] of units) {
-    if (n >= base) {
-      const x = n / base;
-      const s = x >= 100 ? x.toFixed(0) : (x >= 10 ? x.toFixed(1) : x.toFixed(2));
-      return trimZeros(s) + suffix;
-    }
-  }
-  return String(Math.round(n));
+  return String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 }
 
 /**

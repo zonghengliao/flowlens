@@ -99,19 +99,24 @@ test('aggregateUsage：总计等于各模型分组之和', () => {
 
 /* ---------- 格式化 ---------- */
 
-test('fmtTokens：千分位/紧凑写法（12.3k、1.23M）', () => {
+test('fmtTokens：完整数值 + 千分位，不缩写为 k / M / B', () => {
   assert.equal(fmtTokens(0), '0');
   assert.equal(fmtTokens(null), '0');
   assert.equal(fmtTokens(undefined), '0');
   assert.equal(fmtTokens(-5), '0');
   assert.equal(fmtTokens(999), '999');
-  assert.equal(fmtTokens(1000), '1k');
-  assert.equal(fmtTokens(1500), '1.5k');
-  assert.equal(fmtTokens(12300), '12.3k');
-  assert.equal(fmtTokens(123456), '123k');
-  assert.equal(fmtTokens(1234567), '1.23M');
-  assert.equal(fmtTokens(12345678), '12.3M');
-  assert.equal(fmtTokens(1100000000), '1.1B');
+  assert.equal(fmtTokens(1000), '1,000');
+  assert.equal(fmtTokens(1500), '1,500');
+  assert.equal(fmtTokens(12300), '12,300');
+  assert.equal(fmtTokens(123456), '123,456');
+  assert.equal(fmtTokens(1234567), '1,234,567');
+  assert.equal(fmtTokens(12345678), '12,345,678');
+  assert.equal(fmtTokens(1100000000), '1,100,000,000');
+  assert.equal(fmtTokens(56230410), '56,230,410');
+  assert.equal(fmtTokens(218556548), '218,556,548');
+  assert.equal(fmtTokens(1234.6), '1,235');
+  assert.equal(fmtTokens('abc'), '0');
+  assert.ok(!/[kKMB]$/.test(fmtTokens(9876543210)), '不得出现 k/M/B 缩写');
 });
 
 test('fmtCost：默认 4 位小数，非法输入按 0', () => {

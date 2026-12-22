@@ -8,11 +8,11 @@ export function fmtUsd(v) {
   return '$' + n.toFixed(4);
 }
 
+// token 完整数值显示：千分位分隔的完整整数，不做 k / M 缩写；负数与非法输入按 0。
 export function fmtTok(n) {
   const v = Number(n) || 0;
-  if (v >= 1e6) return (v / 1e6).toFixed(2) + 'M';
-  if (v >= 1e3) return (v / 1e3).toFixed(1) + 'k';
-  return String(v);
+  if (v <= 0) return '0';
+  return String(Math.round(v)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 }
 
 export function costDimRows(report, dim) {

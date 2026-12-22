@@ -3929,7 +3929,7 @@ async function submitAgentTask(show) {
     if (rp.created) toast('已新建项目「' + rp.name + '」');
     const r = await invoke('agent_create_task', { board: st.board, instruction, model, provider, assignees, projects: projectsRef, defaultAssignee, defaultProject: rp.id || null });
     const secs = (r.elapsedMs / 1000).toFixed(1);
-    const extra = [r.model, secs + ' 秒', r.totalTokens ? (Math.round(r.totalTokens / 100) / 10) + 'K tokens' : null].filter(Boolean).join(' · ');
+    const extra = [r.model, secs + ' 秒', r.totalTokens ? fmtTokens(r.totalTokens) + ' tokens' : null].filter(Boolean).join(' · ');
     show('ok', '✓ 已创建 ' + r.id + ' · ' + (r.title || '') + ' · 状态 ' + r.status + (r.assignee ? ' · 负责人 ' + r.assignee : '') + (rp.created ? ' · 已新建项目「' + rp.name + '」' : '') + '（' + extra + '）');
     newBusy = false; go.disabled = false; go.textContent = goLabel();
     toast('已创建任务 ' + r.id);

@@ -28,8 +28,10 @@ test('fmtUsd / fmtTok 边界', () => {
   assert.equal(fmtUsd(0.00001), '$0');
   assert.equal(fmtUsd(0.125), '$0.1250');
   assert.equal(fmtTok(999), '999');
-  assert.equal(fmtTok(1500), '1.5k');
-  assert.equal(fmtTok(2340000), '2.34M');
+  assert.equal(fmtTok(1500), '1,500');
+  assert.equal(fmtTok(2340000), '2,340,000');
+  assert.equal(fmtTok(-5), '0');
+  assert.equal(fmtTok('abc'), '0');
 });
 
 test('各维求和 = 合计（成本/会话/token）', () => {

@@ -1443,15 +1443,25 @@ await step('指挥中心 · 近 7 天活动：任务量 / 消耗 tokens 标签�
   const tok = await page.evaluate(() => {
     const bars = Array.from(document.querySelectorAll('#pageCommand .cmd-days .cmd-day .cmd-bars i.tok'));
     const foot = document.querySelector('#pageCommand .cmd-dayfoot');
+    const kpi = document.querySelector('#pageCommand .cmd-kpi.cost .cmd-kpi-v');
+    const dayEls = Array.from(document.querySelectorAll('#pageCommand .cmd-days .cmd-day'));
     return {
       on: (document.querySelector('#pageCommand .cmd-tabs .cmd-atab.on') || {}).dataset.tab || '',
       bars: bars.length,
       maxH: Math.max(...bars.map(b => parseFloat(b.style.height) || 0)),
-      foot: foot ? foot.innerText.replace(/\s+/g, ' ').trim() : ''
+      foot: foot ? foot.innerText.replace(/\s+/g, ' ').trim() : '',
+      titles: dayEls.map(el => el.getAttribute('title') || ''),
+      footClipped: foot ? foot.scrollWidth > foot.clientWidth + 1 : false,
+      kpiClipped: kpi ? kpi.scrollWidth > kpi.clientWidth + 1 : false,
+      kpiText: kpi ? kpi.innerText.trim() : ''
     };
   });
   must(tok.on === 'tokens' && tok.bars === 7 && tok.maxH > 0, 'tokens 柱状图没画出来：' + JSON.stringify(tok));
   must(tok.foot.includes('近 7 天合计') && tok.foot.includes('tokens') && tok.foot.includes('缓存读'), 'tokens 合计/缓存说明缺失：' + tok.foot);
+  const tokText = [tok.foot, tok.kpiText].concat(tok.titles).join(' ');
+  must(!/\d(?:\.\d+)?\s?[KMB]\b/.test(tokText), 'tokens 用了 k/M/B 缩写：' + tokText);
+  must(!/\d{4,}/.test([tok.foot, tok.kpiText].concat(tok.titles).join(' ')), 'tokens 没按完整数值显示（缺千分位）：' + tokText);
+  must(!tok.footClipped && !tok.kpiClipped, 'tokens 完整数值被截断：' + JSON.stringify({ foot: tok.footClipped, kpi: tok.kpiClipped, kpiText: tok.kpiText }));
   await click('#pageCommand .cmd-tabs .cmd-atab[data-tab="tasks"]');
   await page.waitForFunction(() => document.querySelectorAll('#pageCommand .cmd-days .cmd-day .cmd-bars i.made').length === 7, null, { timeout: 8000 });
   return { tabs: tabs.labels, tokenBars: tok.bars, foot: tok.foot };

@@ -100,8 +100,8 @@ html[data-theme="dark"] .cmd-hero .btn.primary:hover{background:#C9D4DB;border-c
 .cmd-kpi.static{cursor:default}
 .cmd-kpi-l{display:inline-flex;align-items:center;gap:6px;font-size:11px;color:var(--text-3);font-weight:500;letter-spacing:.01em}
 .cmd-kpi-l::before{content:"";width:5px;height:5px;border-radius:50%;background:var(--kc);flex:none}
-.cmd-kpi-v{font-size:26px;line-height:1.05;font-weight:680;font-variant-numeric:tabular-nums;letter-spacing:-.02em;color:var(--text);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.cmd-kpi-s{font-size:11px;color:var(--text-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.cmd-kpi-v{font-size:clamp(18px,1.9vw,26px);line-height:1.12;font-weight:680;font-variant-numeric:tabular-nums;letter-spacing:-.02em;color:var(--text);max-width:100%;overflow-wrap:anywhere;white-space:normal}
+.cmd-kpi-s{font-size:11px;color:var(--text-3);white-space:normal;overflow-wrap:anywhere;line-height:1.35;max-width:100%}
 .cmd-kpi.ok{--kc:var(--st-done)}
 .cmd-kpi.run{--kc:var(--st-running)}
 .cmd-kpi.pend{--kc:var(--st-review)}
@@ -115,8 +115,8 @@ html[data-theme="dark"] .cmd-hero .btn.primary:hover{background:#C9D4DB;border-c
 .cmd-tile:hover{background:color-mix(in srgb,var(--text) 2.5%,var(--panel))}
 .cmd-tile.static{cursor:default}
 .cmd-tile label{font-size:11px;color:var(--text-3);display:flex;align-items:center;gap:5px;font-weight:500}
-.cmd-tile b{font-size:23px;line-height:1.15;font-weight:680;font-variant-numeric:tabular-nums;letter-spacing:-.02em;color:var(--text)}
-.cmd-tile small{font-size:11px;color:var(--text-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cmd-tile b{font-size:23px;line-height:1.15;font-weight:680;font-variant-numeric:tabular-nums;letter-spacing:-.02em;color:var(--text);overflow-wrap:anywhere}
+.cmd-tile small{font-size:11px;color:var(--text-3);white-space:normal;overflow-wrap:anywhere;line-height:1.4}
 .cmd-tile .cmd-dot{width:6px;height:6px;border-radius:50%;background:var(--c,var(--text-3))}
 .cmd-tile.done b,.cmd-tile.run b,.cmd-tile.rev b,.cmd-tile.blk b{color:var(--text)}
 .cmd-grid{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,.85fr);gap:16px}
