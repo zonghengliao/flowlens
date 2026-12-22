@@ -300,3 +300,47 @@ html[data-theme="dark"] .page-shell .btn.primary,html[data-theme="dark"] .inbox-
   .taskbar .fb-query .search{flex:1 1 160px}
   .taskbar .fb-tools{flex-wrap:wrap}
 }
+
+/* ---------- 全站背景（固定小点点 + 星座连线，复用任务页绘制） ---------- */
+.app{position:relative;z-index:1}
+#siteBgfx.page-bgfx{position:fixed;left:var(--sbw);top:54px;right:0;bottom:0;z-index:0;pointer-events:none;overflow:hidden}
+#siteBgfx::before{content:"";position:absolute;inset:0;background-image:radial-gradient(var(--dot) 1px,transparent 1.25px);background-size:22px 22px}
+#siteBgfx canvas{position:absolute;inset:0;width:100%;height:100%;display:block;pointer-events:none}
+#pageCommand,#pageInbox{background:transparent}
+.agent-page{background:transparent}
+.modal-mask.page-shell{background:transparent}
+.page-shell > .modal{background:transparent}
+@media (prefers-reduced-motion:reduce){#siteBgfx canvas{display:none}}
+
+/* ---------- 现在该做什么（调度建议） ---------- */
+.cmd-advice .cmd-card-h{margin-bottom:8px}
+.cmd-advice-list{display:flex;flex-direction:column;gap:4px}
+.adv-row{display:flex;align-items:center;gap:9px;width:100%;padding:8px 10px;border:1px solid var(--border);border-radius:10px;background:var(--panel);text-align:left;font:inherit;color:var(--text);cursor:pointer}
+.adv-row:hover{border-color:var(--border-2);background:var(--subtle)}
+.adv-row.static{cursor:default;background:transparent;border-color:transparent;padding-left:10px}
+.adv-row.static:hover{background:transparent;border-color:transparent}
+.adv-pri{font-size:10px;font-weight:700;padding:2px 6px;border-radius:6px;background:var(--subtle-2);color:var(--text-2);flex:none;font-variant-numeric:tabular-nums}
+.adv-pri.p-P0{background:color-mix(in srgb,var(--st-blocked) 18%,transparent);color:var(--st-blocked-ink)}
+.adv-tag{font-size:10.5px;color:var(--text-3);flex:none;min-width:44px}
+.adv-text{font-size:12.5px;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.adv-id{font-size:10.5px;color:var(--text-3);font-variant-numeric:tabular-nums;flex:none}
+.cmd-advice-foot{margin-top:8px;font-size:11px;color:var(--text-3)}
+
+/* ---------- 证据包页签 ---------- */
+.evwrap{display:flex;flex-direction:column;gap:10px}
+.evhead{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.evhead b{display:block;font-size:13px}
+.evhead span{display:block;font-size:11.5px;color:var(--text-3);margin-top:2px}
+.evacts{display:flex;gap:6px;flex-wrap:wrap}
+.evloading,.evhint{font-size:11.5px;color:var(--text-3)}
+.everr{font-size:12px;color:var(--st-blocked-ink);padding:8px 10px;border:1px solid var(--border);border-radius:10px;background:var(--subtle)}
+.evpreview{margin:0;padding:12px 14px;border:1px solid var(--border);border-radius:12px;background:var(--panel);font:11.5px/1.65 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;word-break:break-word;max-height:60vh;overflow:auto}
+
+/* ---------- 踩坑草稿弹窗 ---------- */
+.modal.pit{width:min(880px,94vw);max-height:88vh}
+.modal.pit .mb{display:flex;flex-direction:column;gap:10px}
+.pithint{font-size:11.5px;color:var(--text-3)}
+.pitedit{width:100%;min-height:48vh;flex:1;resize:vertical;padding:12px 14px;border:1px solid var(--border);border-radius:12px;background:var(--panel);color:var(--text);font:12px/1.65 ui-monospace,SFMono-Regular,Menlo,monospace;outline:none}
+.pitedit:focus{border-color:var(--brand)}
+.piterr{font-size:11.5px;color:var(--st-blocked-ink)}
+.pitstatus{font-size:11.5px;color:var(--text-3)}

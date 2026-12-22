@@ -248,7 +248,9 @@ test('main.js：只有用户点按钮才 invoke(ai_summary)；busy 防重入、�
   const js = mainSrc();
   const block = aiBlock(js);
   const hits = codeOnly(js).split("invoke('ai_summary'").length - 1;
-  assert.equal(hits, 2, "invoke('ai_summary') 只允许两处：runAiBrief 与需求对话 generateProposal（都由点击触发）");
+  assert.equal(hits, 3, "invoke('ai_summary') 只允许三处：runAiBrief、需求对话 generateProposal、踩坑草稿模型补全（均由点击触发）");
+  const pit = js.slice(js.indexOf("$('#pitAi').addEventListener"), js.indexOf('function openTaskTab('));
+  assert.ok(pit.includes("await invoke('ai_summary'") && !pit.includes('addEventListener(\'load'), '踩坑草稿只在点按钮后调用模型');
   const gen = js.slice(js.indexOf('async function generateProposal('), js.indexOf('/* 确认创建：只读提案表单当前值'));
   assert.ok(gen.includes("await invoke('ai_summary'"), '需求对话用 ai_summary 起草提案');
   assert.ok(!js.slice(js.indexOf('function renderCommandCenter('), js.indexOf('function openInsights(tab)')).includes('generateProposal('), '渲染路径不触发提案生成');

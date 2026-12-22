@@ -847,6 +847,24 @@
   </section>
   <div class="ag-err" id="agentErr" hidden></div>
 </div>
+<div class="modal-mask" id="pitMask" hidden>
+  <div class="modal pit" role="dialog" aria-modal="true" aria-labelledby="pitTitle">
+    <div class="mh"><div><div class="mt" id="pitTitle">踩坑条目草稿</div><div class="ms" id="pitMeta">来自失败指纹聚类</div></div>
+      <button type="button" class="mx" id="pitClose" aria-label="关闭">✕</button></div>
+    <div class="mb">
+      <div class="pithint">草稿只在本机生成、不会自动写入任何知识库或任务；请人工核对后再复制或保存。</div>
+      <textarea id="pitText" class="pitedit" spellcheck="false"></textarea>
+      <div class="piterr" id="pitErr" hidden></div>
+    </div>
+    <div class="mf">
+      <span class="pitstatus" id="pitStatus">已按指纹模板生成初稿，可直接编辑</span>
+      <span class="spacer"></span>
+      <button type="button" class="btn" id="pitAi">本机模型起草</button>
+      <button type="button" class="btn" id="pitCopy">复制 Markdown</button>
+      <button type="button" class="btn primary" id="pitSave">确认并保存 .md</button>
+    </div>
+  </div>
+</div>
 <div class="toast" id="toast"></div>
 <script type="module" src="/src/main.js"></script>
 </body>

@@ -59,6 +59,10 @@ import { buildUsageBreakdown } from './usageinsight.js';
 import { parseTemplates, upsertTemplate, removeTemplate, applyTemplate } from './templates.js';
 import { PAGE_IDS, PAGE_LABELS, normalizePage, pageForKey, initialSidebarCollapsed, pageTitle, normalizeSettingsTab } from './shell.js';
 import { buildDashboard, portfolioSummary, DASH_LABELS } from './dashboard.js';
+import { buildEvidenceReport, evidencePreviewHtml } from './evidence.js';
+import { buildDispatchAdvice } from './dispatch.js';
+import { buildPitfallTemplate, buildPitfallPrompt, extractDraftText, pitfallFileName } from './pitfall.js';
+import { mountPageBackdrop } from './backdrop.js';
 
 /* ---------- tiny dom helpers ---------- */
 const $ = (s, r) => (r || document).querySelector(s);
@@ -89,6 +93,8 @@ try { const _ct = localStorage.getItem('fl.costTab'); if (['trend', 'assignee', 
 let ALERT_Q = '', ALERT_KIND = ''; /* 提醒筛选：关键字 + 类型 */
 let DIAG = { taskId: '', busy: false, text: '', err: '' }; /* 单卡 AI 诊断（不落盘，切换任务即失效） */
 let GITC = { key: '', list: null, loading: false }; /* 关联提交缓存：key = 任务号 + 工作区 */
+let EVD = { key: '', loading: false, report: '', err: '' }; /* 验收证据包缓存（只读聚合） */
+let PIT = { sig: '', group: null, text: '', busy: false, err: '' }; /* 踩坑草稿编辑态 */
 let boards = [], projects = [];
 let rev = null, lastSyncAt = 0;
 /* ---------- 外壳页面状态（阶段 1）：侧栏 6+1 页面、指挥中心范围、关注虚拟视图 ---------- */
@@ -1267,6 +1273,69 @@ async function lkConfirmRun() {
   if (!ok) toast('依赖已写入，但画布刷新失败：稍后会自动刷新，或点 ⟳ 立即刷新');
 }
 
+/* ---------- 验收证据包（抽屉页签，只读聚合，不写库） ---------- */
+function evidenceKey(n) { return String(st.board || '') + '|' + String(n && n.id || ''); }
+function ensureEvidence(n) {
+  const key = evidenceKey(n);
+  if (EVD.key === key && (EVD.loading || EVD.report || EVD.err)) return;
+  EVD = { key, loading: true, report: '', err: '' };
+  const remote = CUR_MODE === 'remote' || !isTauri;
+  (async () => {
+    let body = '', bodyErr = '', logText = '', logErr = '', commits = [], gitErr = '';
+    if (!remote) {
+      try { body = await invoke('task_body', { board: st.board, taskId: n.id }); } catch (e) { bodyErr = msgOf(e); }
+      try {
+        const lr = await invoke('task_log', { board: st.board, taskId: n.id, maxBytes: 32768 });
+        logText = (lr && lr.text) || '';
+        logErr = (lr && lr.err) || '';
+      } catch (e) { logErr = msgOf(e); }
+      if (n.workspace) {
+        try { commits = await invoke('git_commits', { path: n.workspace, taskId: n.id }) || []; }
+        catch (e) { gitErr = msgOf(e); }
+      }
+    }
+    const report = buildEvidenceReport({
+      task: n, board: st.board, project: st.project, body, bodyErr,
+      events: n.events || [], logText, logErr, commits, gitErr, remote, generatedAt: Date.now()
+    });
+    if (EVD.key !== key) return;
+    EVD = { key, loading: false, report, err: '' };
+    if (st.selected === n.id && st.tab === 'evidence') renderDrawer();
+  })();
+}
+function tabEvidence(n) {
+  const remote = CUR_MODE === 'remote' || !isTauri;
+  let h = '<div class="evwrap">';
+  h += '<div class="evhead"><div><b>验收证据包</b><span>' + (remote ? '远程只读模式：仅流程快照（无完整正文/日志/提交）' : '只读聚合：任务要求 + 结果 + 提交与改动 + 事件 + 日志尾部 + 走查结论') + '</span></div>' +
+    '<div class="evacts"><button class="sbtn" id="evRefresh">刷新</button><button class="sbtn" id="evCopy">复制</button><button class="sbtn primary" id="evSave">下载 Markdown</button></div></div>';
+  if (EVD.loading) h += '<div class="evloading">正在汇总证据…</div>';
+  else if (EVD.err) h += '<div class="everr">汇总失败：' + esc(EVD.err) + '</div>';
+  else if (EVD.report) h += evidencePreviewHtml(EVD.report);
+  else h += '<div class="evloading">暂无内容</div>';
+  h += '<div class="evhint">第 6 节「单测 / 界面走查结论」由交付人自填，证据包不会自动生成验收结论。</div></div>';
+  return h;
+}
+function bindEvidence(n) {
+  const key = evidenceKey(n);
+  const rf = $('#evRefresh'); if (rf) rf.addEventListener('click', () => { EVD = { key: '', loading: false, report: '', err: '' }; renderDrawer(); });
+  const cp = $('#evCopy'); if (cp) cp.addEventListener('click', () => {
+    if (EVD.key !== key || !EVD.report) return;
+    copyText(EVD.report).then(() => toast('证据包已复制')).catch(e => toast('复制失败：' + msgOf(e)));
+  });
+  const sv = $('#evSave'); if (sv) sv.addEventListener('click', async () => {
+    if (EVD.key !== key || !EVD.report) return;
+    const name = '验收证据包-' + String(n.id || 'task').replace(/[\\/:*?"<>|\s]+/g, '-') + '.md';
+    if (!isTauri || CUR_MODE === 'remote') {
+      copyText(EVD.report).then(() => toast('已复制 Markdown（远程/预览模式不写文件）')).catch(e => toast('复制失败：' + msgOf(e)));
+      return;
+    }
+    try {
+      const path = await invoke('save_text_export', { text: EVD.report, fileName: name });
+      toast('已保存到下载目录：' + (path || name));
+    } catch (e) { toast('保存失败：' + msgOf(e)); }
+  });
+}
+
 /* ---------- selection & drawer ---------- */
 function hotEdges(id) {
   $$('#edges path.hot').forEach(p => p.classList.remove('hot'));
@@ -1313,6 +1382,7 @@ function renderDrawer() {
   tabs.push({ k: 'runs', label: 'Runs', c: String(n.runs.length) });
   tabs.push({ k: 'events', label: '事件', c: String(n.eventTotal || n.events.length) });
   tabs.push({ k: 'logs', label: '日志', c: '' });
+  tabs.push({ k: 'evidence', label: '证据包', c: '' });
   if (!hasAct && st.tab === 'commands') st.tab = 'overview';
 
   const html = '<div class="dhead">' +
@@ -1352,8 +1422,10 @@ function renderDrawer() {
       .then(() => toast('任务摘要已复制')).catch(e => toast('复制失败：' + msgOf(e)));
   });
   $$('#dTabs .tab').forEach(b => b.addEventListener('click', () => { st.tab = b.dataset.k; renderDrawer(); }));
-  $('#dBody').innerHTML = st.tab === 'overview' ? tabOverview(n) : (st.tab === 'commands' ? tabCommands() : (st.tab === 'runs' ? tabRuns(n) : (st.tab === 'logs' ? tabLogs(n) : tabEvents(n))));
+  if (st.tab === 'evidence') ensureEvidence(n);
+  $('#dBody').innerHTML = st.tab === 'overview' ? tabOverview(n) : (st.tab === 'commands' ? tabCommands() : (st.tab === 'runs' ? tabRuns(n) : (st.tab === 'logs' ? tabLogs(n) : (st.tab === 'evidence' ? tabEvidence(n) : tabEvents(n)))));
   if (st.tab === 'events') paintEvents(n);
+  if (st.tab === 'evidence') bindEvidence(n);
   bindLogsUI(n);
   const dg = $('#dDiagGo'); if (dg) dg.addEventListener('click', () => runDiagnose(n));
   $$('#dBody .depchip').forEach(b => b.addEventListener('click', () => jumpToNode(b.dataset.dep)));
@@ -4774,7 +4846,29 @@ function cmdKpi(label, value, small, cls, attrs, extra) {
     : '<div class="cmd-kpi static ' + (cls || '') + '">' + inner + '</div>';
 }
 
-function cmdProjectHtml(m) {
+function dispatchAdviceHtml(adv) {
+  if (!adv) return '';
+  const items = (adv.items || []).slice(0, 6);
+  if (!items.length) {
+    return '<section class="cmd-card cmd-advice"><div class="cmd-card-h"><h3>现在该做什么</h3><em>只读建议</em></div>' +
+      '<div class="cmd-empty">当前没有阻塞、待审或就绪任务，队列是干净的</div></section>';
+  }
+  const rows = items.map((it) => {
+    const isIdle = it.kind === 'idle';
+    const tag = { blocked: '解阻塞', review: '待审', ready: '可开工', idle: '空闲' }[it.kind] || it.kind;
+    const inner = '<span class="adv-pri p-' + esc(it.priority || '') + '">' + esc(it.priority || '') + '</span>' +
+      '<span class="adv-tag">' + esc(tag) + '</span>' +
+      '<span class="adv-text">' + esc(it.text || '') + '</span>' +
+      (it.id ? '<span class="adv-id">' + esc(it.id) + '</span>' : '');
+    if (isIdle || !it.id) return '<div class="adv-row static">' + inner + '</div>';
+    return '<button type="button" class="adv-row" data-cmd="task" data-id="' + esc(it.id) + '">' + inner + '</button>';
+  }).join('');
+  return '<section class="cmd-card cmd-advice"><div class="cmd-card-h"><h3>现在该做什么</h3><span><em>阻塞 ' + adv.counts.blocked + ' · 待审 ' + adv.counts.review + ' · 就绪 ' + adv.counts.ready + ' · 空闲 ' + adv.counts.idle + '</em></span></div>' +
+    '<div class="cmd-advice-list">' + rows + '</div>' +
+    '<div class="cmd-advice-foot">按「阻塞影响面 → 待审 → 就绪」排序；只读建议，不会自动派卡或改状态。</div></section>';
+}
+
+function cmdProjectHtml(m, adv) {
   const I = m;
   const evTone = e => e.tone || (e.kind === 'blocked' ? 'bad' : (e.kind === 'done' ? 'ok' : ''));
   const mix = m.statusMix.map(x => '<i style="width:' + x.pct + '%;background:var(--st-' + x.status + ')" title="' + esc(x.label + ' ' + x.count + ' · ' + x.pct + '%') + '"></i>').join('');
@@ -4825,7 +4919,7 @@ function cmdProjectHtml(m) {
       'data-cmd="page" data-page="insights" data-tab="usage"') +
     '</div>';
 
-  return kpis +
+  return kpis + dispatchAdviceHtml(adv) +
     '<div class="cmd-grid">' +
       '<section class="cmd-card"><div class="cmd-card-h"><h3>当前运行</h3><span><em>' + (m.live.count ? m.live.count + ' 个会话' : m.runningCount + ' 个任务') + '</em> <button class="cmd-link" data-cmd="page" data-page="agents" data-tab="live">全部会话 →</button></span></div>' +
         '<div>' + runHtml + '</div>' +
@@ -4907,11 +5001,12 @@ function renderCommandCenter(forcePort) {
       '<button type="button" class="' + (cmdScope === 'portfolio' ? 'on' : '') + '" data-cmd="scope" data-scope="portfolio">项目总览</button></div>' +
       '<button class="btn" data-cmd="refresh" title="立即刷新当前看板与活动会话">⟳ 刷新</button>' +
       '<button class="btn primary" data-cmd="newtask">＋ 新建任务</button></div></div>';
+  const adv = buildDispatchAdvice(D, LIVE, now);
   let body = '';
   if (cmdScope === 'portfolio') {
     body = '<div id="cmdPortfolio"><div class="cmd-card"><div class="cmd-empty">正在读取本看板所有项目…</div></div></div>';
   } else {
-    body = cmdProjectHtml(m);
+    body = cmdProjectHtml(m, adv);
   }
   el.innerHTML = '<div class="cmd-wrap">' + header + body + '</div>';
   if (cmdScope === 'portfolio') renderCmdPortfolio(forcePort);
@@ -5338,6 +5433,8 @@ async function boot() {
   renderLive();
   toggleLive(liveWant);
   startConstellation(document.querySelector('.stage'));
+  mountPageBackdrop();
+  bindPitfallUi();
 
   // Dock 图标 / reopen 把隐藏的主窗调出来时：从灵动岛形态切回窗口形态，保持状态一致
   window.addEventListener('focus', () => {
@@ -6182,6 +6279,7 @@ function failsigInnerHtml() {
       '<div class="fssample" title="' + esc(g.sample) + '">' + esc(g.sample) + '</div>' +
       '<div class="fsacts"><button class="sbtn fsgo" data-ffocus="' + esc(g.sig) + '">聚焦这组任务</button>' +
       '<button class="sbtn" data-fcopy="' + esc(g.sig) + '">复制给 AI</button>' +
+      '<button class="sbtn" data-fpit="' + esc(g.sig) + '" title="按这组指纹生成可编辑的踩坑条目草稿（不自动保存）">生成踩坑草稿</button>' +
       '<span class="fschips">' + chips + ((g.tasks || []).length > 8 ? '<span class="fsmore">等 ' + g.tasks.length + ' 个</span>' : '') + '</span></div></div>';
   });
   return h;
@@ -6201,6 +6299,12 @@ function bindFailsigBox() {
     const g = ((FAILSIG && FAILSIG.groups) || []).find(z => z.sig === x.dataset.fcopy);
     if (!g) return;
     copyText(sigCopyText({ totalRuns: g.count, groups: [g] }, 1)).then(() => toast('已复制指纹样例与涉及任务')).catch(e => toast('复制失败：' + msgOf(e)));
+  }));
+  $$('#fsBox [data-fpit]').forEach(x => x.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    const g = ((FAILSIG && FAILSIG.groups) || []).find(z => z.sig === x.dataset.fpit);
+    if (!g) return;
+    openPitfall(g);
   }));
   $$('#fsBox [data-ffocus]').forEach(x => x.addEventListener('click', (ev) => {
     ev.stopPropagation();
@@ -6238,6 +6342,81 @@ function bindFailsigUi() {
   });
   const r = $('#fsRefresh'); if (r) r.addEventListener('click', () => { FAILSIG = null; pollFailsig(true); });
 }
+/* ---------- 踩坑草稿：指纹 → 可编辑 Markdown（人工确认后才保存） ---------- */
+let PITSEQ = 0;
+function openPitfall(g) {
+  PIT = { sig: g.sig || '', group: g, text: buildPitfallTemplate(g, Date.now()), busy: false, err: '' };
+  PITSEQ++;
+  const mask = $('#pitMask');
+  if (!mask) return;
+  $('#pitMeta').textContent = (g.sig || '') + ' · 出现 ' + (g.count || 0) + ' 次 · 涉及 ' + ((g.tasks || []).length) + ' 个任务';
+  $('#pitText').value = PIT.text;
+  $('#pitErr').hidden = true;
+  $('#pitStatus').textContent = '已按指纹模板生成初稿，可直接编辑';
+  setPitBusy(false);
+  mask.hidden = false;
+  setTimeout(() => { const t = $('#pitText'); if (t) t.focus(); }, 30);
+}
+function setPitBusy(b) {
+  PIT.busy = b;
+  ['pitAi', 'pitCopy', 'pitSave'].forEach(id => { const x = $('#' + id); if (x) x.disabled = b; });
+  const ai = $('#pitAi'); if (ai) ai.textContent = b ? '起草中…' : '本机模型起草';
+  const stx = $('#pitStatus');
+  if (stx && b) stx.textContent = '本机模型起草中，最长约 4 分钟，可继续编辑现有草稿…';
+}
+function closePitfall() {
+  const mask = $('#pitMask'); if (mask) mask.hidden = true;
+  PITSEQ++;
+  PIT.busy = false;
+}
+function bindPitfallUi() {
+  const mask = $('#pitMask'); if (!mask) return;
+  const ta = $('#pitText');
+  if (ta) ta.addEventListener('input', () => { PIT.text = ta.value; });
+  $('#pitClose').addEventListener('click', closePitfall);
+  $('#pitCopy').addEventListener('click', () => {
+    if (!PIT.text.trim()) return;
+    copyText(PIT.text).then(() => toast('草稿已复制')).catch(e => toast('复制失败：' + msgOf(e)));
+  });
+  $('#pitSave').addEventListener('click', async () => {
+    if (!PIT.sig) return;
+    const text = PIT.text;
+    if (!text.trim()) { toast('草稿是空的'); return; }
+    const name = pitfallFileName(PIT.sig);
+    if (!isTauri || CUR_MODE === 'remote') {
+      copyText(text).then(() => toast('已复制 Markdown（当前模式不写文件）')).catch(e => toast('复制失败：' + msgOf(e)));
+      return;
+    }
+    try {
+      const path = await invoke('save_text_export', { text, fileName: name });
+      toast('已保存：' + (path || name));
+    } catch (e) { toast('保存失败：' + msgOf(e)); }
+  });
+  $('#pitAi').addEventListener('click', async () => {
+    if (PIT.busy || !PIT.group) return;
+    if (!isTauri || CUR_MODE === 'remote') { toast('本机模型起草只在桌面本机模式可用'); return; }
+    const seq = PITSEQ;
+    setPitBusy(true);
+    const errEl = $('#pitErr'); if (errEl) errEl.hidden = true;
+    try {
+      const prompt = buildPitfallPrompt(PIT.group, Date.now());
+      const out = await invoke('ai_summary', { prompt, model: null, provider: null });
+      if (seq !== PITSEQ) return;
+      const text = extractDraftText(out);
+      if (!text) throw new Error('模型返回为空');
+      PIT.text = text;
+      if (ta) ta.value = text;
+      const stx = $('#pitStatus'); if (stx) stx.textContent = '本机模型已补全草稿，请人工核对后保存';
+    } catch (e) {
+      if (seq !== PITSEQ) return;
+      if (errEl) { errEl.textContent = '起草失败（保留当前草稿）：' + msgOf(e); errEl.hidden = false; }
+      const stx = $('#pitStatus'); if (stx) stx.textContent = '起草失败，当前草稿未被覆盖';
+    } finally {
+      if (seq === PITSEQ) setPitBusy(false);
+    }
+  });
+}
+
 function openTaskTab(id, tab) {
   if (!NM.has(id)) { toast('当前项目里没有任务 ' + id); return; }
   selectNode(id);

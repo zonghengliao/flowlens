@@ -1464,6 +1464,96 @@ await step('指挥中心 · 区块跳转 + 收件箱页（阶段 2：跨看板�
   return { inboxItems: inb.items, tabs: inb.tabs, note: inb.note, ag };
 });
 
+await step('全站背景 + 调度建议 + 验收证据包（本批新增）', async () => {
+  await click('#navCommand');
+  await page.waitForSelector('#pageCommand:not([hidden]) .cmd-card', { timeout: 8000 });
+  await page.waitForSelector('#pageCommand .cmd-advice', { timeout: 8000 });
+  const bg = await page.evaluate(() => {
+    const b = document.querySelector('#siteBgfx');
+    const c = b && b.querySelector('canvas.stars');
+    const pc = document.querySelector('#pageCommand');
+    const ap = document.querySelector('#agentPage');
+    return {
+      hasHost: !!b, hasCanvas: !!c,
+      pe: b ? getComputedStyle(b).pointerEvents : '',
+      z: b ? getComputedStyle(b).zIndex : '',
+      cmdBg: pc ? getComputedStyle(pc).backgroundColor : '',
+      agentBg: ap ? getComputedStyle(ap).backgroundColor : '',
+      adv: !!document.querySelector('#pageCommand .cmd-advice'),
+      advRows: document.querySelectorAll('#pageCommand .cmd-advice .adv-row').length,
+      advText: (document.querySelector('#pageCommand .cmd-advice') || {}).innerText || '',
+    };
+  });
+  must(bg.hasHost && bg.hasCanvas, '全站背景层或星座 canvas 未挂载：' + JSON.stringify(bg));
+  must(bg.pe === 'none', '背景层不能拦截点击：' + bg.pe);
+  must(bg.cmdBg === 'rgba(0, 0, 0, 0)' && bg.agentBg === 'rgba(0, 0, 0, 0)', '页面底色不透明会盖住背景：' + JSON.stringify(bg));
+  must(bg.adv && bg.advText.includes('现在该做什么'), '调度建议卡片缺失：' + JSON.stringify(bg));
+  const clickable = await page.$('#pageCommand .cmd-advice .adv-row[data-cmd="task"]');
+  if (clickable) {
+    await clickable.click();
+    await page.waitForSelector('#dBody', { timeout: 5000 });
+    const hasEvidenceTab = await page.$('#dTabs .tab[data-k="evidence"]');
+    must(hasEvidenceTab, '抽屉缺证据包页签');
+    await hasEvidenceTab.click();
+    await page.waitForSelector('#dBody .evpreview', { timeout: 12000 });
+    const ev = await page.evaluate(() => (document.querySelector('#dBody .evpreview') || {}).innerText || '');
+    for (const k of ['任务要求', '最新结果', '关联提交与改动统计', '关键事件', '运行日志尾部', '单测 / 界面走查结论']) {
+      must(ev.includes(k), '证据包缺章节：' + k);
+    }
+    const saveBtn = await page.$('#evSave');
+    must(saveBtn, '证据包缺下载按钮');
+  }
+  await shot('00c-command-backdrop-advice');
+  await click('#navTasks');
+  await page.waitForSelector('#pageTasks:not([hidden])', { timeout: 5000 });
+  return { bg, evidence: !!clickable };
+});
+
+await step('验收证据包（真实任务抽屉）+ 踩坑草稿弹窗（失败指纹组）', async () => {
+  await click('#navTasks');
+  await page.waitForSelector('#pageTasks:not([hidden])', { timeout: 6000 });
+  const node = page.locator('article.node:visible').first();
+  await node.click();
+  await page.waitForSelector('#dTabs .tab[data-k="evidence"]', { timeout: 8000 });
+  await page.locator('#dTabs .tab[data-k="evidence"]').click();
+  await page.waitForSelector('#dBody .evpreview', { timeout: 15000 });
+  const ev = await page.evaluate(() => (document.querySelector('#dBody .evpreview') || {}).innerText || '');
+  for (const k of ['任务要求', '最新结果', '关联提交与改动统计', '关键事件', '运行日志尾部', '单测 / 界面走查结论']) {
+    must(ev.includes(k), '证据包缺章节：' + k);
+  }
+  must(ev.includes('验收证据包'), '证据包标题缺失');
+  const evActs = await page.evaluate(() => ({ save: !!document.querySelector('#evSave'), copy: !!document.querySelector('#evCopy'), refresh: !!document.querySelector('#evRefresh') }));
+  must(evActs.save && evActs.copy && evActs.refresh, '证据包操作按钮不全：' + JSON.stringify(evActs));
+  await shot('00d-evidence-tab');
+  await click('#dClose');
+  await page.waitForFunction(() => !document.querySelector('#drawer').classList.contains('open'), null, { timeout: 5000 });
+
+  await page.evaluate(() => window.__flow.openInsights());
+  await click('[data-itab="failsig"]');
+  await page.waitForSelector('#fsBox', { timeout: 10000 });
+  await page.waitForFunction(() => {
+    const b = document.querySelector('#fsBox');
+    return b && !b.textContent.includes('正在聚类');
+  }, null, { timeout: 15000 });
+  let pitOpened = false, pitText = '';
+  const pitBtn = await page.$('#fsBox [data-fpit]');
+  if (pitBtn) {
+    await pitBtn.click();
+    await page.waitForSelector('#pitMask:not([hidden])', { timeout: 5000 });
+    pitText = await page.evaluate(() => (document.querySelector('#pitText') || {}).value || '');
+    must(pitText.includes('# 踩坑条目草稿') && pitText.includes('## 根因') && pitText.includes('## 处理办法') && pitText.includes('## 验证方式'), '踩坑草稿模板不完整：' + pitText.slice(0, 120));
+    const btns = await page.evaluate(() => ({ ai: !!document.querySelector('#pitAi'), save: !!document.querySelector('#pitSave'), copy: !!document.querySelector('#pitCopy') }));
+    must(btns.ai && btns.save && btns.copy, '踩坑草稿按钮不全：' + JSON.stringify(btns));
+    await shot('00e-pitfall-modal');
+    pitOpened = true;
+    await click('#pitClose');
+    await page.waitForFunction(() => document.querySelector('#pitMask').hidden, null, { timeout: 4000 });
+  }
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('#insightMask', { state: 'hidden', timeout: 5000 }).catch(() => {});
+  return { evidenceLen: ev.length, evidenceActs: evActs, pitOpened, pitLen: pitText.length };
+});
+
 await step('布局：1200 宽自动收起侧栏 + 无横向溢出；1560×940 深/浅主题截图', async () => {
   const makePage = async (w, h) => {
     const p = await context.newPage();

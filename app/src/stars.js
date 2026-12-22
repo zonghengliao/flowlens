@@ -54,7 +54,7 @@ export function startConstellation(stage) {
   const ctx = canvas.getContext('2d');
   let W = 0, H = 0, DPR = 1;
   let particles = [];
-  let raf = 0, running = false, colorTick = 0;
+  let raf = 0, running = false, colorTick = 0, onScreen = true;
   let pal = palette();
 
   const mouse = { x: -9999, y: -9999, active: false };
@@ -169,7 +169,7 @@ export function startConstellation(stage) {
   }
 
   function start() {
-    if (running) return;
+    if (running || !onScreen || document.hidden) return;
     running = true;
     raf = requestAnimationFrame(step);
   }
@@ -198,10 +198,19 @@ export function startConstellation(stage) {
 
   const ro = new ResizeObserver(() => resize());
   ro.observe(host);
+  let io = null;
+  if (typeof IntersectionObserver !== 'undefined') {
+    io = new IntersectionObserver((entries) => {
+      onScreen = !!(entries[0] && entries[0].isIntersecting);
+      if (onScreen) start(); else stop();
+    });
+    io.observe(host);
+  }
 
   return () => {
     stop();
     ro.disconnect();
+    if (io) io.disconnect();
     window.removeEventListener('pointermove', onMove);
     document.removeEventListener('pointerleave', onLeave);
     window.removeEventListener('blur', onLeave);
