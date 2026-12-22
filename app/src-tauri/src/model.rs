@@ -27,6 +27,17 @@ pub struct ProjectInfo {
     pub profile: String,
 }
 
+/// 跨看板定位任务：只返回定位所需的最小信息（任务号 / 所属看板与项目 / 标题 / 状态）。
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskLocation {
+    pub board: String,
+    pub project: String,
+    pub task_id: String,
+    pub title: String,
+    pub status: String,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Run {

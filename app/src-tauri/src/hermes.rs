@@ -592,6 +592,67 @@ pub fn get_flow(board: &str, project_id: &str) -> Result<Flow, String> {
     })
 }
 
+// ---------- full task body (clone / copy as new task) ----------
+
+/// 读取单个任务的完整正文（不做字数截断）。`get_flow` 里的 `body` 只取前 1500 字，
+/// 复制为新任务时必须单独取全文，否则长任务书会被静默截断。
+pub fn task_body(board: &str, task_id: &str) -> Result<String, String> {
+    let db = board_db_path(board);
+    let con = open_ro(&db)?;
+    require_tables(&con, &["tasks"])?;
+    task_body_conn(&con, task_id)
+}
+
+/// 跨看板定位一个任务：依次扫本机所有看板库的 tasks 表，返回它所属的看板 / 项目 / 标题 / 状态。
+/// 只读；远程模式在命令层拒绝。任务号在全库唯一，找到即返回。
+pub fn locate_task(task_id: &str) -> Result<TaskLocation, String> {
+    let id = task_id.trim();
+    if id.is_empty() {
+        return Err("缺少任务号".to_string());
+    }
+    for b in list_boards()? {
+        let Ok(con) = open_ro(&board_db_path(&b.slug)) else {
+            continue;
+        };
+        if let Some(loc) = locate_task_conn(&con, id, &b.slug) {
+            return Ok(loc);
+        }
+    }
+    Err(format!("任务不存在于任何看板：{id}"))
+}
+
+fn locate_task_conn(con: &Connection, task_id: &str, board: &str) -> Option<TaskLocation> {
+    con.query_row(
+        "SELECT coalesce(project_id,''), coalesce(title,''), coalesce(status,'') FROM tasks WHERE id=?1",
+        params![task_id],
+        |r| {
+            Ok(TaskLocation {
+                board: board.to_string(),
+                project: r.get(0)?,
+                task_id: task_id.to_string(),
+                title: r.get(1)?,
+                status: r.get(2)?,
+            })
+        },
+    )
+    .ok()
+}
+
+fn task_body_conn(con: &Connection, task_id: &str) -> Result<String, String> {
+    let body: Option<String> = con
+        .query_row("SELECT body FROM tasks WHERE id=?", params![task_id], |r| {
+            r.get(0)
+        })
+        .map_err(|e| {
+            if e == rusqlite::Error::QueryReturnedNoRows {
+                format!("任务不存在：{task_id}")
+            } else {
+                format!("读取任务正文失败：{e}")
+            }
+        })?;
+    Ok(body.unwrap_or_default())
+}
+
 // ---------- event pagination (drawer "load earlier") ----------
 
 /// 抽屉事件后端分页：按 id 降序返回一页，`before_id` 为上一页最后一条的 id（不含）。
@@ -952,6 +1013,49 @@ mod tests {
         let p3 = task_events_conn(&con, "t1", Some(p2.events[1].id.unwrap()), Some(2)).unwrap();
         assert!(p3.events.is_empty());
         assert_eq!(p3.total, 4);
+    }
+
+    #[test]
+    fn locate_task_finds_board_project_title_and_status() {
+        let con = Connection::open_in_memory().unwrap();
+        con.execute_batch(
+            "CREATE TABLE tasks (id TEXT PRIMARY KEY, project_id TEXT, title TEXT, status TEXT);\
+             INSERT INTO tasks (id,project_id,title,status) VALUES ('t_x','p_demo','跨项目任务','running');",
+        )
+        .unwrap();
+        let loc = locate_task_conn(&con, "t_x", "dev").unwrap();
+        assert_eq!(loc.board, "dev");
+        assert_eq!(loc.project, "p_demo");
+        assert_eq!(loc.task_id, "t_x");
+        assert_eq!(loc.title, "跨项目任务");
+        assert_eq!(loc.status, "running");
+        assert!(locate_task_conn(&con, "missing", "dev").is_none());
+    }
+
+    #[test]
+    fn task_body_reads_full_body_past_1500_chars() {
+        let con = Connection::open_in_memory().unwrap();
+        con.execute_batch(
+            "CREATE TABLE tasks (id TEXT PRIMARY KEY, body TEXT);\
+             INSERT INTO tasks (id,body) VALUES ('short','短正文');\
+             INSERT INTO tasks (id,body) VALUES ('nullbody',NULL);",
+        )
+        .unwrap();
+        let long = format!("开头\n{}\n结尾标记", "字".repeat(3000));
+        con.execute(
+            "INSERT INTO tasks (id,body) VALUES ('long',?1)",
+            params![long],
+        )
+        .unwrap();
+        let got = task_body_conn(&con, "long").unwrap();
+        assert!(got.chars().count() > 3000, "完整正文不能被截断");
+        assert!(got.starts_with("开头\n"));
+        assert!(got.ends_with("\n结尾标记"));
+        assert_eq!(task_body_conn(&con, "short").unwrap(), "短正文");
+        assert_eq!(task_body_conn(&con, "nullbody").unwrap(), "");
+        assert!(task_body_conn(&con, "missing")
+            .unwrap_err()
+            .contains("任务不存在"));
     }
 
     #[test]

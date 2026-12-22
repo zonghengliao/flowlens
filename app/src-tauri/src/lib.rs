@@ -110,6 +110,23 @@ fn task_events(
     hermes::task_events(&board, &task_id, before_id, limit)
 }
 
+/// 单任务完整正文（复制为新任务用，避免 flow 里 1500 字截断；仅本机只读）。
+#[tauri::command]
+fn task_body(board: String, task_id: String) -> Result<String, String> {
+    if remote_or_none()?.is_some() {
+        return Err("远程模式下不支持读取完整正文（仅本机模式可用）".to_string());
+    }
+    hermes::task_body(&board, &task_id)
+}
+
+#[tauri::command]
+fn locate_task(task_id: String) -> Result<model::TaskLocation, String> {
+    if remote_or_none()?.is_some() {
+        return Err("远程模式下不支持跨看板定位（仅本机模式可用）".to_string());
+    }
+    hermes::locate_task(&task_id)
+}
+
 #[tauri::command]
 fn flow_rev(board: String, project: String) -> Result<String, String> {
     match remote_or_none()? {
@@ -1394,6 +1411,8 @@ pub fn run() {
             list_projects,
             get_flow,
             task_events,
+            task_body,
+            locate_task,
             flow_rev,
             create_task,
             create_board,

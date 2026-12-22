@@ -79,6 +79,15 @@ fn dispatch(cmd: &str, a: &Value) -> Result<Value, String> {
             let limit = arg_u64(a, "limit").map(|x| x as u32);
             to_val(&hermes::task_events(&board, &task_id, before_id, limit)?)
         }
+        "task_body" => {
+            let board = arg_str(a, "board").ok_or("缺少 board")?;
+            let task_id = arg_str(a, "task_id").ok_or("缺少 task_id")?;
+            to_val(&hermes::task_body(&board, &task_id)?)
+        }
+        "locate_task" => {
+            let task_id = arg_str(a, "task_id").ok_or("缺少 task_id")?;
+            to_val(&hermes::locate_task(&task_id)?)
+        }
         "flow_rev" => {
             let board = arg_str(a, "board").ok_or("缺少 board")?;
             let project = arg_str(a, "project").ok_or("缺少 project")?;

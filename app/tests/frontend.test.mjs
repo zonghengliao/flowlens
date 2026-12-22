@@ -1059,3 +1059,56 @@ test('项目菜单底部可新建项目：弹窗 + 后端 create_project + 校�
   assert.ok(pa.includes('已存在') && pa.includes('已被占用'));
   assert.ok(pa.includes('fn path_validation') && pa.includes('pub fn valid_slug'));
 });
+
+/* ---------- 复制为新任务：读取完整正文（不受 flow 1500 字截断 / 表单 4000 字截断） ---------- */
+test('复制为新任务读取完整正文：task_body 命令贯通后端与前后端，不截 1500 / 4000 字', () => {
+  const fs = require('node:fs');
+  const js = fs.readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
+  const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const lib = fs.readFileSync(new URL('../src-tauri/src/lib.rs', import.meta.url), 'utf8');
+  const hermes = fs.readFileSync(new URL('../src-tauri/src/hermes.rs', import.meta.url), 'utf8');
+  const bridge = fs.readFileSync(new URL('../src-tauri/src/bin/bridge.rs', import.meta.url), 'utf8');
+  assert.ok(hermes.includes('pub fn task_body(') && hermes.includes('SELECT body FROM tasks WHERE id=?'), '后端读完整 body（无 LIMIT / 无 trim）');
+  assert.ok(lib.includes('fn task_body(') && lib.includes('hermes::task_body(&board, &task_id)'), 'Tauri 命令 task_body');
+  assert.ok(lib.includes('task_body,') && lib.includes('generate_handler!'), 'task_body 已注册');
+  assert.ok(bridge.includes('"task_body" =>'), 'e2e 只读桥支持 task_body');
+  assert.ok(js.includes("invoke('task_body', { board: st.board, taskId: n.id })"), '抽屉复制动作调用 task_body');
+  assert.ok(!js.includes("String(prefill.body || '').slice(0, 4000)"), '表单预填不再截 4000 字');
+  assert.ok(!js.includes('最多 1500 字'), '不再提示来源被 1500 字截断');
+  assert.ok(!/id="newTaskBody"[^>]*maxlength="4000"/.test(html), '新建任务正文输入框不限制 4000 字');
+});
+
+/* ---------- 操作链条断点修复：跨项目新建 / KPI 落点 / 跨项目定位 / 收件箱范围 ---------- */
+test('操作链条修复：新建跨项目先切换并兜底定位，KPI 落点与数字口径一致', () => {
+  const fs = require('node:fs');
+  const js = fs.readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
+  const lib = fs.readFileSync(new URL('../src-tauri/src/lib.rs', import.meta.url), 'utf8');
+  const hermes = fs.readFileSync(new URL('../src-tauri/src/hermes.rs', import.meta.url), 'utf8');
+  const bridge = fs.readFileSync(new URL('../src-tauri/src/bin/bridge.rs', import.meta.url), 'utf8');
+  // 高 1：新建后切目标项目、取消隐藏状态筛选、定位失败走 locate_task 兜底
+  assert.ok(js.includes('async function refreshAndJump(id, projectId)'), 'refreshAndJump 接收目标项目');
+  assert.ok(js.includes('if (projectId && projectId !== st.project)') && js.includes('await switchProject(projectId);'), '跨项目先 switchProject');
+  assert.ok(js.includes("invoke('locate_task', { taskId: id })"), '刷新后找不到时按任务号跨看板兜底定位');
+  assert.ok(js.includes("if (st.hidden.has(n.status)) { st.hidden.delete(n.status); buildChips(); relayout(false); }"), '定位前取消状态隐藏');
+  assert.ok(js.includes('await refreshAndJump(r.id, rp.id);'), '三处创建入口都传目标项目');
+  // locate_task 后端 + 注册 + 桥
+  assert.ok(hermes.includes('pub fn locate_task(') && hermes.includes('fn locate_task_conn('), 'hermes.rs 提供跨看板定位');
+  assert.ok(lib.includes('fn locate_task(') && lib.includes('hermes::locate_task(&task_id)') && lib.includes('locate_task,'), 'Tauri 命令注册 locate_task');
+  assert.ok(lib.includes('远程模式下不支持跨看板定位'), '远程模式明确拒绝跨看板定位');
+  assert.ok(bridge.includes('"locate_task" =>'), 'e2e 桥支持 locate_task');
+  // 高 2：KPI 落点与数字对应
+  assert.ok(js.includes('function navigate(page, opts = {})') && js.includes("openInsights(opts.tab || 'health')"), 'navigate 支持 insights 页签参数');
+  assert.ok(js.includes("navigate(p, { tab: t.dataset.tab || undefined, scope: t.dataset.scope || undefined })"), 'cmdClick 传递 tab / scope');
+  assert.ok(js.includes("cmdKpi('正在运行', String(m.runningCount)") && js.includes('data-cmd="status" data-status="running"'), '正在运行卡落到运行中状态筛选');
+  assert.ok(js.includes('data-page="inbox" data-scope="project"'), '待我处理卡带当前项目范围');
+  assert.ok(js.includes('data-page="insights" data-tab="trend"'), '近 7 天完成卡落到趋势页签');
+  assert.ok(js.includes('data-page="insights" data-tab="usage"'), '消耗 tokens 卡落到用量页签');
+  assert.ok(js.includes("IB.scope = opts.scope === 'project' ? 'project' : 'all';"), '收件箱支持项目范围');
+  // 高 3 / 中 4：告警、规则命中、运行会话都走跨项目定位
+  assert.ok(js.includes('async function openTaskAnywhere(id)') && js.includes("invoke('locate_task', { taskId: id })"), '统一跨项目定位入口');
+  assert.ok(js.includes("if (a.id) { closeAlerts(true); openTaskAnywhere(a.id); }"), '告警行点击走跨项目定位并关遮罩');
+  assert.ok(js.includes("if (h.taskId) { closeAlerts(true); openTaskAnywhere(h.taskId); }"), '规则命中定位走跨项目定位');
+  assert.ok(js.includes("if (!n) { openTaskAnywhere(id); return; }"), 'openLiveTask 找不到当前项目时跨项目定位');
+  assert.ok(js.includes('function ibScopedItems()') && js.includes('data-ibscope="project"'), '收件箱有当前项目 / 全部看板范围切换');
+  assert.ok(js.includes('const all = ibScopedItems();'), '收件箱计数按范围过滤，和指挥中心口径一致');
+});

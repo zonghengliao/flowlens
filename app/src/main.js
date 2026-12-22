@@ -243,7 +243,8 @@ function renderAlerts() {
   }).join('');
   $$('#alertBody .arow').forEach(b => b.addEventListener('click', () => {
     const a = ALERTS[+b.dataset.i]; if (!a) return;
-    if (a.id && NM.has(a.id)) gotoTaskNode(a.id); else { closeAlerts(); toast('该任务不在当前项目中'); }
+    if (a.id) { closeAlerts(true); openTaskAnywhere(a.id); }
+    else { closeAlerts(); toast('这条动态没有关联任务号'); }
   }));
   $$('#alertBody .aack').forEach(b => b.addEventListener('click', ev => {
     ev.stopPropagation();
@@ -1331,8 +1332,19 @@ function renderDrawer() {
   const dw = $('#dWatch');
   if (dw) dw.addEventListener('click', () => { toggleWatch(n); });
   const dcl = $('#dClone');
-  if (dcl) dcl.addEventListener('click', () => {
-    openNewTask({ title: '副本·' + String(n.title || ''), body: String(n.body || ''), assignee: String(n.assignee || '') });
+  if (dcl) dcl.addEventListener('click', async () => {
+    if (dcl.disabled) return;
+    const oldLabel = dcl.textContent;
+    dcl.disabled = true; dcl.textContent = '读取正文…';
+    let fullBody = String(n.body || '');
+    try {
+      fullBody = await invoke('task_body', { board: st.board, taskId: n.id });
+    } catch (e) {
+      toast('读取完整正文失败，已用当前摘要：' + msgOf(e));
+    }
+    dcl.disabled = false; dcl.textContent = oldLabel;
+    if (st.selected !== n.id) return;   /* 期间换了任务/关了抽屉，别把旧卡开进表单 */
+    openNewTask({ title: '副本·' + String(n.title || ''), body: fullBody, assignee: String(n.assignee || '') });
   });
   const dc = $('#dCopy');
   if (dc) dc.addEventListener('click', () => {
@@ -2535,8 +2547,8 @@ function bind() {
     const lc = e.target.closest('[data-hloc]');
     if (lc) {
       const h = HITS[+lc.dataset.hloc]; if (!h) return;
-      if (h.taskId && NM.has(h.taskId)) gotoTaskNode(h.taskId);
-      else { closeAlerts(); toast(h.taskId ? '该任务不在当前项目里' : '这条记录没有任务号'); }
+      if (h.taskId) { closeAlerts(true); openTaskAnywhere(h.taskId); }
+      else { closeAlerts(); toast('这条记录没有任务号'); }
     }
   });
   $('#hitClear').addEventListener('click', () => { HITS = []; saveHits(); renderHits(); toast('规则命中历史已清空'); });
@@ -3492,9 +3504,22 @@ async function pollLive() {
   } catch (e) { /* 保留上一帧 */ }
   finally { livePolling = false; }
 }
+/* 跨看板/跨项目按任务号定位：先查任务属于哪个看板项目，再切过去打开 */
+async function openTaskAnywhere(id) {
+  if (!id) return;
+  if (D && NM.has(id)) { navigateToTask(id); return; }
+  try {
+    const loc = await invoke('locate_task', { taskId: id });
+    if (!loc || !loc.taskId) { toast('找不到任务 ' + id); return; }
+    if (!loc.project) { toast('任务 ' + id + ' 未关联项目，无法在流程图中定位'); return; }
+    await openInboxItem({ id: loc.taskId, board: loc.board, project: loc.project });
+  } catch (e) {
+    toast('定位任务失败：' + msgOf(e));
+  }
+}
 function openLiveTask(id) {
   const n = NM.get(id);
-  if (!n) { toast('这个任务不在当前项目流程图中'); return; }
+  if (!n) { openTaskAnywhere(id); return; }
   const run = () => {
     try {
       if (st.hidden.has(n.status)) { st.hidden.delete(n.status); buildChips(); relayout(false); }
@@ -3704,12 +3729,12 @@ function openNewTask(prefill) {
   if (prefill && typeof prefill === 'object' && typeof prefill.title === 'string') {
     setNewMode('form');
     const t = String(prefill.title || '').slice(0, 200);
-    const bd = String(prefill.body || '').slice(0, 4000);
+    const bd = String(prefill.body || '');
     const as = String(prefill.assignee || '');
     $('#newTaskTitle').value = t;
     $('#newTaskBody').value = bd;
     if (as && [...selA.options].some(o => o.value === as)) selA.value = as;
-    $('#newTaskHint').textContent = '复制自另一张任务（正文取自当前加载内容，最多 1500 字）；确认后才写入看板 ' + b;
+    $('#newTaskHint').textContent = '复制自另一张任务（已读取完整正文 ' + bd.length + ' 字）；确认后才写入看板 ' + b;
   }
   updateAgentCtx();
 }
@@ -3718,11 +3743,38 @@ function closeNewTask() {
   newBusy = false;
   const go = $('#newTaskGo'); if (go) { go.disabled = false; go.textContent = goLabel(); }
 }
-async function refreshAndJump(id) {
+async function refreshAndJump(id, projectId) {
+  /* 跨项目新建：先切到目标项目再定位；否则任务在当前流程快照里“消失” */
+  if (projectId && projectId !== st.project) {
+    if (!(projects || []).some(p => p.id === projectId)) {
+      try { projects = await invoke('list_projects', { board: st.board }); } catch (e) { /* ignore */ }
+    }
+    await switchProject(projectId);
+  }
   await poll(true);
   closeNewTask();
-  const jump = () => { if (D && D.nodes && NM.has(id)) jumpToNode(id); };
-  jump();
+  if (currentPage !== 'tasks') navigate('tasks');
+  /* 兜底：项目识别不准（例如 Agent 模式自己挑了另一个项目）时按任务号跨看板定位 */
+  if (isTauri && !(D && D.nodes && NM.has(id))) {
+    try {
+      const loc = await invoke('locate_task', { taskId: id });
+      if (loc && loc.taskId && loc.project && (loc.board !== st.board || loc.project !== st.project)) {
+        if (loc.board && loc.board !== st.board) await switchBoard(loc.board);
+        if (loc.project !== st.project) await switchProject(loc.project);
+        if (currentPage !== 'tasks') navigate('tasks');
+      }
+    } catch (e) { /* 定位失败保持当前视图，成功提示里已有任务号 */ }
+  }
+  const jump = () => {
+    if (!(D && D.nodes && NM.has(id))) return;
+    const n = NM.get(id);
+    if (st.hidden.has(n.status)) { st.hidden.delete(n.status); buildChips(); relayout(false); }
+    if (st.watchOnly && !isWatched(st.board, st.project, id)) {
+      st.watchOnly = false; updateWatchBtn(); buildNodes(); relayout(true);
+    }
+    jumpToNode(id);
+  };
+  requestAnimationFrame(() => requestAnimationFrame(jump));
   setTimeout(jump, 700);
 }
 async function submitNewTask() {
@@ -3749,7 +3801,7 @@ async function submitNewTask() {
     show('ok', '✓ 已创建 ' + r.id + ' · ' + (r.title || title) + ' · 状态 ' + r.status + (r.assignee ? ' · 负责人 ' + r.assignee : '') + (mModel ? ' · 模型 ' + mModel : '') + (rp.created ? ' · 已新建项目「' + rp.name + '」' : ''));
     newBusy = false; go.disabled = false; go.textContent = goLabel();
     toast('已创建任务 ' + r.id);
-    await refreshAndJump(r.id);
+    await refreshAndJump(r.id, rp.id);
   } catch (e) {
     newBusy = false; go.disabled = false; go.textContent = goLabel();
     show('bad', '创建失败：' + msgOf(e));
@@ -3781,7 +3833,7 @@ async function submitAgentTask(show) {
     show('ok', '✓ 已创建 ' + r.id + ' · ' + (r.title || '') + ' · 状态 ' + r.status + (r.assignee ? ' · 负责人 ' + r.assignee : '') + (rp.created ? ' · 已新建项目「' + rp.name + '」' : '') + '（' + extra + '）');
     newBusy = false; go.disabled = false; go.textContent = goLabel();
     toast('已创建任务 ' + r.id);
-    await refreshAndJump(r.id);
+    await refreshAndJump(r.id, rp.id);
   } catch (e) {
     newBusy = false; go.disabled = false; go.textContent = goLabel();
     show('bad', '创建失败：' + msgOf(e));
@@ -3854,7 +3906,7 @@ async function submitReqTask(show) {
     show('ok', '✓ 已创建 ' + r.id + ' · ' + (r.title || title) + ' · 状态 ' + r.status + (r.assignee ? ' · 负责人 ' + r.assignee : '') + (rp.created ? ' · 已新建项目「' + rp.name + '」' : ''));
     newBusy = false; go.disabled = false; go.textContent = goLabel();
     toast('已创建任务 ' + r.id);
-    await refreshAndJump(r.id);
+    await refreshAndJump(r.id, rp.id);
   } catch (e) {
     newBusy = false; go.disabled = false; go.textContent = goLabel();
     show('bad', '创建失败：' + msgOf(e));
@@ -4655,11 +4707,12 @@ function navigate(page, opts = {}) {
     showPage('command', opts);
     if (st.pollMs > 0) { poll(true); pollLive(); }
   } else if (page === 'inbox') {
+    IB.scope = opts.scope === 'project' ? 'project' : 'all';
     showPage('inbox', opts);
   } else if (page === 'agents') {
     openAgents(opts.tab || 'arch');
   } else if (page === 'insights') {
-    openInsights('health');
+    openInsights(opts.tab || 'health');
   } else if (page === 'activity') {
     openAlerts();
   } else if (page === 'settings') {
@@ -4763,13 +4816,13 @@ function cmdProjectHtml(m) {
     cmdKpi('完成进度', m.pct + '%', m.done + ' / ' + m.total + ' 已完成', 'ok', '',
       '<span class="cmd-kpi-bar"><i style="width:' + Math.max(0, Math.min(100, m.pct)) + '%"></i></span>') +
     cmdKpi('正在运行', String(m.runningCount), m.live.count ? m.live.count + ' 个会话活跃' : '无活跃会话', 'run',
-      'data-cmd="page" data-page="agents"') +
+      'data-cmd="status" data-status="running"') +
     cmdKpi('待我处理', String(m.pendingCount), '待审 ' + m.reviewCount + ' · 阻塞 ' + m.blockedCount + (m.alerts.unread ? ' · 未读 ' + m.alerts.unread : ''), 'pend',
-      'data-cmd="page" data-page="inbox"') +
+      'data-cmd="page" data-page="inbox" data-scope="project"') +
     cmdKpi('近 7 天完成', String(done7), '日均 ' + (done7 / 7).toFixed(1) + ' 个', 'ok',
-      'data-cmd="page" data-page="insights"') +
+      'data-cmd="page" data-page="insights" data-tab="trend"') +
     cmdKpi('消耗 tokens', tokVal, cacheSub, 'cost',
-      'data-cmd="page" data-page="insights"') +
+      'data-cmd="page" data-page="insights" data-tab="usage"') +
     '</div>';
 
   return kpis +
@@ -4895,7 +4948,7 @@ async function renderCmdPortfolio(force) {
  * 数据：invoke('inbox_scan')（只读扫全部看板：待审 / 阻塞 / 疑似卡死 / 僵尸认领）。
  * 写动作：通过验收 / 打回 / 评论 / 解阻塞 —— 只在本机模式出现，走 task_action（官方 CLI），
  * 表单 + 二次确认 + 写后回读核验；远程模式退回「当前项目只读预览」。 */
-const IB = { data: null, at: 0, err: '', loading: false, kind: 'all', seq: 0, act: null };
+const IB = { data: null, at: 0, err: '', loading: false, kind: 'all', scope: 'all', seq: 0, act: null };
 const IB_KINDS = [
   ['all', '全部'], ['review', '待审'], ['blocked', '阻塞'], ['stalled', '疑似卡死'], ['orphan', '僵尸认领']
 ];
@@ -5002,29 +5055,42 @@ function ibActFormHtml() {
     fields + line +
     '<div class="ibab">' + btns + '</div></div>';
 }
-function ibFiltered() {
+function ibScopedItems() {
   const items = (IB.data && IB.data.items) || [];
+  if (IB.scope !== 'project') return items;
+  const pid = st.project || '';
+  return items.filter(i => i.board === st.board && (pid ? (i.project || '') === pid : !i.project));
+}
+function ibFiltered() {
+  const items = ibScopedItems();
   return IB.kind === 'all' ? items : items.filter(i => i.kind === IB.kind);
 }
 function renderInboxLocal() {
   const el = $('#pageInbox');
   if (!IB.data && !IB.err && !IB.loading) loadInbox();
-  const all = (IB.data && IB.data.items) || [];
+  const all = ibScopedItems();
   const counts = { all: all.length, review: 0, blocked: 0, stalled: 0, orphan: 0 };
   for (const it of all) counts[it.kind] = (counts[it.kind] || 0) + 1;
   const shown = ibFiltered();
-  const chips = '<div class="ibtabs">' + IB_KINDS.map(([k, label]) =>
+  const scopeChips = '<span class="ibscope">' +
+    '<button type="button" class="ibtab' + (IB.scope === 'project' ? ' scope-on' : '') + '" data-ibscope="project" title="只看当前看板当前项目">当前项目</button>' +
+    '<button type="button" class="ibtab' + (IB.scope !== 'project' ? ' scope-on' : '') + '" data-ibscope="all" title="扫描全部看板">全部看板</button></span>';
+  const chips = '<div class="ibtabs">' + scopeChips + IB_KINDS.map(([k, label]) =>
     '<button type="button" class="ibtab' + (IB.kind === k ? ' on' : '') + '" data-kk="' + k + '">' + label + '<em>' + (counts[k] || 0) + '</em></button>').join('') +
-    '<button type="button" class="ibtab refresh" data-act="refresh" title="重新扫描全部看板（只读）">' + (IB.loading ? '扫描中…' : '刷新') + '</button></div>';
+    '<button type="button" class="ibtab refresh" data-act="refresh" title="重新扫描（只读）">' + (IB.loading ? '扫描中…' : '刷新') + '</button></div>';
   let body;
   if (IB.err) body = '<div class="cmd-card"><div class="cmd-empty">扫描失败：' + esc(IB.err) + '</div></div>';
-  else if (!IB.data) body = '<div class="inbox-note">正在扫描全部看板…</div>';
-  else if (!shown.length) body = '<div class="cmd-card"><div class="cmd-empty">' + (IB.kind === 'all' ? '现在没有待审、阻塞或卡死的任务' : '这一类现在是空的') + '</div></div>';
+  else if (!IB.data) body = '<div class="inbox-note">正在扫描看板…</div>';
+  else if (!shown.length) body = '<div class="cmd-card"><div class="cmd-empty">' + (IB.kind === 'all' ? (IB.scope === 'project' ? '当前项目没有待审、阻塞或卡死的任务' : '现在没有待审、阻塞或卡死的任务') : '这一类现在是空的') + '</div></div>';
   else body = shown.map(ibItemHtml).join('');
   const errs = (IB.data && IB.data.errors && IB.data.errors.length)
     ? '<div class="inbox-note">有 ' + IB.data.errors.length + ' 个来源读取失败：' + esc(IB.data.errors.join('；')) + '</div>' : '';
-  const summary = '跨 ' + ((IB.data && IB.data.boards) || 0) + ' 个看板扫描：待审 ' + counts.review + ' · 阻塞 ' + counts.blocked +
-    ' · 疑似卡死 ' + counts.stalled + ' · 僵尸认领 ' + counts.orphan + '（不含「偏慢」提示）' +
+  const scopeNote = IB.scope === 'project'
+    ? '当前项目（' + esc(st.board || '') + (st.project ? ' / ' + esc(st.project) : '') + '）· 1 个看板扫描：待审 ' + counts.review + ' · 阻塞 ' + counts.blocked +
+      ' · 疑似卡死 ' + counts.stalled + ' · 僵尸认领 ' + counts.orphan
+    : '跨 ' + ((IB.data && IB.data.boards) || 0) + ' 个看板扫描：待审 ' + counts.review + ' · 阻塞 ' + counts.blocked +
+      ' · 疑似卡死 ' + counts.stalled + ' · 僵尸认领 ' + counts.orphan + '（不含「偏慢」提示）';
+  const summary = scopeNote +
     (IB.at ? ' · 扫描于 ' + rel(IB.at) : '') + ' · 写动作走官方 CLI（仅本机）';
   el.innerHTML = '<div class="inbox-wrap">' +
     '<div class="pg-head"><div class="pg-head-in"><div><h2 class="pg-title"><span class="pg-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 13.5h4.2l1.4 2.8h4.8l1.4-2.8H20"/><path d="M5.6 5.5h12.8L20 13.5v4.2a1.3 1.3 0 0 1-1.3 1.3H5.3A1.3 1.3 0 0 1 4 17.7v-4.2z"/></svg></span><span>待我处理</span></h2>' +
@@ -5075,8 +5141,7 @@ function cmdClick(e) {
   }
   if (cmd === 'page') {
     const p = t.dataset.page;
-    if (t.dataset.tab) openAgents(t.dataset.tab);
-    else navigate(p);
+    navigate(p, { tab: t.dataset.tab || undefined, scope: t.dataset.scope || undefined });
     return;
   }
   if (cmd === 'task') { navigateToTask(t.dataset.id); return; }
@@ -5094,7 +5159,7 @@ function cmdClick(e) {
   }
   if (cmd === 'live') {
     const id = t.dataset.task || '';
-    if (id && NM.has(id)) navigateToTask(id);
+    if (id) openLiveTask(id);
     else navigate('agents', { tab: 'live' });
     return;
   }
@@ -5120,6 +5185,8 @@ function inboxClick(e) {
     navigateToTask(t0.dataset.inbox);
     return;
   }
+  const sc = e.target.closest('[data-ibscope]');
+  if (sc) { IB.scope = sc.dataset.ibscope === 'project' ? 'project' : 'all'; renderInbox(); return; }
   const tab = e.target.closest('[data-kk]');
   if (tab) { IB.kind = tab.dataset.kk; renderInbox(); return; }
   const act = e.target.closest('[data-act]');

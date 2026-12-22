@@ -177,6 +177,8 @@ html[data-theme="dark"] .page-shell .btn.primary,html[data-theme="dark"] .inbox-
 .inbox-wrap .pg-body{gap:14px}
 .inbox-note{font-size:11.5px;line-height:1.6;color:var(--text-3)}
 .inbox-wrap .ibtabs{margin-top:2px}
+.inbox-wrap .ibscope{display:inline-flex;align-items:center;gap:4px;margin-right:4px;padding-right:8px;border-right:1px solid var(--border)}
+.inbox-wrap .ibscope .ibtab.scope-on{color:var(--text);font-weight:600;background:var(--subtle);border-color:var(--border)}
 .pg-tabbar{width:100%;max-width:var(--pgmax);margin:0 auto;padding:14px var(--pgpad) 0}
 .pg-tabbar .ibtabs{margin:0;padding:0}
 .inbox-wrap .ibtab.refresh{margin-left:auto;border-color:var(--border);height:30px;padding:0 11px}
