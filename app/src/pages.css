@@ -1,0 +1,258 @@
+/* =====================================================================
+   FlowLens 页面统一规范（pages.css）
+   - 所有非画布页共用：1120 内容宽 / 32 边距 / 白色页头带 / 24px 标题
+   - 卡片统一：panel 底 + 1px border + 14px 圆角 + 16~18px 内边距
+   - 控件统一：30/32 高 + 8px 圆角；页签统一为轻量胶囊
+   ===================================================================== */
+html[data-theme]{
+  --pgmax:1120px;
+  --pgpad:32px;
+  /* 旧模块引用了但主题没定义的别名：一次补齐，避免同一页面里控件颜色漂移 */
+  --card:var(--panel);
+  --foreground:var(--text);
+  --muted:var(--subtle);
+  --muted-foreground:var(--text-3);
+  --accent:var(--brand);
+  --input-bg:var(--bg);
+  --bad:var(--st-blocked);
+  --warn:var(--st-running);
+  --st-running-bg:color-mix(in srgb,var(--st-running) 12%,transparent);
+}
+
+#pageCommand,#pageInbox{background:var(--bg)}
+
+/* ---------- 统一页头带 ---------- */
+.pg-head{flex:none;background:var(--panel);border-bottom:1px solid var(--border)}
+.pg-head-in{width:100%;max-width:var(--pgmax);margin:0 auto;padding:24px var(--pgpad) 20px;display:flex;align-items:flex-end;justify-content:space-between;gap:20px}
+.pg-title{margin:0;font-size:24px;font-weight:700;line-height:1.15;letter-spacing:-.02em;color:var(--text)}
+.pg-sub{margin-top:8px;font-size:12px;line-height:1.55;color:var(--text-3)}
+.pg-body{width:100%;max-width:var(--pgmax);margin:0 auto;padding:20px var(--pgpad) 48px;display:flex;flex-direction:column;gap:14px}
+
+/* page-shell 系列（洞察 / 动态 / 设置）对齐到同一页头与正文宽度 */
+.modal-mask.page-shell{padding:0;background:var(--bg)}
+.page-shell > .modal{background:var(--bg)}
+.page-shell > .modal > .mh{
+  flex:none;align-items:flex-start;gap:16px;
+  padding:24px max(var(--pgpad),calc((100% - var(--pgmax))/2 + var(--pgpad))) 20px;
+  background:var(--panel);border-bottom:1px solid var(--border);
+}
+.page-shell > .modal > .mh .mt{font-size:24px;font-weight:700;line-height:1.15;letter-spacing:-.02em}
+.page-shell > .modal > .mh .ms{margin-top:8px;font-size:12px;line-height:1.55;color:var(--text-3)}
+.page-shell > .modal > .mx,.ag-x{flex:none;width:30px;height:30px;border:1px solid var(--border);border-radius:8px;background:var(--panel);color:var(--text-3);font-size:16px;line-height:1;display:grid;place-items:center;cursor:pointer}
+.page-shell > .modal > .mx:hover,.ag-x:hover{color:var(--text);border-color:var(--border-2);background:var(--subtle)}
+.page-shell > .modal > .mb{
+  width:100%;max-width:var(--pgmax);margin:0 auto;padding:20px var(--pgpad) 32px;
+  max-height:none!important;flex:1;min-height:0;overflow:auto;
+}
+.page-shell > .modal > .mf{
+  width:100%;padding:12px max(var(--pgpad),calc((100% - var(--pgmax))/2 + var(--pgpad))) 16px;
+  background:var(--panel);border-top:1px solid var(--border);
+}
+.page-shell > .modal.insight > .mb,
+.page-shell > .modal.alerts > .mb,
+.page-shell > .modal.settings > .mb{padding:20px var(--pgpad) 32px;max-width:var(--pgmax)}
+.page-shell > .modal.insight > .mb{padding-top:14px}
+.page-shell > .modal > .mf .ihint{font-size:11.5px;line-height:1.5;color:var(--text-3)}
+
+/* ---------- 统一页签 ---------- */
+.itabbar,.stabrow,.ag-tabs,.ibtabs{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
+.page-shell .itabbar{
+  position:sticky;top:0;z-index:3;padding:0 0 14px;margin:0 0 14px;
+  background:var(--bg);border-bottom:1px solid var(--border);
+}
+.itabbar .itab,.stabrow .stab,.ag-tabs .ag-tab,.inbox-wrap .ibtab{
+  display:inline-flex;align-items:center;gap:5px;height:30px;padding:0 12px;
+  border:1px solid transparent;border-radius:8px;background:transparent;
+  color:var(--text-2);font:inherit;font-size:12px;font-weight:500;line-height:1;cursor:pointer;white-space:nowrap;
+  transition:background .12s,color .12s,border-color .12s;
+}
+.itabbar .itab:hover,.stabrow .stab:hover,.ag-tabs .ag-tab:hover,.inbox-wrap .ibtab:hover{color:var(--text);background:var(--subtle)}
+.itabbar .itab.on,.stabrow .stab.on,.ag-tabs .ag-tab.on,.inbox-wrap .ibtab.on{
+  color:var(--text);font-weight:600;
+  background:color-mix(in srgb,var(--brand) 10%,var(--panel));
+  border-color:color-mix(in srgb,var(--brand) 30%,var(--border));
+}
+.itabbar .itab em,.stabrow .stab em,.ag-tabs .ag-tab b,.inbox-wrap .ibtab em{
+  font-style:normal;font:600 10.5px var(--mono);color:var(--text-3)
+}
+.itabbar .itab.on em,.ag-tabs .ag-tab.on b,.inbox-wrap .ibtab.on em{color:var(--text-2)}
+.page-shell .stabrow{
+  width:100%;padding:14px max(var(--pgpad),calc((100% - var(--pgmax))/2 + var(--pgpad))) 0;
+  background:transparent;border-bottom:0;
+}
+.page-shell .stabrow .stab{margin-bottom:0}
+
+/* ---------- 统一卡片 / 分节 ---------- */
+.cmd-card,.inbox-wrap .cmd-card,
+.itab-pane > .isec,.brhist .bhitem,
+.alert-tools .ahits{
+  border:1px solid var(--border);border-radius:14px;background:var(--panel);box-shadow:none;
+}
+.cmd-card{padding:16px 18px 18px;gap:12px}
+.cmd-card-h h3,.isec > h4{
+  margin:0;font-size:12.5px;font-weight:650;letter-spacing:0;color:var(--text);
+  display:flex;align-items:center;gap:7px;line-height:1.4;
+}
+.isec > h4{margin-bottom:10px;color:var(--text)}
+.isec h4 em{font-style:normal;font:500 10.5px var(--mono);color:var(--text-3);background:var(--subtle);border-radius:99px;padding:1px 6px}
+.itab-pane > .isec{margin-top:14px;padding:16px 18px;overflow:hidden}
+.itab-pane > .isec:first-child{margin-top:0}
+.isec .iempty{padding:6px 2px}
+
+/* 洞察页顶部的 4 个统计块：与指挥中心 KPI 卡片同一语言 */
+.igrid{gap:12px;margin:2px 0}
+.igrid .itile{border:1px solid var(--border);border-radius:14px;background:var(--panel);padding:14px 16px}
+.igrid .itile label{font-size:11px;color:var(--text-3);letter-spacing:0;margin-bottom:4px}
+.igrid .itile b{font-size:23px;font-weight:680;letter-spacing:-.02em}
+.igrid .itile small{font-size:11px;margin-top:3px}
+
+/* ---------- 统一输入控件 ---------- */
+.page-shell .fields input,.page-shell .fields select,.page-shell .fields textarea,
+.page-shell .ntgrid input,.page-shell .ntgrid select,
+.page-shell .afilter input,.page-shell .afilter select,
+.page-shell .arulebar input,.page-shell .arulebar select,
+.page-shell .asel select,.page-shell .hfield input,
+.inbox-wrap .ibf input,.inbox-wrap .ibf select,.inbox-wrap .ibf textarea{
+  border:1px solid var(--border);border-radius:8px;background:var(--panel);color:var(--text);
+  font:12px var(--font);outline:none;box-sizing:border-box;
+}
+.page-shell .fields input,.page-shell .fields select,.page-shell .ntgrid input,.page-shell .ntgrid select,
+.page-shell .afilter input,.page-shell .afilter select,.page-shell .arulebar input,.page-shell .arulebar select,
+.page-shell .asel select,.page-shell .hfield input,
+.inbox-wrap .ibf input,.inbox-wrap .ibf select{height:32px;padding:0 10px}
+.page-shell .fields textarea,.inbox-wrap .ibf textarea{padding:8px 10px;font:12px/1.6 var(--font)}
+.page-shell .fields input:focus,.page-shell .fields select:focus,.page-shell .fields textarea:focus,
+.page-shell .afilter input:focus,.page-shell .afilter select:focus,.page-shell .arulebar input:focus,.page-shell .arulebar select:focus,
+.page-shell .hfield input:focus,.inbox-wrap .ibf input:focus,.inbox-wrap .ibf select:focus,.inbox-wrap .ibf textarea:focus{
+  border-color:var(--brand-2);box-shadow:0 0 0 3px color-mix(in srgb,var(--brand-2) 20%,transparent);
+}
+.page-shell .fields label,.inbox-wrap .ibf>span{font-size:11.5px;font-weight:600;color:var(--text-2)}
+.page-shell .fields label .hint{font-weight:400;color:var(--text-3)}
+.page-shell .fields .tip,.page-shell .ntip,.page-shell .htip{font-size:11.5px;line-height:1.65;color:var(--text-3)}
+.page-shell .htip{border:1px solid var(--border);border-radius:10px;background:var(--subtle);padding:10px 12px}
+.page-shell .ntgrid{gap:12px}
+
+/* ---------- 统一按钮 ---------- */
+.page-shell .btn,.inbox-wrap .btn,.inbox-wrap .ibbtn{height:30px;padding:0 11px;border-radius:8px;border:1px solid var(--border);background:var(--panel);color:var(--text-2);font:500 12px var(--font)}
+.page-shell .btn:hover,.inbox-wrap .btn:hover,.inbox-wrap .ibbtn:hover{border-color:var(--border-2);color:var(--text)}
+.page-shell .btn.primary,.inbox-wrap .btn.primary,.inbox-wrap .ibbtn.pri{background:#2E3D49;border-color:#2E3D49;color:#fff;font-weight:600}
+html[data-theme="dark"] .page-shell .btn.primary,html[data-theme="dark"] .inbox-wrap .btn.primary,html[data-theme="dark"] .inbox-wrap .ibbtn.pri{background:#DDE5EA;border-color:#DDE5EA;color:#161B20}
+.page-shell .btn.sm,.inbox-wrap .btn.sm{height:26px;padding:0 9px;font-size:11.5px}
+.page-shell .btn.idesc{height:28px;padding:0 10px;font-size:11.5px}
+
+/* ---------- 指挥中心 ---------- */
+#pageCommand .cmd-wrap{max-width:none;width:100%;margin:0;padding:0 0 48px;gap:20px}
+#pageCommand .cmd-wrap > *:not(.cmd-head){width:min(calc(100% - var(--pgpad)*2),calc(var(--pgmax) - var(--pgpad)*2));margin-left:auto;margin-right:auto;flex:none}
+.cmd-hero.cmd-head{
+  position:relative;align-items:flex-end;gap:20px;padding:24px max(var(--pgpad),calc((100% - var(--pgmax))/2 + var(--pgpad))) 20px;
+  background:var(--panel);border-bottom:1px solid var(--border);
+}
+.cmd-hero.cmd-head h2{font-size:24px;font-weight:700;line-height:1.15;letter-spacing:-.02em}
+.cmd-hero .cmd-sub{margin-top:8px;font-size:12px;line-height:1.55;color:var(--text-3);gap:0}
+.cmd-hero .cmd-sub .cmd-chip{font-size:12px;color:var(--text-2)}
+.cmd-hero .cmd-actions{padding-bottom:0;gap:8px}
+.cmd-hero .cmd-seg{height:30px;padding:2px;border-radius:8px;background:var(--subtle);box-shadow:none}
+.cmd-hero .cmd-seg button{height:26px;border-radius:6px;padding:0 12px;font-size:12px}
+.cmd-hero .btn{height:30px;padding:0 11px;border-radius:8px;font-size:12px}
+.cmd-kpis,.cmd-tiles{border-radius:14px}
+.cmd-card{padding:16px 18px 18px}
+.cmd-kpi{padding:16px 17px 15px}
+.cmd-kpi-v{font-size:25px;font-weight:680}
+.cmd-kpi-l,.cmd-tile label{font-size:11px;color:var(--text-3)}
+.cmd-tile{padding:14px 16px}
+.cmd-tile b{font-size:22px;font-weight:680}
+
+/* ---------- 待我处理 ---------- */
+.inbox-wrap{max-width:none;width:100%;margin:0;padding:0;display:block}
+.inbox-wrap .pg-title{font-size:24px;font-weight:700;line-height:1.15;letter-spacing:-.02em}
+.inbox-wrap .pg-sub{margin-top:8px;font-size:12px;line-height:1.55;color:var(--text-3)}
+.inbox-wrap .pg-body{gap:14px}
+.inbox-note{font-size:11.5px;line-height:1.6;color:var(--text-3)}
+.inbox-wrap .ibtabs{margin-top:2px}
+.pg-tabbar{width:100%;max-width:var(--pgmax);margin:0 auto;padding:14px var(--pgpad) 0}
+.pg-tabbar .ibtabs{margin:0;padding:0}
+.inbox-wrap .ibtab.refresh{margin-left:auto;border-color:var(--border);height:30px;padding:0 11px}
+.inbox-wrap .ibtab.refresh:hover{border-color:var(--border-2)}
+.inbox-wrap .inbox-list{gap:10px}
+.inbox-wrap .inbox-item{border:1px solid var(--border);border-radius:14px;background:var(--panel);padding:12px 14px;gap:12px}
+.inbox-wrap .inbox-item:hover{border-color:var(--border-2)}
+.inbox-wrap .inbox-item .ibk{font-size:10.5px;font-weight:600;padding:2px 8px;border-radius:99px;background:var(--subtle);border:1px solid transparent}
+.inbox-wrap .inbox-item .ibt{font-size:12.5px;font-weight:600}
+.inbox-wrap .inbox-item .ibs,.inbox-wrap .inbox-item .ibr{font-size:11px;color:var(--text-3)}
+.inbox-wrap .inbox-item .ibacts{gap:6px}
+.inbox-wrap .inbox-act{border:1px solid color-mix(in srgb,var(--brand) 35%,var(--border));border-radius:14px;background:var(--panel);padding:14px 16px;gap:10px}
+
+/* ---------- Agent 页 ---------- */
+.agent-page{background:var(--bg)}
+.ag-head{
+  flex:none;display:block;height:auto;padding:0;gap:0;
+  background:var(--panel);border-bottom:1px solid var(--border);
+}
+.ag-head-main{
+  width:100%;max-width:var(--pgmax);margin:0 auto;padding:24px var(--pgpad) 20px;
+  display:flex;align-items:flex-end;gap:16px;
+}
+.ag-head-left{min-width:0}
+.ag-title{display:flex;align-items:center;gap:10px;font-size:24px;font-weight:700;line-height:1.15;letter-spacing:-.02em;min-width:0}
+.ag-logo{flex:none;align-self:center;width:26px;height:26px;border-radius:7px;background:#3A4E5C;color:#fff;font-size:12px;display:grid;place-items:center}
+.ag-titletext{white-space:nowrap}
+.ag-sub{display:block;margin-top:8px;font-size:12px;font-weight:400;line-height:1.55;color:var(--text-3);letter-spacing:0}
+.ag-stats{margin-left:auto;gap:14px;font-size:11.5px;color:var(--text-2)}
+.ag-tabbar{flex:none;width:100%;max-width:var(--pgmax);margin:0 auto;padding:14px var(--pgpad) 0}
+.ag-tabs{display:flex;align-items:center;gap:4px;padding:0;margin:0;border:0;border-radius:0;background:transparent}
+.ag-body{
+  flex:1;min-height:0;width:100%;max-width:var(--pgmax);margin:0 auto;
+  padding:14px var(--pgpad) 12px;gap:12px;
+}
+.ag-stage{border:1px solid var(--border);border-radius:14px;background:var(--panel);padding:30px 24px 36px}
+.ag-feed{border:1px solid var(--border);border-radius:14px;background:var(--panel)}
+.ag-sessions{width:100%;max-width:var(--pgmax);margin:0 auto;padding:20px var(--pgpad) 40px}
+.ag-sess-head{margin-bottom:12px}
+.ag-sess-head b{font-size:12.5px;font-weight:650}
+.ag-sess-head span{font-size:11.5px;color:var(--text-3)}
+.ag-err{inset:120px 0 0}
+
+/* ---------- 洞察页 ---------- */
+.page-shell .modal.insight .itab-pane{display:block}
+.page-shell .modal.insight .isec .irow{padding:7px 8px;border-radius:8px}
+.page-shell .modal.insight .isec .irow:hover{background:var(--subtle)}
+.page-shell .modal.insight .snapsec .snapmeta,.page-shell .modal.insight .snapsec .sdeltas{margin-top:8px}
+.page-shell .modal.insight .btn.idesc{margin-left:auto}
+
+/* ---------- 动态页 ---------- */
+.page-shell .modal.alerts{background:var(--bg)}
+.alert-tools{
+  width:min(calc(100% - var(--pgpad)*2),calc(var(--pgmax) - var(--pgpad)*2));
+  margin:18px auto 0;display:flex;flex-direction:column;gap:10px;
+}
+.alert-tools .afilter{margin:0;gap:8px}
+.alert-tools .afilter input{flex:1;min-width:0}
+.alert-tools .afilter select{min-width:120px}
+.alert-tools .aset{padding:0;border-bottom:0;gap:14px;font-size:11.5px}
+.alert-tools .aset .btn{margin-left:auto}
+.alert-tools .arulebar{padding:0;border-bottom:0;gap:8px}
+.alert-tools .arulebar input{flex:1;min-width:160px}
+.alert-tools .arulebar select{min-width:110px}
+.alert-tools .ahits{margin:0;padding:10px 12px;border-radius:14px}
+.alert-tools .ahempty,.alert-tools .ahrow{font-size:11.5px}
+.page-shell .modal.alerts > .mb{padding-top:14px}
+
+/* ---------- 设置页 ---------- */
+.page-shell .modal.settings > .mb{max-width:var(--pgmax)}
+.page-shell .modal.settings .modes{gap:10px}
+.page-shell .modal.settings .mode{border-radius:12px}
+.page-shell .modal.settings .hcard{border-radius:12px;padding:11px 13px}
+.page-shell .modal.settings .bfrow{margin-top:12px}
+.page-shell .modal.settings #auditTable th{padding:7px 10px}
+.page-shell .modal.settings #auditTable td{padding:6px 10px}
+
+/* ---------- 窄屏 ---------- */
+@media (max-width:1280px){
+  html[data-theme]{--pgpad:20px}
+}
+@media (max-width:860px){
+  html[data-theme]{--pgpad:16px}
+  .pg-head-in,.ag-head-main,.ag-tabbar,.ag-body,.ag-sessions{flex-wrap:wrap}
+  .ag-stats{margin-left:0}
+  .cmd-hero.cmd-head{align-items:flex-start;flex-wrap:wrap}
+}

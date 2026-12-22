@@ -369,6 +369,7 @@
       </div>
       <button class="mx" id="alertX" title="关闭 (Esc)">×</button>
     </div>
+    <div class="alert-tools">
     <div class="afilter">
       <input id="alertSearch" placeholder="搜索提醒：标题 / 任务编号" autocomplete="off" spellcheck="false">
       <select id="alertKind" title="按提醒类型筛选"><option value="">全部类型</option></select>
@@ -403,6 +404,7 @@
       <div class="ahhead"><span id="hitSub">规则命中历史 · 共 0 条（最多保留 200 条）</span><button class="btn sm" id="hitClear" title="清空规则命中历史（只清本机记录，不影响上面的动态）">清空</button></div>
       <div class="ahlist" id="hitList"></div>
     </div>
+    </div><!-- /alert-tools -->
     <div class="mb" id="alertBody"></div>
     <div class="mf"><span class="ihint">只读 · 不写任何 Hermes 数据 · 点击条目定位任务 · 按 N 或 Esc 关闭</span></div>
   </div>
@@ -798,14 +800,21 @@
 <div class="agent-page" id="agentPage" hidden role="dialog" aria-modal="false" aria-label="Agent 架构视图">
   <div class="ag-aurora" aria-hidden="true"><i></i><i></i><i></i></div>
   <header class="ag-head">
-    <div class="ag-title"><span class="ag-logo" aria-hidden="true">◈</span>Agent<span class="ag-sub">Hermes 团队 · 实时态势</span></div>
+    <div class="ag-head-main">
+      <div class="ag-head-left">
+        <div class="ag-title"><span class="ag-logo" aria-hidden="true">◈</span><span class="ag-titletext">Agent</span></div>
+        <div class="ag-sub">Hermes 团队 · 实时态势</div>
+      </div>
+      <div class="ag-stats" id="agentStats"></div>
+      <button class="ag-x" id="agentX" title="返回 (Esc)" aria-label="返回">×</button>
+    </div>
+  </header>
+  <div class="ag-tabbar">
     <div class="ag-tabs" role="tablist" aria-label="Agent 页签">
       <button type="button" class="ag-tab on" id="agentTabArch" role="tab" aria-selected="true" title="Agent 架构（A）">架构</button>
       <button type="button" class="ag-tab" id="agentTabLive" role="tab" aria-selected="false" title="活动会话（L）">会话 <b id="agentLiveCnt">0</b></button>
     </div>
-    <div class="ag-stats" id="agentStats"></div>
-    <button class="ag-x" id="agentX" title="返回 (Esc)" aria-label="返回">×</button>
-  </header>
+  </div>
   <div class="ag-body">
     <section class="ag-stage" id="agentStage" aria-label="Agent 架构图">
       <div class="ag-dots-bg" aria-hidden="true"></div>

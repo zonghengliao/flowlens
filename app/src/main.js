@@ -1,6 +1,7 @@
 import './styles.css';
 import './shell.css';
 import './live.css';
+import './pages.css';
 import { startConstellation } from './stars.js';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
@@ -4830,8 +4831,7 @@ function renderCommandCenter(forcePort) {
   if (!el) return;
   if (!D) {
     el.innerHTML = '<div class="cmd-wrap"><div class="cmd-hero cmd-head"><div class="cmd-hero-main">' +
-      '<div class="cmd-eyebrow"><span class="cmd-live-dot"></span>实时监控<span class="cmd-eyebrow-sep">·</span>只读</div>' +
-      '<h2>指挥中心</h2><div class="cmd-sub"><span>正在读取看板数据…</span></div></div></div>' +
+      '<h2>指挥中心</h2><div class="cmd-sub"><span>实时监控 · 只读</span><span class="cmd-sep">·</span><span>正在读取看板数据…</span></div></div></div>' +
       '<div class="cmd-card"><div class="cmd-empty">数据加载后这里会显示当前项目的进度、运行中任务、待处理与最近动态。</div></div></div>';
     return;
   }
@@ -4842,9 +4842,8 @@ function renderCommandCenter(forcePort) {
   const m = buildDashboard(D, LIVE, ALERTS, now, { avgDurMs: I.avgDur, costUsd: cost.total, hasCost: cost.has, usageTasks: U.total.tasks, usage: U.hasUsage ? U.total : null, unread: alertUnread });
   const header = '<div class="cmd-hero cmd-head">' +
     '<div class="cmd-hero-main">' +
-      '<div class="cmd-eyebrow"><span class="cmd-live-dot"></span>实时监控<span class="cmd-eyebrow-sep">·</span>只读</div>' +
       '<h2>指挥中心</h2>' +
-      '<div class="cmd-sub"><span class="cmd-chip">看板 ' + esc(st.board || '') + '</span><span class="cmd-chip">' + esc(m.project || '') + '</span>' +
+      '<div class="cmd-sub"><span class="cmd-chip">实时监控 · 只读</span><span class="cmd-sep">·</span><span class="cmd-chip">看板 ' + esc(st.board || '') + '</span><span class="cmd-chip">' + esc(m.project || '') + '</span>' +
         '<span>' + esc(m.total + ' 个任务 · 完成 ' + m.pct + '%') + '</span><span class="cmd-sep">·</span>' +
         '<span>刷新间隔 ' + esc(pollLabel(st.pollMs)) + '</span>' +
         (lastSyncAt ? '<span class="cmd-sep">·</span><span>更新于 ' + esc(rel(lastSyncAt)) + '</span>' : '') +
@@ -5024,12 +5023,17 @@ function renderInboxLocal() {
   else body = shown.map(ibItemHtml).join('');
   const errs = (IB.data && IB.data.errors && IB.data.errors.length)
     ? '<div class="inbox-note">有 ' + IB.data.errors.length + ' 个来源读取失败：' + esc(IB.data.errors.join('；')) + '</div>' : '';
-  el.innerHTML = '<div class="inbox-wrap"><h2>待我处理</h2>' +
-    '<div class="inbox-note">跨 ' + ((IB.data && IB.data.boards) || 0) + ' 个看板扫描：待审 ' + counts.review + ' · 阻塞 ' + counts.blocked +
+  const summary = '跨 ' + ((IB.data && IB.data.boards) || 0) + ' 个看板扫描：待审 ' + counts.review + ' · 阻塞 ' + counts.blocked +
     ' · 疑似卡死 ' + counts.stalled + ' · 僵尸认领 ' + counts.orphan + '（不含「偏慢」提示）' +
-    (IB.at ? ' · 扫描于 ' + rel(IB.at) : '') + '<br>写动作（通过验收 / 打回 / 改派 / 评论 / 解阻塞）只在本机模式出现，走官方 CLI 并回读核验；跨看板打开任务会切到对应看板。</div>' +
-    chips + (IB.act ? ibActFormHtml() : '') +
-    '<div class="inbox-list">' + body + '</div>' + errs + '</div>';
+    (IB.at ? ' · 扫描于 ' + rel(IB.at) : '') + ' · 写动作走官方 CLI（仅本机）';
+  el.innerHTML = '<div class="inbox-wrap">' +
+    '<div class="pg-head"><div class="pg-head-in"><div><h2 class="pg-title">待我处理</h2>' +
+    '<div class="inbox-note pg-sub">' + summary + '</div></div></div></div>' +
+    '<div class="pg-tabbar ibtabbar">' + chips + '</div>' +
+    '<div class="pg-body inbox-body">' +
+    '<div class="inbox-note">写动作（通过验收 / 打回 / 改派 / 评论 / 解阻塞）只在本机模式出现，走官方 CLI 并回读核验；跨看板打开任务会切到对应看板。</div>' +
+    (IB.act ? ibActFormHtml() : '') +
+    '<div class="inbox-list">' + body + '</div>' + errs + '</div></div>';
 }
 
 /* 待我处理：远程 / 浏览器预览的只读兜底（当前项目待审 / 阻塞），写操作不出现 */
@@ -5038,7 +5042,8 @@ function renderInbox() {
   if (!el) return;
   if (inboxLocalAllowed()) { renderInboxLocal(); return; }
   if (!D) {
-    el.innerHTML = '<div class="inbox-wrap"><h2>待我处理</h2><div class="inbox-note">正在读取看板数据…</div></div>';
+    el.innerHTML = '<div class="inbox-wrap"><div class="pg-head"><div class="pg-head-in"><div><h2 class="pg-title">待我处理</h2>' +
+      '<div class="inbox-note pg-sub">正在读取看板数据…</div></div></div></div></div>';
     return;
   }
   const m = buildDashboard(D, LIVE, ALERTS, Date.now(), { unread: alertUnread });
@@ -5049,11 +5054,14 @@ function renderInbox() {
       '<span class="ibm"><span class="ibt">' + esc(p.title || p.id) + '</span><span class="ibs">' + esc(p.id + (p.assignee ? ' · 负责人 ' + p.assignee : '') + (age ? ' · 已等待 ' + age : '')) + '</span></span>' +
       '<span class="ibact">查看任务 →</span></button>';
   }).join('');
-  el.innerHTML = '<div class="inbox-wrap"><h2>待我处理</h2>' +
-    '<div class="inbox-note">当前项目 ' + m.pendingCount + ' 项需要关注（待审 ' + m.reviewCount + ' · 阻塞/僵尸 ' + m.blockedCount + '）' + (m.alerts.unread ? ' · 未读动态 ' + m.alerts.unread : '') + '<br>跨看板聚合与写动作（通过验收 / 打回 / 评论 / 解阻塞）仅本机模式可用；当前为只读预览。</div>' +
+  el.innerHTML = '<div class="inbox-wrap">' +
+    '<div class="pg-head"><div class="pg-head-in"><div><h2 class="pg-title">待我处理</h2>' +
+    '<div class="inbox-note pg-sub">当前项目 ' + m.pendingCount + ' 项需要关注（待审 ' + m.reviewCount + ' · 阻塞/僵尸 ' + m.blockedCount + '）' + (m.alerts.unread ? ' · 未读动态 ' + m.alerts.unread : '') + '</div></div></div></div>' +
+    '<div class="pg-body inbox-body">' +
+    '<div class="inbox-note">跨看板聚合与写动作（通过验收 / 打回 / 评论 / 解阻塞）仅本机模式可用；当前为只读预览。</div>' +
     '<div class="inbox-list">' + (items || '<div class="cmd-card"><div class="cmd-empty">当前项目现在没有待审或阻塞任务</div></div>') + '</div>' +
     (m.alerts.unread ? '<div class="cmd-card"><div class="cmd-card-h"><h3>未读动态</h3><button class="cmd-link" data-inbox="__activity">查看动态 →</button></div><div class="cmd-empty" style="text-align:left">有 ' + m.alerts.unread + ' 条未读提醒，动态页查看历史与规则。</div></div>' : '') +
-    '</div>';
+    '</div></div>';
 }
 
 function cmdClick(e) {
