@@ -1307,9 +1307,26 @@ await step('Agent 架构视图（FlowLens-61）：打开 → 架构图/团队/�
   must(!v.hidden && v.nodes >= 2 && v.teams >= 1 && v.links === v.teams, '架构页节点/团队/连线不对：' + JSON.stringify(v));
   must(v.stats.includes('个 Agent') && v.stats.includes('工作中'), '顶部统计不对：' + v.stats);
   must(v.feed >= 1 && v.lock, '命令流或滚动锁缺失：' + JSON.stringify(v));
+  const feedInit = await page.evaluate(() => {
+    const pane = document.querySelector('#agentFeedPane'), tgl = document.querySelector('#agentFeedToggle'), list = document.querySelector('#agentFeed');
+    const r = pane.getBoundingClientRect(), s = document.querySelector('#agentStage').getBoundingClientRect();
+    return { collapsed: pane.classList.contains('collapsed'), exp: tgl.getAttribute('aria-expanded'), listH: list.offsetHeight, paneW: r.width, stageW: s.width, below: r.top >= s.bottom - 1 };
+  });
+  must(feedInit.collapsed && feedInit.exp === 'false' && feedInit.listH === 0, '实时命令流默认应收起：' + JSON.stringify(feedInit));
+  must(feedInit.below && Math.abs(feedInit.paneW - feedInit.stageW) < 2, '实时命令流应在底部且与舞台同宽：' + JSON.stringify(feedInit));
+  await page.click('#agentFeedToggle');
+  await page.waitForTimeout(220);
+  const feedOpen = await page.evaluate(() => {
+    const pane = document.querySelector('#agentFeedPane'), tgl = document.querySelector('#agentFeedToggle'), list = document.querySelector('#agentFeed');
+    return { collapsed: pane.classList.contains('collapsed'), exp: tgl.getAttribute('aria-expanded'), listH: list.offsetHeight };
+  });
+  must(!feedOpen.collapsed && feedOpen.exp === 'true' && feedOpen.listH > 60, '实时命令流展开失败：' + JSON.stringify(feedOpen));
   await page.click('#agentFeed .ag-fl');
   await page.waitForTimeout(180);
   must((await page.locator('.ag-node.ag-flash').count()) >= 1, '点击命令未高亮对应 Agent 节点');
+  await page.click('#agentFeedToggle');
+  await page.waitForTimeout(160);
+  must(await page.evaluate(() => document.querySelector('#agentFeedPane').classList.contains('collapsed') && document.querySelector('#agentFeedToggle').getAttribute('aria-expanded') === 'false'), '再次点击未收起实时命令流');
   await page.keyboard.press('Escape');
   await page.waitForTimeout(220);
   const closed = await page.evaluate(() => document.querySelector('#agentPage').hidden && !document.body.classList.contains('ag-lock'));

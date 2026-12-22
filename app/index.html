@@ -805,10 +805,14 @@
       <svg class="ag-links" id="agLinks" aria-hidden="true"></svg>
       <div id="agentStageInner"></div>
     </section>
-    <aside class="ag-feed" aria-label="实时命令流">
-      <div class="ag-feed-h"><span class="ag-lights" aria-hidden="true"><i></i><i></i><i></i></span><span>实时命令流</span><span class="ag-livebadge">LIVE</span></div>
-      <div class="ag-feed-list" id="agentFeed"></div>
-      <div class="ag-feed-foot"><span class="ag-prompt">›</span><span class="ag-cursor" aria-hidden="true"></span><span class="ag-foot-msg">只读 · 每 1.5 秒自动刷新</span></div>
+    <aside class="ag-feed collapsed" id="agentFeedPane" aria-label="实时命令流">
+      <button type="button" class="ag-feed-h" id="agentFeedToggle" aria-expanded="false" aria-controls="agentFeed" title="展开/收起实时命令流">
+        <span class="ag-lights" aria-hidden="true"><i></i><i></i><i></i></span><span>实时命令流</span><span class="ag-livebadge">LIVE</span><span class="ag-feed-count" id="agentFeedCount"></span><span class="ag-feed-chev" aria-hidden="true">▴</span>
+      </button>
+      <div class="ag-feed-body">
+        <div class="ag-feed-list" id="agentFeed"></div>
+        <div class="ag-feed-foot"><span class="ag-prompt">›</span><span class="ag-cursor" aria-hidden="true"></span><span class="ag-foot-msg">只读 · 每 1.5 秒自动刷新</span></div>
+      </div>
     </aside>
   </div>
   <section class="ag-sessions" id="agentSessionsPane" hidden aria-label="活动会话">

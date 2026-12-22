@@ -2517,6 +2517,8 @@ function bind() {
     if (b) b.addEventListener('click', () => { closeMenu(); navigate(b.dataset.page); });
   }
   const tabArch = $('#agentTabArch'); if (tabArch) tabArch.addEventListener('click', () => setAgentTab('arch'));
+  const feedTgl = $('#agentFeedToggle');
+  if (feedTgl) feedTgl.addEventListener('click', () => setAgentFeedOpen(feedTgl.getAttribute('aria-expanded') !== 'true'));
   const tabLive = $('#agentTabLive'); if (tabLive) tabLive.addEventListener('click', () => setAgentTab('live'));
   const asp = $('#agentSessionBody'); if (asp) asp.addEventListener('click', e => {
     const c = e.target.closest('.lv-card[data-task]');
@@ -3137,6 +3139,23 @@ function drawAgentLinks() {
 
 function removeAgentNewChip() { const c = $('#agentNewChip'); if (c) c.remove(); }
 
+function setAgentFeedOpen(open) {
+  const pane = $('#agentFeedPane'), btn = $('#agentFeedToggle');
+  if (pane) pane.classList.toggle('collapsed', !open);
+  if (btn) btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+  if (!open) removeAgentNewChip();
+  else {
+    const list = $('#agentFeed');
+    if (list) list.scrollTop = list.scrollHeight;
+    removeAgentNewChip();
+  }
+}
+
+function updateAgentFeedCount() {
+  const c = $('#agentFeedCount');
+  if (c) c.textContent = AG.cmds.length ? String(AG.cmds.length) : '';
+}
+
 function showAgentNewChip(n) {
   const feed = $('.ag-feed');
   if (!feed) return;
@@ -3158,6 +3177,7 @@ function renderAgentFeedFull(agents) {
   const list = $('#agentFeed');
   if (!list) return;
   removeAgentNewChip();
+  updateAgentFeedCount();
   if (!AG.cmds.length) { list.innerHTML = feedEmptyHtml(); return; }
   list.innerHTML = AG.cmds.map(c => feedLineHtml(c, agentColorOf(agents, c.agent), false)).join('');
   list.scrollTop = list.scrollHeight;
@@ -3166,6 +3186,7 @@ function renderAgentFeedFull(agents) {
 function appendAgentFeed(added, agents) {
   const list = $('#agentFeed');
   if (!list || !added.length) return;
+  updateAgentFeedCount();
   const near = list.scrollHeight - list.scrollTop - list.clientHeight < 56;
   const empty = list.querySelector('.ag-fempty');
   if (empty) empty.remove();
@@ -3220,6 +3241,7 @@ function openAgents(tab) {
   document.documentElement.classList.add('ag-lock');
   document.body.classList.add('ag-lock');
   setAgentTab(tab || 'arch');
+  setAgentFeedOpen(false);
   showPage('agents');
   agentsError('');
   const inner = $('#agentStageInner');
