@@ -1314,6 +1314,7 @@ function renderDrawer() {
   const html = '<div class="dhead">' +
     '<div class="drow"><span class="pill" style="--sc:var(--st-' + cls + ');--si:var(--st-' + cls + '-ink)"><i class="pdot"></i>' + esc(lbl) + '</span>' +
     '<span class="nid">' + esc(n.id) + '</span><button class="dcopy" id="dCopy" title="复制任务摘要（编号 / 标题 / 状态 / 责任人）">复制</button>' +
+    (connMode === 'local' ? '<button class="dcopy" id="dClone" title="用这张卡预填「新建任务」表单（不写库，确认创建才走官方 CLI）">复制为新任务</button>' : '') +
     '<button class="dcopy' + (isWatched(st.board, st.project, n.id) ? ' on' : '') + '" id="dWatch" title="' + (isWatched(st.board, st.project, n.id) ? '取消关注这个任务' : '关注这个任务（在关注列表里跨项目查看）') + '">' + (isWatched(st.board, st.project, n.id) ? '★ 已关注' : '☆ 关注') + '</button>' + (n.boundary ? '<span class="nmeta" style="margin:0"><span class="bdg" style="margin:0">项目外</span></span>' : '') +
     '<button class="x" id="dClose" title="关闭 (Esc)">✕</button></div>' +
     '<div class="dtitle">' + esc(n.title) + '</div>' +
@@ -1326,6 +1327,10 @@ function renderDrawer() {
   $('#dClose').addEventListener('click', closeDrawer);
   const dw = $('#dWatch');
   if (dw) dw.addEventListener('click', () => { toggleWatch(n); });
+  const dcl = $('#dClone');
+  if (dcl) dcl.addEventListener('click', () => {
+    openNewTask({ title: '副本·' + String(n.title || ''), body: String(n.body || ''), assignee: String(n.assignee || '') });
+  });
   const dc = $('#dCopy');
   if (dc) dc.addEventListener('click', () => {
     copyText(n.id + ' ' + n.title + '（' + lbl + ' · ' + (n.assignee || '未分配') + '）')
@@ -1844,7 +1849,13 @@ function tabOverview(n) {
   h += depSection(n);
   h += '<div class="sec diagsec"><h4>AI 诊断</h4><div id="dDiag">' + diagHtml(n) + '</div></div>';
   if (n.orphan) h += '<div class="sec"><div class="quote" style="border-left-color:var(--st-blocked)">任务状态仍是 running，但当前 run 已经结束（僵尸 claim）。不显示实时执行流；dispatcher 清理后会恢复。</div></div>';
-  if (n.summary) h += '<div class="sec"><h4>最近总结</h4><div class="quote">' + esc(n.summary) + '</div></div>';
+  if (n.status === 'done' || n.result) {
+    h += '<div class="sec"><h4>完成总结</h4><div class="kv">' +
+      '<div class="full"><label>验收结论（result）</label><b style="font-weight:500">' + (n.result ? esc(n.result) : '—') + '</b></div>' +
+      '<div class="full"><label>最近总结（run summary）</label><b style="font-weight:500">' + (n.summary ? esc(n.summary) : '—') + '</b></div>' +
+      (n.completedAt ? '<div><label>完成时间</label><b>' + abs(n.completedAt) + ' · ' + rel(n.completedAt) + '</b></div>' : '') +
+      '</div></div>';
+  } else if (n.summary) h += '<div class="sec"><h4>最近总结</h4><div class="quote">' + esc(n.summary) + '</div></div>';
   if (n.boundary) h += '<div class="sec"><div class="quote" style="border-left-color:var(--text-3)">该任务属于其它项目（project_id 为空），是因为与项目任务存在父子依赖而被带入本图的边界节点。</div></div>';
   if (ACT && ACT.taskId === n.id && !n.orphan) {
     const s = ACT.stats;
@@ -3519,7 +3530,7 @@ async function loadModelChoices(force) {
     const r = $('#newTaskRes'); if (r && newMode === 'agent') { r.hidden = false; r.className = 'testres bad'; r.textContent = '读取模型列表失败：' + msgOf(e); }
   }
 }
-function openNewTask() {
+function openNewTask(prefill) {
   if (!isTauri) return;
   const cb = $('#connBtn');
   if (cb && cb.classList.contains('remote')) { toast('远程模式下只读：新建任务只在本地模式可用'); return; }
@@ -3555,6 +3566,17 @@ function openNewTask() {
   let saved = 'form';
   try { if (localStorage.getItem('fl.newmode') === 'agent') saved = 'agent'; } catch (e) {}
   setNewMode(saved);
+  /* 复制为新任务：用另一张卡预填表单（未点「创建任务」前不写库） */
+  if (prefill && typeof prefill === 'object' && typeof prefill.title === 'string') {
+    setNewMode('form');
+    const t = String(prefill.title || '').slice(0, 200);
+    const bd = String(prefill.body || '').slice(0, 4000);
+    const as = String(prefill.assignee || '');
+    $('#newTaskTitle').value = t;
+    $('#newTaskBody').value = bd;
+    if (as && [...selA.options].some(o => o.value === as)) selA.value = as;
+    $('#newTaskHint').textContent = '复制自另一张任务（正文取自当前加载内容，最多 1500 字）；确认后才写入看板 ' + b;
+  }
   updateAgentCtx();
 }
 function closeNewTask() {

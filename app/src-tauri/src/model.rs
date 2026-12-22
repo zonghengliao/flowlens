@@ -100,6 +100,9 @@ pub struct Node {
     pub workspace: String,
     pub branch: String,
     pub summary: String,
+    /// tasks.result：验收通过时写的验收结论（仅本机模式有；远程 JSON 缺该字段时为空）。
+    #[serde(default)]
+    pub result: String,
     pub runs: Vec<Run>,
     pub events: Vec<Ev>,
     pub comments: Vec<Comment>,

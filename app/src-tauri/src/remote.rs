@@ -309,6 +309,7 @@ struct Row {
     workspace: String,
     branch: String,
     project_id: String,
+    result: String,
     has_links: bool,
 }
 
@@ -332,6 +333,7 @@ fn parse_row(v: &Value) -> Row {
         workspace: js(v, "workspace_path"),
         branch: js(v, "branch_name"),
         project_id: js(v, "project_id"),
+        result: js(v, "result"),
         has_links,
     }
 }
@@ -566,6 +568,7 @@ pub fn get_flow(r: &Remote, board: &str, project_id: &str) -> Result<Flow, Strin
             workspace: x.workspace.clone(),
             branch: x.branch.clone(),
             project_id: x.project_id.clone(),
+            result: x.result.clone(),
             has_links: x.has_links,
         })
         .collect();
@@ -641,6 +644,7 @@ pub fn get_flow(r: &Remote, board: &str, project_id: &str) -> Result<Flow, Strin
                 workspace: x.workspace.clone(),
                 branch: x.branch.clone(),
                 project_id: x.project_id.clone(),
+                result: x.result.clone(),
                 has_links: x.has_links,
             });
         }
@@ -743,6 +747,7 @@ pub fn get_flow(r: &Remote, board: &str, project_id: &str) -> Result<Flow, Strin
             workspace: row.workspace.clone(),
             branch: row.branch.clone(),
             summary: trim_chars(&summary, 400),
+            result: trim_chars(&row.result, 400),
             runs,
             events,
             comments,

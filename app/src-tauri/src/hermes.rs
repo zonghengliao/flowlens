@@ -209,12 +209,13 @@ struct TaskRow {
     current_run_id: Option<i64>,
     workspace: String,
     branch: String,
+    result: String,
 }
 
 const TASK_COLS: &str =
     "id,title,coalesce(body,''),status,coalesce(assignee,''),coalesce(priority,0),coalesce(created_at,0),\
 started_at,completed_at,current_run_id,\
-coalesce(workspace_path,''),coalesce(branch_name,'')";
+coalesce(workspace_path,''),coalesce(branch_name,''),coalesce(result,'')";
 
 fn map_task(r: &rusqlite::Row) -> rusqlite::Result<TaskRow> {
     Ok(TaskRow {
@@ -230,6 +231,7 @@ fn map_task(r: &rusqlite::Row) -> rusqlite::Result<TaskRow> {
         current_run_id: r.get(9)?,
         workspace: r.get(10)?,
         branch: r.get(11)?,
+        result: r.get(12)?,
     })
 }
 
@@ -492,6 +494,7 @@ pub fn get_flow(board: &str, project_id: &str) -> Result<Flow, String> {
             workspace: r.workspace.clone(),
             branch: r.branch.clone(),
             summary: trim_chars(&summary, 400),
+            result: trim_chars(&r.result, 400),
             runs,
             events,
             comments: cm_by.remove(&r.id).unwrap_or_default(),
@@ -768,9 +771,9 @@ mod tests {
         con.execute_batch(
             "CREATE TABLE tasks (id TEXT PRIMARY KEY, title TEXT, body TEXT, status TEXT, \
              assignee TEXT, priority INTEGER, created_at INTEGER, started_at INTEGER, \
-             completed_at INTEGER, current_run_id INTEGER, workspace_path TEXT, branch_name TEXT);\
+             completed_at INTEGER, current_run_id INTEGER, workspace_path TEXT, branch_name TEXT, result TEXT);\
              INSERT INTO tasks (id,title,status,priority,created_at) VALUES ('t1','缺省优先级','todo',NULL,100);\
-             INSERT INTO tasks (id,title,status,priority,created_at) VALUES ('t2','高优先级','ready',7,200);\
+             INSERT INTO tasks (id,title,status,priority,created_at,result) VALUES ('t2','高优先级','ready',7,200,'已验收通过');\
              INSERT INTO tasks (id,title,status,priority,created_at) VALUES ('t3','默认零','todo',0,300);",
         )
         .unwrap();
@@ -784,6 +787,19 @@ mod tests {
                 ("t1".to_string(), 0),
                 ("t2".to_string(), 7),
                 ("t3".to_string(), 0),
+            ]
+        );
+        // result：NULL/缺省归空串，有值时原样映射（抽屉「完成总结」用）
+        let res: Vec<(String, String)> = rows
+            .iter()
+            .map(|r| (r.id.clone(), r.result.clone()))
+            .collect();
+        assert_eq!(
+            res,
+            vec![
+                ("t1".to_string(), String::new()),
+                ("t2".to_string(), "已验收通过".to_string()),
+                ("t3".to_string(), String::new()),
             ]
         );
     }

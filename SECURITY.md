@@ -95,3 +95,10 @@ You can expect an initial reply within a few days. Please give us a reasonable w
 - 新建任务「需求对话」页签：需求文本 → `ai_summary`（`hermes -z` 一次性只读问答，禁用 kanban 写工具）输出严格 JSON 提案 → 前端 `parseProposal` 容错解析（去围栏、抠平衡 JSON、标题缺失判失败让用户重试或手填；模型给的负责人不在名单直接丢弃回落到表单选择）→ 提案字段可编辑、可写补充要求再改一版 → 点「确认创建」才走既有确定性 `create_task`（官方 CLI）；确认前不执行任何写命令、不落审计，取消不留痕。
 - 事件分页：抽屉「事件」页签默认只铺最新 200 条，更早的点「加载更早（已加载 X / 共 Y）」按批追加；事件数据仍由 `get_flow` 一次返回（后端游标分页未做，属已知范围）。
 - 只读机械校验重跑（2026-12-22，走查 56 / 56、`bridgeCallCount 173`）：回放 173 条桥接调用（169 成功、4 条未执行：`plugin:event|listen` ×3、`diagnose_task` ×1），`~/.hermes/kanban/` 4,688 个文件比对 `diff: []`（4,683 一致；`-shm` 只记不判；本次 0 条「新建 0 字节 `-wal`」占位记录——`readonly-check` 新增规则：SQLite 读打开原本无 `-wal` 的库可能建 0 字节 `-wal`，仅「新建且 0 字节」记而不判，非空/变化/删除仍算 diff）。
+
+## 指挥中心阶段 2 第三批（2026-12-22）完成总结 / 复制为新任务
+
+- `tasks.result` 透出为 `Node.result`（仅读；`TASK_COLS` 加 `coalesce(result,'')`，远程 JSON 用 `#[serde(default)]` + `js(v,"result")` 兼容缺字段）。只读，不新增写路径。
+- 抽屉概览：已完成任务（或带 result）显示「完成总结」区块——验收结论 `result`、最近总结 `summary`、完成时间；非已完成任务维持原「最近总结」引用样式。
+- 抽屉头部（仅本机模式）新增「复制为新任务」：把当前任务标题（前缀「副本·」）、正文（图数据截断上限 1500 字）、负责人预填进「新建任务」表单并切到表单页签；取消/关闭不写任何数据，点「创建任务」仍走既有 `create_task`（官方 CLI 二次确认链路）。
+- 回归（2026-12-22）：前端单测 417 / 417；Rust lib 193 passed / 0 failed / 3 ignored（新增 result 映射断言）；走查 56 / 56、`bridgeCallCount 170`；只读校验回放 170 条（166 成功、4 未执行）、4,688 文件 `diff: []`。
