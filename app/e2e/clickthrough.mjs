@@ -82,7 +82,7 @@ function invokeBridge(cmd, args) {
   return new Promise((resolve, reject) => {
     const id = ++seq;
     pending.set(id, { resolve, reject });
-    bridgeCalls.push({ id, cmd });
+    bridgeCalls.push({ id, cmd, args: args || {} });
     bridge.stdin.write(JSON.stringify({ id, cmd, args: args || {} }) + '\n');
   });
 }
@@ -1317,6 +1317,115 @@ await step('Agent 架构视图（FlowLens-61）：打开 → 架构图/团队/�
   return { nodes: v.nodes, teams: v.teams, feed: v.feed };
 });
 
+await step('指挥中心 · 区块跳转 + 收件箱页（阶段 1 只读）', async () => {
+  await click('#navCommand');
+  await page.waitForSelector('#pageCommand:not([hidden]) .cmd-card', { timeout: 8000 });
+  await page.waitForFunction(() => document.querySelectorAll('#pageCommand .cmd-card').length >= 4, null, { timeout: 15000 });
+  await click('#pageCommand [data-cmd="page"][data-page="inbox"]');
+  await page.waitForSelector('#pageInbox:not([hidden])', { timeout: 6000 });
+  await page.waitForFunction(() => {
+    const p = document.querySelector('#pageInbox');
+    return p && p.innerText.includes('待我处理') && !p.innerText.includes('正在读取');
+  }, null, { timeout: 10000 });
+  const inb = await page.evaluate(() => {
+    const p = document.querySelector('#pageInbox');
+    const cur = document.querySelector('#sidebar .navitem.on');
+    const note = p.querySelector('.inbox-note');
+    return {
+      page: document.body.dataset.page || '',
+      cur: cur ? (cur.id || '') : '',
+      items: p.querySelectorAll('.inbox-item').length,
+      note: note ? note.innerText.replace(/\s+/g, ' ').slice(0, 80) : '',
+    };
+  });
+  must(inb.page === 'inbox' && inb.cur === 'navInbox', '没进收件箱页或侧栏没高亮：' + JSON.stringify(inb));
+  must(inb.note.includes('阶段 1') && inb.note.includes('只读'), '收件箱缺阶段 1 只读说明：' + inb.note);
+  await shot('00b-inbox');
+  if (inb.items > 0) {
+    await page.click('#pageInbox .inbox-item');
+    await page.waitForSelector('#pageTasks:not([hidden])', { timeout: 6000 });
+    await page.waitForSelector('#drawer.open', { timeout: 8000 });
+    await click('#dClose');
+    await page.waitForFunction(() => !document.querySelector('#drawer').classList.contains('open'), null, { timeout: 5000 });
+  }
+  await click('#navCommand');
+  await page.waitForSelector('#pageCommand:not([hidden]) .cmd-card', { timeout: 8000 });
+  await click('#pageCommand [data-cmd="page"][data-page="agents"]');
+  await page.waitForSelector('#agentPage:not([hidden])', { timeout: 6000 });
+  const ag = await page.evaluate(() => ({ page: document.body.dataset.page || '', live: (document.querySelector('#agentTabLive') || {}).getAttribute ? document.querySelector('#agentTabLive').getAttribute('aria-selected') : '' }));
+  must(ag.page === 'agents', '指挥中心「全部会话」没进 Agent 页：' + JSON.stringify(ag));
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => document.querySelector('#agentPage').hidden && !document.body.classList.contains('ag-lock'), null, { timeout: 5000 });
+  await click('#navTasks');
+  await page.waitForSelector('#pageTasks:not([hidden])', { timeout: 5000 });
+  return { inboxItems: inb.items, note: inb.note, ag };
+});
+
+await step('布局：1200 宽自动收起侧栏 + 无横向溢出；1560×940 深/浅主题截图', async () => {
+  const makePage = async (w, h) => {
+    const p = await context.newPage();
+    await p.setViewportSize({ width: w, height: h });
+    p.on('console', m => { if (m.type() === 'error') consoleErrors.push('[p' + w + '] ' + m.text()); });
+    p.on('pageerror', e => consoleErrors.push('[p' + w + '] pageerror: ' + e.message));
+    await p.exposeFunction('__flBridge', (cmd, args) => invokeBridge(cmd, args));
+    await p.addInitScript(() => {
+      window.__TAURI_INTERNALS__ = {
+        invoke: (cmd, args) => window.__flBridge(cmd, args || {}),
+        transformCallback: () => 0,
+        unregisterCallback: () => {},
+        convertFileSrc: p2 => p2,
+        metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' }, windows: [], webviews: [] },
+      };
+    });
+    await p.goto(`http://127.0.0.1:${PORT}/`, { waitUntil: 'domcontentloaded' });
+    await p.waitForFunction(() => document.querySelector('#sidebar') && document.body.dataset.page, null, { timeout: 25000 });
+    await p.waitForTimeout(700);
+    return p;
+  };
+  const over = async (p) => p.evaluate(() => ({
+    doc: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    tb: (() => { const t = document.querySelector('.topbar'); return t ? t.scrollWidth - t.clientWidth : 0; })(),
+    sbW: Math.round(document.querySelector('#sidebar').getBoundingClientRect().width),
+  }));
+  /* 1200 宽：新会话首次打开 → 侧栏应自动收起，无横向溢出 */
+  const p2 = await makePage(1200, 800);
+  const boot = await p2.evaluate(() => ({ collapsed: document.body.classList.contains('sb-collapsed'), page: document.body.dataset.page || '' }));
+  must(boot.collapsed, '1200 宽下侧栏没有自动收起：' + JSON.stringify(boot));
+  await p2.locator('#navCommand').first().click();
+  await p2.waitForFunction(() => document.querySelectorAll('#pageCommand .cmd-card').length >= 4, null, { timeout: 20000 });
+  await p2.waitForTimeout(400);
+  const c1200 = await over(p2);
+  must(c1200.sbW <= 60, '1200 宽侧栏没收起到 56px：' + c1200.sbW);
+  must(c1200.doc <= 1 && c1200.tb <= 1, '1200 宽指挥中心有横向溢出：' + JSON.stringify(c1200));
+  await p2.screenshot({ path: path.join(OUT, 'shot-56-1200.png') });
+  await p2.locator('#navTasks').first().click();
+  await p2.waitForSelector('#pageTasks:not([hidden])', { timeout: 6000 });
+  await p2.waitForTimeout(500);
+  const t1200 = await over(p2);
+  must(t1200.doc <= 1 && t1200.tb <= 1, '1200 宽任务页有横向溢出：' + JSON.stringify(t1200));
+  await p2.screenshot({ path: path.join(OUT, 'shot-56-1200-tasks.png') });
+  await p2.close();
+  /* 1560×940：浅 / 深主题各一张 + 无溢出 */
+  const p3 = await makePage(1560, 940);
+  await p3.locator('#navCommand').first().click();
+  await p3.waitForFunction(() => document.querySelectorAll('#pageCommand .cmd-card').length >= 4, null, { timeout: 20000 });
+  await p3.waitForTimeout(400);
+  const bg0 = await p3.evaluate(() => getComputedStyle(document.body).backgroundColor);
+  const l1560 = await over(p3);
+  must(l1560.doc <= 1 && l1560.tb <= 1, '1560 宽有横向溢出：' + JSON.stringify(l1560));
+  await p3.screenshot({ path: path.join(OUT, 'shot-56-1560-light.png') });
+  await p3.locator('#themeBtn').first().click();
+  await p3.waitForTimeout(450);
+  const bg1 = await p3.evaluate(() => getComputedStyle(document.body).backgroundColor);
+  must(bg0 !== bg1, '切换主题后背景色没变：' + bg0);
+  await p3.screenshot({ path: path.join(OUT, 'shot-56-1560-dark.png') });
+  await p3.locator('#themeBtn').first().click();
+  await p3.waitForTimeout(300);
+  const bg2 = await p3.evaluate(() => getComputedStyle(document.body).backgroundColor);
+  await p3.close();
+  return { boot, c1200, t1200, l1560, bg0, bg1, bg2 };
+});
+
 const failed = results.filter(r => !r.ok);
 const summary = {
   at: new Date().toISOString(),
@@ -1330,6 +1439,8 @@ const summary = {
   stepsDetail: results,
 };
 writeFileSync(path.join(OUT, 'report.json'), JSON.stringify(summary, null, 2));
+/* 供只读校验脚本（e2e/readonly-check.mjs）回放本次走查真实调用过的一组只读命令 */
+writeFileSync(path.join(OUT, 'bridge-calls.json'), JSON.stringify(bridgeCalls.map(c => ({ cmd: c.cmd, args: c.args })), null, 1));
 console.log(JSON.stringify({ ok: summary.ok, steps: summary.steps, passed: summary.passed, failed: summary.failed, consoleErrors: consoleErrors.slice(0, 5), bridgeCallCount: summary.bridgeCallCount, out: OUT }, null, 1));
 await browser.close();
 server.close();

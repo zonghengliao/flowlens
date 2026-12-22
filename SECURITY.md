@@ -68,3 +68,11 @@ You can expect an initial reply within a few days. Please give us a reasonable w
 - 59 告警确认：确认表只存本机 `localStorage`（`fl.acks.v1`，仅告警 key → 到期毫秒数，不含正文/凭据）；远程模式不外发。
 - 60 体检摘要复制：文本只由当前体检报告拼出（健康分 + 异常项，detail 截断），只走剪贴板，不写文件、不联网。
 - 写入侧功能（一键重派 / 急救）本轮明确不做，只读边界不变。
+
+## 指挥中心阶段 1（2026-12-22）新外壳 · 纯 UI 只读
+
+- 侧栏导航、指挥中心、待我处理（只读预览）、关注虚拟视图、Agent 页页签全部是只读展示：数据仍来自现有只读桥接命令（`get_flow` / `flow_rev` / `list_boards` / `list_projects` / `agents_overview` / `list_live` 等），不新增任何写入命令、不新增网络请求与遥测。
+- 关注改为任务页虚拟视图（内存 `st.watchOnly`），不改 `fl.v1` 视图数据；侧栏折叠（`fl.sidebar`）与默认页（`fl.page`）只写本机 `localStorage`。
+- 进入指挥中心默认复位为「当前项目」范围；只有显式「项目总览」（`O`）才读跨项目聚合。
+- 远程模式仍只读；既有写入口（新建任务 / 抽屉操作 / 画布连线 / 告警外发 / AI 诊断 / AI 周报）位置或文案可能变了，权限口径（仅本机模式）不变。
+- 只读不写库机械校验：`app/e2e/readonly-check.mjs` 把 `~/.hermes/kanban/` 复制到临时 `FLOWLENS_HOME`，回放走查记录的真实桥接调用（`bridge-calls.json`）后比对 4,683 个文件的 sha256 / size / mtime 全部一致，`kanban.db` 与 `-wal` 逐字节未变；SQLite `-shm` 是共享内存读缓存，只记录不判定。回放中 4 条未执行命令（`plugin:event|listen` ×3 属 e2e 桥未实现的事件订阅、`diagnose_task` ×1 属写/模型类）不涉及任何数据写入。

@@ -4325,7 +4325,8 @@ function navigate(page, opts = {}) {
     showPage('tasks', opts);
     if (st.pollMs > 0) { poll(true); pollLive(); }
   } else if (page === 'command') {
-    if (opts.scope) cmdScope = ['project', 'portfolio'].includes(opts.scope) ? opts.scope : 'project';
+    /* 每次导航到指挥中心都回到「当前项目」范围；只有显式 scope=portfolio 才进项目总览 */
+    cmdScope = opts.scope === 'portfolio' ? 'portfolio' : 'project';
     showPage('command', opts);
     if (st.pollMs > 0) { poll(true); pollLive(); }
   } else if (page === 'inbox') {
