@@ -4640,7 +4640,12 @@ function cmdProjectHtml(m) {
       '<i class="cmd-evd"></i><span class="cmd-et">' + esc((e.nodeId ? e.nodeId + ' ' : '') + (e.label || e.kind) + (e.detail ? '：' + e.detail : '')) + '</span><span class="cmd-em">' + esc(when) + '</span></button>';
   }).join('') : '<div class="cmd-empty">当前项目还没有事件</div>';
   const alertsLine = m.alerts.unread ? ' · 未读提醒 ' + m.alerts.unread : '';
-  const cost = m.hasCost ? '¥' + Number(m.costUsd).toFixed(2) : '—';
+  const u = m.usage || {};
+  const tokUsed = (u.inputTokens || 0) + (u.outputTokens || 0);
+  const tokVal = m.hasUsage ? fmtTokens(tokUsed) : '—';
+  const cacheSub = m.hasUsage
+    ? '缓存读 ' + fmtTokens(u.cacheReadTokens || 0) + ' · 缓存写 ' + fmtTokens(u.cacheWriteTokens || 0)
+    : '暂无 usage 数据';
   const done7 = m.daily.reduce((a, x) => a + (x.done || 0), 0);
   const kpis = '<div class="cmd-kpis">' +
     cmdKpi('完成进度', m.pct + '%', m.done + ' / ' + m.total + ' 已完成', 'ok', '',
@@ -4651,7 +4656,7 @@ function cmdProjectHtml(m) {
       'data-cmd="page" data-page="inbox"') +
     cmdKpi('近 7 天完成', String(done7), '日均 ' + (done7 / 7).toFixed(1) + ' 个', 'ok',
       'data-cmd="page" data-page="insights"') +
-    cmdKpi('累计成本', cost, m.hasCost ? m.usageTasks + ' 个任务有用量' : '暂无 usage 数据', 'cost',
+    cmdKpi('消耗 tokens', tokVal, cacheSub, 'cost',
       'data-cmd="page" data-page="insights"') +
     '</div>';
 
@@ -4682,7 +4687,7 @@ function cmdProjectHtml(m) {
       '</section>' +
       '<section class="cmd-card"><div class="cmd-card-h"><h3>成本与用量</h3><button class="cmd-link" data-cmd="page" data-page="insights">洞察 →</button></div>' +
         '<div class="cmd-tiles" style="grid-template-columns:repeat(2,minmax(0,1fr))">' +
-          cmdTile('累计成本', cost, m.hasCost ? (m.usageTasks + ' 个任务有用量') : '当前数据没有 usage', 'static') +
+          cmdTile('消耗 tokens', tokVal, m.hasUsage ? cacheSub : '当前数据没有 usage', 'static') +
           cmdTile('平均交付耗时', m.avgDurMs != null ? fsDur(m.avgDurMs) : '—', I.done ? '已完成且含起止时间' : '暂无完成样本', 'static') +
         '</div>' +
         '<div class="cmd-qa"><button class="btn" data-cmd="page" data-page="insights">体检与费用归因</button><button class="btn" data-cmd="newtask">＋ 新建任务</button></div>' +
@@ -4723,7 +4728,7 @@ function renderCommandCenter(forcePort) {
   const I = computeInsights(D, now);
   const U = aggregateUsage(D.nodes || []);
   const cost = sumCostUsd(D.nodes || []);
-  const m = buildDashboard(D, LIVE, ALERTS, now, { avgDurMs: I.avgDur, costUsd: cost.total, hasCost: cost.has, usageTasks: U.total.tasks, unread: alertUnread });
+  const m = buildDashboard(D, LIVE, ALERTS, now, { avgDurMs: I.avgDur, costUsd: cost.total, hasCost: cost.has, usageTasks: U.total.tasks, usage: U.hasUsage ? U.total : null, unread: alertUnread });
   const header = '<div class="cmd-hero cmd-head">' +
     '<div class="cmd-hero-main">' +
       '<div class="cmd-eyebrow"><span class="cmd-live-dot"></span>实时监控<span class="cmd-eyebrow-sep">·</span>只读</div>' +

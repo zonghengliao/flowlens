@@ -133,6 +133,8 @@ export function buildDashboard(flow, live, alerts, nowMs, extras = {}) {
     avgDurMs: extras.avgDurMs != null ? extras.avgDurMs : null,
     costUsd: extras.costUsd != null ? extras.costUsd : null,
     hasCost: !!extras.hasCost,
-    usageTasks: extras.usageTasks || 0
+    usageTasks: extras.usageTasks || 0,
+    hasUsage: !!extras.usage,
+    usage: extras.usage || null
   };
 }
