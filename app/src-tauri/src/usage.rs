@@ -292,6 +292,128 @@ pub fn usage_daily_project(board: &str, project: &str, days: u32) -> Result<Vec<
     Ok(daily(&groups, days, now))
 }
 
+/// 本机全部 profile 的会话用量汇总：口径 = 近 `days` 天所有会话（按 started_at 归日），
+/// 同时统计有多少会话能对应到看板任务（owner_admitted 事件里的 session_id），
+/// 多少会话未归属任何看板任务。只读扫描各 profile/state.db 与全部看板事件。
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct MachineUsage {
+    pub rows: Vec<DayUsage>,
+    pub sessions: i64,
+    pub attributed_sessions: i64,
+    pub unattributed_sessions: i64,
+    pub cache_write_reported: bool,
+}
+
+fn assigned_session_ids(home: &std::path::Path) -> std::collections::HashSet<String> {
+    let mut out = std::collections::HashSet::new();
+    let mut boards: Vec<std::path::PathBuf> = Vec::new();
+    let def = home.join("kanban.db");
+    if def.exists() {
+        boards.push(def);
+    }
+    if let Ok(rd) = std::fs::read_dir(home.join("kanban").join("boards")) {
+        let mut paths: Vec<std::path::PathBuf> = rd
+            .filter_map(|e| e.ok())
+            .map(|e| e.path().join("kanban.db"))
+            .filter(|p| p.exists())
+            .collect();
+        paths.sort();
+        boards.extend(paths);
+    }
+    for db in boards {
+        let Ok(con) = crate::hermes::open_ro(&db) else {
+            continue;
+        };
+        let Ok(mut stmt) = con.prepare(
+            "SELECT payload FROM task_events WHERE kind='owner_admitted' AND payload IS NOT NULL",
+        ) else {
+            continue;
+        };
+        if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+            for raw in rows.flatten() {
+                let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else {
+                    continue;
+                };
+                if let Some(sid) = v.get("session_id").and_then(|x| x.as_str()) {
+                    if !sid.is_empty() {
+                        out.insert(sid.to_string());
+                    }
+                }
+            }
+        };
+    }
+    out
+}
+
+pub fn machine_usage(home: &std::path::Path, days: u32, now_sec: i64) -> MachineUsage {
+    let days = days.clamp(1, 90) as i64;
+    let today = day_index_of(now_sec);
+    let first = today - (days - 1);
+    let assigned = assigned_session_ids(home);
+    let mut groups: Vec<(String, Vec<String>)> = Vec::new();
+    let mut sessions = 0i64;
+    let mut attributed = 0i64;
+    let mut dirs: Vec<std::path::PathBuf> = std::fs::read_dir(home.join("profiles"))
+        .map(|rd| rd.filter_map(|e| e.ok()).map(|e| e.path()).collect())
+        .unwrap_or_default();
+    dirs.sort();
+    for dir in dirs {
+        let db = dir.join("state.db");
+        if !db.exists() {
+            continue;
+        }
+        let Ok(con) = crate::hermes::open_ro(&db) else {
+            continue;
+        };
+        let Ok(mut stmt) = con.prepare("SELECT id, started_at FROM sessions") else {
+            continue;
+        };
+        let mut ids: Vec<String> = Vec::new();
+        if let Ok(rows) = stmt.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, Option<f64>>(1)?))
+        }) {
+            for (id, ts) in rows.flatten() {
+                let Some(ts) = ts else { continue };
+                let secs = if ts > 1e12 {
+                    (ts / 1000.0) as i64
+                } else {
+                    ts as i64
+                };
+                let di = day_index_of(secs);
+                if di < first || di > today {
+                    continue;
+                }
+                sessions += 1;
+                if assigned.contains(&id) {
+                    attributed += 1;
+                }
+                ids.push(id);
+            }
+        };
+        if !ids.is_empty() {
+            groups.push((db.to_string_lossy().to_string(), ids));
+        }
+    }
+    let rows = daily(&groups, days as u32, now_sec);
+    let cache_write_reported = rows.iter().any(|r| r.cache_write_tokens > 0);
+    MachineUsage {
+        sessions,
+        attributed_sessions: attributed,
+        unattributed_sessions: sessions - attributed,
+        cache_write_reported,
+        rows,
+    }
+}
+
+pub fn usage_machine(days: u32) -> Result<MachineUsage, String> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    Ok(machine_usage(&crate::hermes::hermes_home(), days, now))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -468,6 +590,53 @@ mod tests {
         assert_eq!(days[1].sessions, 1);
         assert_eq!(days[0].sessions, 0);
         let _ = std::fs::remove_file(&db);
+    }
+
+    #[test]
+    fn machine_usage_counts_sessions_and_unattributed() {
+        let home =
+            std::env::temp_dir().join(format!("flowlens-usage-machine-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let prof = home.join("profiles").join("laoliu");
+        std::fs::create_dir_all(&prof).unwrap();
+        let state_db = prof.join("state.db");
+        {
+            let conn = Connection::open(&state_db).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE sessions (id TEXT PRIMARY KEY, model TEXT, input_tokens INTEGER, \
+                 output_tokens INTEGER, cache_read_tokens INTEGER, cache_write_tokens INTEGER, \
+                 reasoning_tokens INTEGER, estimated_cost_usd REAL, actual_cost_usd REAL, started_at REAL);",
+            )
+            .unwrap();
+            let now = 1797818400.0;
+            conn.execute_batch(&format!(
+                "INSERT INTO sessions (id, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, started_at) \
+                 VALUES ('s1','m',100,10,5,0,{now}), ('s2','m',20,2,0,0,{now}), ('old','m',9,9,0,0,1700000000);"
+            ))
+            .unwrap();
+        }
+        let board_dir = home.join("kanban").join("boards").join("dev");
+        std::fs::create_dir_all(&board_dir).unwrap();
+        let board_db = board_dir.join("kanban.db");
+        {
+            let conn = Connection::open(&board_db).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE task_events (id INTEGER PRIMARY KEY, task_id TEXT, kind TEXT, payload TEXT, created_at INTEGER);
+                 INSERT INTO task_events (task_id, kind, payload, created_at) \
+                 VALUES ('t1','owner_admitted','{\"session_id\":\"s1\"}',0);",
+            )
+            .unwrap();
+        }
+        let now = 1797818400 + 3600;
+        let r = machine_usage(&home, 3, now);
+        assert_eq!(r.sessions, 2, "窗口内会话数");
+        assert_eq!(r.attributed_sessions, 1);
+        assert_eq!(r.unattributed_sessions, 1);
+        assert_eq!(r.rows.len(), 3);
+        assert_eq!(r.rows[2].input_tokens, 120);
+        assert_eq!(r.rows[2].cache_read_tokens, 5);
+        assert!(!r.cache_write_reported);
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]

@@ -51,7 +51,7 @@
       </button>
     </div>
     <div class="tgrp ctl" role="group" aria-label="视图控制">
-      <button class="iconbtn" id="globalSearchTop" title="全局搜索：当前看板所有项目（G）" aria-label="全局搜索">⌕</button>
+      <button class="iconbtn" id="globalSearchTop" title="全局搜索：全部看板含归档（G）" aria-label="全局搜索">⌕</button>
       <button class="iconbtn" id="newTaskTop" title="新建任务（C）" aria-label="新建任务">＋</button>
       <button class="livebtn pollbtn" id="pollBtn" aria-pressed="false" title="刷新频率：1.5 秒 / 5 秒 / 15 秒 / 30 秒 / 暂停（点击选择，存本机 fl.poll）">
         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
@@ -570,20 +570,20 @@
   <div class="modal gsearch" role="dialog" aria-modal="true" aria-labelledby="gsTitle">
     <div class="mh">
       <div>
-        <div class="mt" id="gsTitle">跨项目全局搜索</div>
-        <div class="ms">当前看板内所有项目 · 匹配标题 / 任务编号 / 责任人</div>
+        <div class="mt" id="gsTitle">全局搜索</div>
+        <div class="ms" id="gsSub">全部看板 · 含归档任务 · 匹配标题 / 编号 / 责任人 / 正文 / 评论 / 事件 / 运行记录</div>
       </div>
       <button class="mx" id="gsX" title="关闭 (Esc)">×</button>
     </div>
     <div class="mb">
       <div class="fields">
         <label>关键词
-          <input id="gsQ" placeholder="输入标题、任务编号或责任人，回车跳到第一条" autocomplete="off" spellcheck="false">
+          <input id="gsQ" placeholder="输入关键词，回车跳到第一条（跨看板 · 含归档）" autocomplete="off" spellcheck="false">
         </label>
       </div>
       <div class="gsres" id="gsBody"></div>
     </div>
-    <div class="mf"><span class="ihint">只读 · 点击结果切换项目并定位 · 按 G 或 Esc 关闭</span></div>
+    <div class="mf"><span class="ihint">只读 · 本机跨全部看板含归档（远程仅当前看板未归档）· 点击结果切换看板/项目并定位 · 按 G 或 Esc 关闭</span></div>
   </div>
 </div>
 <div class="modal-mask" id="newMask" hidden>

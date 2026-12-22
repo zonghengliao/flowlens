@@ -32,7 +32,7 @@ export function dashDayBuckets(nowMs, days = 7) {
 /** 把后端按天用量对齐到近 7 天分桶（rows: DayUsage[]，按 day 对 key）。 */
 export function tokenDaySeries(daily, rows) {
   const byDay = new Map((Array.isArray(rows) ? rows : []).map(r => [r && r.day, r]));
-  let total = 0, cacheRead = 0, cacheWrite = 0, max = 0;
+  let total = 0, cacheRead = 0, cacheWrite = 0, max = 0, sessions = 0;
   const days = (Array.isArray(daily) ? daily : []).map(b => {
     const r = byDay.get(b.key) || {};
     const input = Number(r.inputTokens) || 0;
@@ -40,11 +40,12 @@ export function tokenDaySeries(daily, rows) {
     const tok = input + output;
     const cr = Number(r.cacheReadTokens) || 0;
     const cw = Number(r.cacheWriteTokens) || 0;
-    total += tok; cacheRead += cr; cacheWrite += cw;
+    const ss = Number(r.sessions) || 0;
+    total += tok; cacheRead += cr; cacheWrite += cw; sessions += ss;
     if (tok > max) max = tok;
-    return { ...b, input, output, tokens: tok, cacheRead: cr, cacheWrite: cw };
+    return { ...b, input, output, tokens: tok, cacheRead: cr, cacheWrite: cw, sessions: ss };
   });
-  return { days, total, cacheRead, cacheWrite, max: max || 1 };
+  return { days, total, cacheRead, cacheWrite, sessions, max: max || 1 };
 }
 
 /** 跨看板项目总览的汇总（rows: [{ project, flow, error }]），口径与既有项目总览一致。 */

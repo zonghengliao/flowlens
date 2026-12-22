@@ -106,30 +106,46 @@ let cmdPortSeq = 0;
 let cmdPortCache = { key: '', data: null, at: 0 };
 /* 近 7 天活动标签：任务量 / 每天消耗 tokens；token 按天数据来自各 profile state.db 的真实会话用量 */
 let cmdActivityTab = 'tasks';
-let cmdTokCache = { key: '', at: 0, rows: [], err: '' };
+/* 用量口径：当前项目 / 当前看板 / 本机全部（持久化本机偏好，只影响近 7 天 tokens 口径） */
+let cmdUsageScope = 'project';
+try { const _us = localStorage.getItem('fl.usageScope'); if (['project', 'board', 'machine'].includes(_us)) cmdUsageScope = _us; } catch (_) {}
+const CMD_USAGE_SCOPES = [['project', '当前项目'], ['board', '当前看板'], ['machine', '本机全部']];
+let cmdTokCache = { key: '', at: 0, rows: [], err: '', meta: null };
 let cmdTokLoading = '';
 let cmdTokSeq = 0;
 function ensureCmdTokens(force) {
-  const key = (st.board || '') + '|' + (st.project || '');
+  const sc = ['project', 'board', 'machine'].includes(cmdUsageScope) ? cmdUsageScope : 'project';
+  const key = (st.board || '') + '|' + (st.project || '') + '|' + sc;
   if (!force && cmdTokCache.key === key && Date.now() - cmdTokCache.at < 30000) return;
   if (!force && cmdTokLoading === key) return;
   if (!isTauri || CUR_MODE === 'remote') {
-    cmdTokCache = { key, at: Date.now(), rows: [], err: CUR_MODE === 'remote' ? 'remote' : 'local' };
+    cmdTokCache = { key, at: Date.now(), rows: [], err: CUR_MODE === 'remote' ? 'remote' : 'local', meta: null };
     return;
   }
   cmdTokLoading = key;
   const seq = ++cmdTokSeq;
-  invoke('usage_daily_project', { board: st.board, project: st.project, days: 7 }).then(rows => {
+  const done = (rows, meta) => {
     if (seq !== cmdTokSeq) return;
-    cmdTokCache = { key, at: Date.now(), rows: Array.isArray(rows) ? rows : [], err: '' };
+    cmdTokCache = { key, at: Date.now(), rows: Array.isArray(rows) ? rows : [], err: '', meta: meta || null };
     cmdTokLoading = '';
-    if (currentPage === 'command' && cmdScope === 'project' && ((st.board || '') + '|' + (st.project || '')) === key) renderCommandCenter();
-  }).catch(e => {
+    if (currentPage === 'command' && cmdScope === 'project' && ((st.board || '') + '|' + (st.project || '') + '|' + sc) === key) renderCommandCenter();
+  };
+  const fail = e => {
     if (seq !== cmdTokSeq) return;
-    cmdTokCache = { key, at: Date.now(), rows: [], err: msgOf(e) };
+    cmdTokCache = { key, at: Date.now(), rows: [], err: msgOf(e), meta: null };
     cmdTokLoading = '';
-    if (currentPage === 'command' && cmdScope === 'project' && ((st.board || '') + '|' + (st.project || '')) === key) renderCommandCenter();
-  });
+    if (currentPage === 'command' && cmdScope === 'project' && ((st.board || '') + '|' + (st.project || '') + '|' + sc) === key) renderCommandCenter();
+  };
+  if (sc === 'machine') {
+    invoke('usage_machine', { days: 7 }).then(res => done(res && res.rows, res ? {
+      sessions: res.sessions, attributed: res.attributedSessions, unattributed: res.unattributedSessions,
+      cacheWriteReported: !!res.cacheWriteReported
+    } : null)).catch(fail);
+  } else if (sc === 'board') {
+    invoke('usage_daily', { board: st.board, days: 7 }).then(rows => done(rows, null)).catch(fail);
+  } else {
+    invoke('usage_daily_project', { board: st.board, project: st.project, days: 7 }).then(rows => done(rows, null)).catch(fail);
+  }
 }
 const st = {
   board: null, project: null, hidden: new Set(['archived']), q: '', selected: null, collapseDone: true, expandedRuns: new Set(),
@@ -309,13 +325,12 @@ function openAlerts() {
   alertUnread = 0; saveAlerts(); updateBell();
   const cb = $('#alertSys'); if (cb) cb.checked = alertsEnabled;
   const sel = $('#alertStale'); if (sel) sel.value = String(alertStaleMin);
-  // 类型下拉选项按当前动态里出现过的 kind 填（保留「全部类型」）
+  // 类型下拉始终列出全部预定义类型（不只当前出现过的），避免数据里只有一种时下拉只剩一项
   const ak = $('#alertKind');
   if (ak) {
-    const kinds = [...new Set(ALERTS.map(a => a.kind).filter(k => k && ALERT_KINDS[k]))];
-    ak.innerHTML = '<option value="">全部类型</option>' + kinds.map(k => '<option value="' + esc(k) + '">' + esc(ALERT_KINDS[k]) + '</option>').join('');
-    ak.value = kinds.includes(ALERT_KIND) ? ALERT_KIND : '';
-    if (!kinds.includes(ALERT_KIND)) ALERT_KIND = '';
+    ak.innerHTML = '<option value="">全部类型</option>' + Object.keys(ALERT_KINDS).map(k => '<option value="' + esc(k) + '">' + esc(ALERT_KINDS[k]) + '</option>').join('');
+    ak.value = ALERT_KINDS[ALERT_KIND] ? ALERT_KIND : '';
+    if (!ALERT_KINDS[ALERT_KIND]) ALERT_KIND = '';
   }
   const as = $('#alertSearch'); if (as) as.value = ALERT_Q;
   const sub = $('#alertSub');
@@ -2353,17 +2368,68 @@ function renderWatch() {
   }).join('');
 }
 
-/* ---------- 跨项目全局搜索（当前看板内所有项目） ---------- */
+/* ---------- 全局搜索：本机跨全部看板含归档；远程/浏览器预览退回当前看板未归档 ---------- */
+let gsNative = false, gsQueryTimer = 0, gsErr = '';
+function globalSearchNative() {
+  return isTauri && CUR_MODE !== 'remote' && !(($('#connBtn') || {}).classList && $('#connBtn').classList.contains('remote'));
+}
+function nativeHitRow(h) {
+  const archived = !!h.archived || h.status === 'archived';
+  return {
+    board: h.board, project: h.project, projectName: h.projectName || h.project || '未归属项目',
+    archived, matchedIn: h.matchedIn || [], snippet: h.snippet || '',
+    node: { id: h.id, title: h.title, status: h.status || (archived ? 'archived' : ''), assignee: h.assignee || '' }
+  };
+}
 function openGlobalSearch() {
   closeMenu();
   $('#gsMask').hidden = false;
+  gsNative = globalSearchNative();
   const inp = $('#gsQ');
   if (inp) { if (!inp.value && st.q) inp.value = st.q; setTimeout(() => { inp.focus(); inp.select(); }, 30); }
-  ensureGlobalRows(false);
+  if (gsNative) {
+    gsErr = '';
+    GS_HITS = [];
+    renderGlobalResults();
+    const q = ((inp && inp.value) || '').trim();
+    if (q) runNativeGlobalSearch(q);
+  } else {
+    ensureGlobalRows(false);
+  }
 }
 function closeGlobalSearch() {
   const m = $('#gsMask'); if (m) m.hidden = true;
   gsToken++; gsLoading = false;
+  clearTimeout(gsQueryTimer);
+}
+function onGlobalQueryInput() {
+  if (!gsNative) { renderGlobalResults(); return; }
+  clearTimeout(gsQueryTimer);
+  const q = (($('#gsQ') && $('#gsQ').value) || '').trim();
+  if (!q) {
+    gsToken++; gsLoading = false; GS_HITS = []; gsErr = ''; renderGlobalResults(); return;
+  }
+  renderGlobalResults();
+  gsQueryTimer = setTimeout(() => runNativeGlobalSearch(q), 160);
+}
+async function runNativeGlobalSearch(q) {
+  if (!gsNative) return;
+  const token = ++gsToken;
+  gsLoading = true; gsErr = '';
+  renderGlobalResults();
+  try {
+    const rows = await invoke('global_search', { q: q, limit: 80 });
+    if (token !== gsToken) return;
+    GS_HITS = (Array.isArray(rows) ? rows : []).map(nativeHitRow);
+    gsLoading = false;
+    renderGlobalResults();
+  } catch (e) {
+    if (token !== gsToken) return;
+    GS_HITS = [];
+    gsErr = msgOf(e);
+    gsLoading = false;
+    renderGlobalResults();
+  }
 }
 async function ensureGlobalRows(force) {
   const now = Date.now();
@@ -2384,22 +2450,35 @@ async function ensureGlobalRows(force) {
 }
 function renderGlobalResults() {
   const body = $('#gsBody'); if (!body) return;
+  const sub = $('#gsSub');
   const q = (($('#gsQ') && $('#gsQ').value) || '').trim();
-  if (gsLoading) { body.innerHTML = '<div class="iempty">正在读取当前看板的项目任务…</div>'; return; }
+  if (gsNative && sub) sub.textContent = '全部看板 · 含归档任务 · 匹配标题 / 编号 / 责任人 / 正文 / 评论 / 事件 / 运行记录';
+  if (!gsNative && sub) sub.textContent = '当前看板内所有项目 · 匹配标题 / 编号 / 责任人（远程模式不含归档）';
+  if (gsErr) { body.innerHTML = '<div class="iempty">全局检索失败：' + esc(gsErr) + '</div>'; GS_HITS = []; return; }
+  if (gsLoading) {
+    body.innerHTML = '<div class="iempty">' + (gsNative ? '正在检索全部看板（含归档）…' : '正在读取当前看板的项目任务…') + '</div>';
+    return;
+  }
   if (!q) {
-    body.innerHTML = '<div class="iempty">输入关键词搜索当前看板 ' + (projects || []).length + ' 个项目的任务（标题 / 编号 / 责任人 / 评论 / 事件 / 运行记录）。共索引 ' + GS_ROWS.length + ' 个任务。</div>';
+    body.innerHTML = '<div class="iempty">' + (gsNative
+      ? '输入关键词搜索全部看板的全部任务（含已归档），匹配标题 / 编号 / 责任人 / 正文 / 评论 / 事件 / 运行记录；最多返回 80 条，编号完全匹配优先。'
+      : '输入关键词搜索当前看板 ' + (projects || []).length + ' 个项目的任务（标题 / 编号 / 责任人 / 评论 / 事件 / 运行记录）。共索引 ' + GS_ROWS.length + ' 个任务。') + '</div>';
     GS_HITS = [];
     return;
   }
-  GS_HITS = searchRows(GS_ROWS, q, 80);
-  if (!GS_HITS.length) { body.innerHTML = '<div class="iempty">没有匹配「' + esc(q) + '」的任务。</div>'; return; }
+  if (!gsNative) GS_HITS = searchRows(GS_ROWS, q, 80);
+  if (!GS_HITS.length) { body.innerHTML = '<div class="iempty">没有匹配「' + esc(q) + '」的任务' + (gsNative ? '（已检索全部看板，含归档）' : '') + '。</div>'; return; }
   body.innerHTML = GS_HITS.map((r, i) => {
     const n = r.node;
-    const s = n.orphan ? 'archived' : (STATUS[n.status] ? n.status : 'todo');
-    return '<button class="irow" data-i="' + i + '" title="跳转到 ' + esc(r.projectName) + '">' +
+    const archived = r.archived || n.status === 'archived';
+    const s = archived ? 'archived' : (STATUS[n.status] ? n.status : 'todo');
+    const matched = r.matchedIn && r.matchedIn.length ? r.matchedIn.join(' / ') : '';
+    return '<button class="irow' + (archived ? ' gs-archived' : '') + '" data-i="' + i + '" title="跳转到 ' + esc(r.projectName) + (r.snippet ? '：' + esc(r.snippet) : '') + '">' +
       '<span class="idot" style="--ic:var(--st-' + s + ')"></span><span class="iid">' + esc(n.id) + '</span>' +
       '<span class="ititle">' + esc(n.title) + '</span>' +
-      '<span class="imeta">' + esc(STATUS[s] ? STATUS[s][0] : s) + ' · ' + esc(r.projectName) + (n.assignee ? ' · ' + esc(n.assignee) : '') + '</span></button>';
+      '<span class="imeta">' + (archived ? '已归档 · ' : '') + esc(STATUS[s] ? STATUS[s][0] : s) + ' · ' + esc(r.projectName) + (n.assignee ? ' · ' + esc(n.assignee) : '') +
+      (matched ? ' · 命中 ' + esc(matched) : '') + '</span>' +
+      (r.snippet ? '<span class="ibm gs-snip">' + esc(r.snippet) + '</span>' : '') + '</button>';
   }).join('');
 }
 async function jumpToRef(ref) {
@@ -2412,10 +2491,10 @@ async function jumpToRef(ref) {
   try {
     st.board = ref.board;
     projects = await invoke('list_projects', { board: st.board });
-    if (!projects.some(p => p.id === ref.project)) { toast('找不到项目 ' + (ref.projectName || ref.project)); return; }
+    /* 归档任务所属项目可能已不在注册列表：仍尝试按 project id 读取，能定位就打开 */
     st.project = ref.project; st.selected = null; closeDrawer(); saveState();
     await loadFlow(true);
-    if (NM.has(ref.id)) jumpToNode(ref.id); else toast('这个任务已不在项目流程图里');
+    if (NM.has(ref.id)) jumpToNode(ref.id); else toast('这个任务不在项目流程图里（可能已归档或项目已移除）');
   } catch (e) { toast('跳转失败：' + msgOf(e)); }
 }
 
@@ -2437,7 +2516,7 @@ function paletteCommands() {
     { id: 'allboards', label: '跨看板总览', hint: '一屏查看所有看板的项目数与状态分布', keywords: ['看板', '总览', 'boards', 'overview'], run: () => openAllBoards() },
     { id: 'alerts', label: '打开告警中心', hint: '动态与提醒：任务状态变化、提醒规则', keywords: ['告警', '提醒', '动态', 'alerts', '通知'], run: () => openAlerts() },
     { id: 'watch', label: '打开关注列表', hint: '已关注任务（跨项目追踪）', keywords: ['关注', 'watch', '收藏', '星标'], run: () => openWatch() },
-    { id: 'search', label: '全局搜索', hint: '在当前看板的所有项目里搜任务 / 评论 / 事件 / 运行记录', keywords: ['搜索', '查找', 'search', 'global', 'find'], run: () => openGlobalSearch() },
+    { id: 'search', label: '全局搜索', hint: '跨全部看板含归档：任务 / 评论 / 事件 / 运行记录', keywords: ['搜索', '查找', 'search', 'global', 'find'], run: () => openGlobalSearch() },
     { id: 'settings', label: '打开设置', hint: '连接 Hermes（本地 / 远程）· Harness 接入', keywords: ['设置', '连接', '远程', 'settings', 'config', 'harness'], run: () => openConn() },
     { id: 'settings:ui', label: '界面偏好设置', hint: '紧凑度 / 字号 / 默认视图', keywords: ['界面', '字号', '紧凑度', '默认视图', 'ui', 'density', 'font'], run: () => openConn('ui') },
     { id: 'help', label: '查看快捷键帮助', hint: '全部快捷键与操作说明', keywords: ['帮助', '快捷键', 'help'], run: () => openHelp() },
@@ -2877,16 +2956,16 @@ function bind() {
   $('#globalBtn').addEventListener('click', openGlobalSearch);
   $('#gsX').addEventListener('click', closeGlobalSearch);
   $('#gsMask').addEventListener('pointerdown', e => { if (e.target === $('#gsMask')) closeGlobalSearch(); });
-  $('#gsQ').addEventListener('input', renderGlobalResults);
+  $('#gsQ').addEventListener('input', onGlobalQueryInput);
   $('#gsQ').addEventListener('keydown', e => {
-    if (e.key === 'Enter') { e.preventDefault(); if (GS_HITS.length) { const r = GS_HITS[0].node; jumpToRef({ board: GS_HITS[0].board, project: GS_HITS[0].project, projectName: GS_HITS[0].projectName, id: r.id, title: r.title, status: r.status, assignee: r.assignee || '' }); } }
+    if (e.key === 'Enter') { e.preventDefault(); if (GS_HITS.length) { const hit = GS_HITS[0]; jumpToRef({ board: hit.board, project: hit.project, projectName: hit.projectName, id: hit.node.id, title: hit.node.title, status: hit.node.status, assignee: hit.node.assignee || '', archived: !!hit.archived }); } }
     else if (e.key === 'Escape') { e.stopPropagation(); closeGlobalSearch(); }
   });
   $('#gsBody').addEventListener('click', e => {
     const row = e.target.closest('.irow[data-i]');
     if (!row) return;
     const hit = GS_HITS[+row.dataset.i];
-    if (hit) jumpToRef({ board: hit.board, project: hit.project, projectName: hit.projectName, id: hit.node.id, title: hit.node.title, status: hit.node.status, assignee: hit.node.assignee || '' });
+    if (hit) jumpToRef({ board: hit.board, project: hit.project, projectName: hit.projectName, id: hit.node.id, title: hit.node.title, status: hit.node.status, assignee: hit.node.assignee || '', archived: !!hit.archived });
   });
   /* ⌘K 命令面板：输入过滤、↑↓ 选择、Enter 执行、Esc / 点遮罩关闭、点行执行 */
   $('#palX').addEventListener('click', closePalette);
@@ -3004,6 +3083,8 @@ function bind() {
     if (currentPage === 'tasks') { poll(true); pollLive(); pollStall(true); pollLogs(); }
     else if (currentPage === 'command') { poll(true); pollLive(); }
     else if (currentPage === 'agents') pollLive();
+    else if (currentPage === 'inbox') loadInbox(true, { silent: true });
+    else if (currentPage === 'insights') loadDoctor(true, true);
   });
 }
 /* 搜索匹配（FlowLens-49）：带操作符时按 parseSearch/matchSearch 判定，纯文本照旧看标题 / 编号 / 负责人；
@@ -3487,6 +3568,10 @@ const poller = createPoller({
       await pollLive();
     } else if (currentPage === 'agents') {
       await pollLive();
+    } else if (currentPage === 'inbox') {
+      await loadInbox(false, { silent: true });
+    } else if (currentPage === 'insights') {
+      if (Date.now() - doctorAt > 30000) await loadDoctor(true, true);
     }
     if (currentPage === 'tasks') {
       await pollStall(false);
@@ -4809,6 +4894,7 @@ function navigate(page, opts = {}) {
   } else if (page === 'inbox') {
     IB.scope = opts.scope === 'project' ? 'project' : 'all';
     showPage('inbox', opts);
+    loadInbox(false, { silent: true });
   } else if (page === 'agents') {
     openAgents(opts.tab || 'arch');
   } else if (page === 'insights') {
@@ -4922,25 +5008,41 @@ function cmdProjectHtml(m, adv) {
     '<i class="made" style="height:' + Math.max(2, Math.round(d.created / m.dailyMax * 100)) + '%"></i>' +
     '<i class="fin" style="height:' + Math.max(2, Math.round(d.done / m.dailyMax * 100)) + '%"></i></div><span class="cmd-dl">' + esc(d.label) + '</span></div>').join('');
   const actTab = cmdActivityTab === 'tokens' ? 'tokens' : 'tasks';
-  const actKey = (st.board || '') + '|' + (st.project || '');
+  const tokScope = ['project', 'board', 'machine'].includes(cmdUsageScope) ? cmdUsageScope : 'project';
+  const actKey = (st.board || '') + '|' + (st.project || '') + '|' + tokScope;
   const tokCached = cmdTokCache.key === actKey;
   const tokSeries = tokenDaySeries(m.daily, tokCached ? cmdTokCache.rows : []);
   const tokLoading = cmdTokLoading === actKey && !tokCached;
   const tokErr = tokCached ? cmdTokCache.err : '';
-  const tokDays = tokSeries.days.map(d => '<div class="cmd-day" title="' + esc(d.label + '：消耗 ' + fmtTokens(d.tokens) + ' tokens（入 ' + fmtTokens(d.input) + ' / 出 ' + fmtTokens(d.output) + '）· 缓存读 ' + fmtTokens(d.cacheRead) + ' · 缓存写 ' + fmtTokens(d.cacheWrite)) + '"><div class="cmd-bars">' +
+  const tokMeta = tokCached ? cmdTokCache.meta : null;
+  const tokDays = tokSeries.days.map(d => '<div class="cmd-day" title="' + esc(d.label + '：消耗 ' + fmtTokens(d.tokens) + ' tokens（入 ' + fmtTokens(d.input) + ' / 出 ' + fmtTokens(d.output) + '）· 缓存读 ' + fmtTokens(d.cacheRead) + ' · 缓存写 ' + (d.cacheWrite ? fmtTokens(d.cacheWrite) : '未上报')) + '"><div class="cmd-bars">' +
     '<i class="tok" style="height:' + (d.tokens ? Math.max(2, Math.round(d.tokens / tokSeries.max * 100)) : 2) + '%"></i></div><span class="cmd-dl">' + esc(d.label) + '</span></div>').join('');
   const actTabs = '<span class="cmd-tabs">' +
     '<button type="button" class="cmd-atab' + (actTab === 'tasks' ? ' on' : '') + '" data-cmd="cmdtab" data-tab="tasks" aria-pressed="' + (actTab === 'tasks') + '">任务量</button>' +
     '<button type="button" class="cmd-atab' + (actTab === 'tokens' ? ' on' : '') + '" data-cmd="cmdtab" data-tab="tokens" aria-pressed="' + (actTab === 'tokens') + '">消耗 tokens</button></span>';
+  const tokScopes = '<span class="cmd-tokscope" role="group" aria-label="用量口径">' + CMD_USAGE_SCOPES.map(([id, label]) =>
+    '<button type="button" class="cmd-tokscope-btn' + (tokScope === id ? ' on' : '') + '" data-cmd="cmdscope" data-scope="' + id + '" aria-pressed="' + (tokScope === id) + '">' + esc(label) + '</button>').join('') + '</span>';
   const actLegend = actTab === 'tasks'
     ? '<span class="cmd-legend"><span><i style="background:var(--brand-2)"></i>新建</span><span><i style="background:var(--st-done)"></i>完成</span></span>'
     : '<span class="cmd-legend"><span><i style="background:var(--brand)"></i>消耗 tokens（入+出）</span></span>';
+  const tokSessions = tokMeta && tokMeta.sessions != null
+    ? tokMeta.sessions
+    : tokSeries.sessions;
+  const tokWrite = tokSeries.cacheWrite > 0 || (tokMeta && tokMeta.cacheWriteReported)
+    ? fmtTokens(tokSeries.cacheWrite)
+    : '未上报（提供方未返回）';
+  const tokScopeNote = tokScope === 'machine'
+    ? '口径：本机全部 profile · ' + fmtTokens(tokSessions) + ' 个会话' + (tokMeta && tokMeta.unattributed != null ? '（' + fmtTokens(tokMeta.attributed) + ' 个归属看板任务 · ' + fmtTokens(tokMeta.unattributed) + ' 个未归属）' : '') + ' · 按会话 started_at 归日'
+    : tokScope === 'board'
+      ? '口径：当前看板 ' + esc(st.board || '') + ' 的已归属会话 · ' + fmtTokens(tokSessions) + ' 个会话 · 按会话 started_at 归日'
+      : '口径：当前项目 ' + esc(st.project || '') + ' 的已归属会话 · ' + fmtTokens(tokSessions) + ' 个会话 · 按会话 started_at 归日';
   const tokBody = tokErr
-    ? '<div class="cmd-empty">' + (tokErr === 'remote' ? '远程模式暂不支持按天模型用量统计；切回本机可查看。' : '每日 tokens 读取失败：' + esc(tokErr)) + '</div>'
+    ? '<div class="cmd-empty">' + (tokErr === 'remote' ? '远程模式暂不支持按天模型用量统计；切回本机可查看。' : tokErr === 'local' ? '浏览器预览没有本机用量数据；桌面本机模式可查看。' : '每日 tokens 读取失败：' + esc(tokErr)) + '</div>'
     : (tokLoading
       ? '<div class="cmd-empty">正在统计近 7 天真实用量…</div>'
-      : '<div class="cmd-days">' + tokDays + '</div>' +
-        '<div class="cmd-dayfoot">近 7 天合计 ' + fmtTokens(tokSeries.total) + ' tokens · 缓存读 ' + fmtTokens(tokSeries.cacheRead) + ' · 缓存写 ' + fmtTokens(tokSeries.cacheWrite) + '</div>');
+      : '<div class="cmd-tokbar">' + tokScopes + '<span class="cmd-toknote">' + tokScopeNote + '</span></div>' +
+        '<div class="cmd-days">' + tokDays + '</div>' +
+        '<div class="cmd-dayfoot">近 7 天合计 ' + fmtTokens(tokSeries.total) + ' tokens · 缓存读 ' + fmtTokens(tokSeries.cacheRead) + ' · 缓存写 ' + tokWrite + '</div>');
   const events = m.recentEvents.length ? m.recentEvents.map(e => {
     const when = e.ts ? new Date(e.ts).toTimeString().slice(0, 5) : '';
     return '<button type="button" class="cmd-ev" data-tone="' + esc(evTone(e)) + '" data-cmd="' + (e.nodeId ? 'task' : 'page') + '" data-id="' + esc(e.nodeId || '') + '" data-page="activity">' +
@@ -4951,7 +5053,7 @@ function cmdProjectHtml(m, adv) {
   const tokUsed = (u.inputTokens || 0) + (u.outputTokens || 0);
   const tokVal = m.hasUsage ? fmtTokens(tokUsed) : '—';
   const cacheSub = m.hasUsage
-    ? '缓存读 ' + fmtTokens(u.cacheReadTokens || 0) + ' · 缓存写 ' + fmtTokens(u.cacheWriteTokens || 0)
+    ? '缓存读 ' + fmtTokens(u.cacheReadTokens || 0) + ' · 缓存写 ' + ((u.cacheWriteTokens || 0) > 0 ? fmtTokens(u.cacheWriteTokens) : '未上报')
     : '暂无 usage 数据';
   const done7 = m.daily.reduce((a, x) => a + (x.done || 0), 0);
   const kpis = '<div class="cmd-kpis">' +
@@ -5107,12 +5209,16 @@ function inboxLocalAllowed() {
   if (cb && cb.classList.contains('remote')) return false;
   return true;
 }
-async function loadInbox(force) {
+async function loadInbox(force, opts) {
+  const silent = !!(opts && opts.silent);
   if (!inboxLocalAllowed()) return;
   if (IB.loading && !force) return;
+  /* 自动刷新：正在填写验收/打回表单时先不打断；另设 8 秒最小间隔，避免 1.5s 轮询打爆跨看板扫描 */
+  if (silent && IB.act && !force) return;
+  if (silent && !force && Date.now() - (IB.at || 0) < 8000) return;
   const seq = ++IB.seq;
   IB.loading = true; IB.err = '';
-  if (document.body.dataset.page === 'inbox') renderInbox();
+  if (!silent && document.body.dataset.page === 'inbox') renderInbox();
   try {
     const d = await invoke('inbox_scan', {});
     if (seq !== IB.seq) return;
@@ -5120,11 +5226,11 @@ async function loadInbox(force) {
     IB.at = Date.now();
   } catch (e) {
     if (seq !== IB.seq) return;
-    IB.err = msgOf(e);
+    if (!silent) IB.err = msgOf(e);
   } finally {
     if (seq === IB.seq) {
       IB.loading = false;
-      if (document.body.dataset.page === 'inbox') renderInbox();
+      if (document.body.dataset.page === 'inbox' && (!IB.act || !silent)) renderInbox();
     }
   }
 }
@@ -5234,8 +5340,9 @@ function renderInboxLocal() {
       ' · 疑似卡死 ' + counts.stalled + ' · 僵尸认领 ' + counts.orphan
     : '跨 ' + ((IB.data && IB.data.boards) || 0) + ' 个看板扫描：待审 ' + counts.review + ' · 阻塞 ' + counts.blocked +
       ' · 疑似卡死 ' + counts.stalled + ' · 僵尸认领 ' + counts.orphan + '（不含「偏慢」提示）';
+  const autoNote = IB.act ? '填写中暂缓自动刷新' : (isPollPaused(st.pollMs) ? '刷新已暂停' : '自动刷新 ' + pollLabel(st.pollMs));
   const summary = scopeNote +
-    (IB.at ? ' · 扫描于 ' + rel(IB.at) : '') + ' · 写动作走官方 CLI（仅本机）';
+    (IB.at ? ' · 扫描于 ' + rel(IB.at) : '') + ' · ' + autoNote + ' · 写动作走官方 CLI（仅本机）';
   el.innerHTML = '<div class="inbox-wrap">' +
     '<div class="pg-head"><div class="pg-head-in"><div><h2 class="pg-title"><span class="pg-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 13.5h4.2l1.4 2.8h4.8l1.4-2.8H20"/><path d="M5.6 5.5h12.8L20 13.5v4.2a1.3 1.3 0 0 1-1.3 1.3H5.3A1.3 1.3 0 0 1 4 17.7v-4.2z"/></svg></span><span>待我处理</span></h2>' +
     '<div class="inbox-note pg-sub">' + summary + '</div></div></div></div>' +
@@ -5285,7 +5392,19 @@ function cmdClick(e) {
   }
   if (cmd === 'cmdtab') {
     cmdActivityTab = t.dataset.tab === 'tokens' ? 'tokens' : 'tasks';
+    if (cmdActivityTab === 'tokens') ensureCmdTokens(false);
     renderCommandCenter();
+    return;
+  }
+  if (cmd === 'cmdscope') {
+    const sc = ['project', 'board', 'machine'].includes(t.dataset.scope) ? t.dataset.scope : 'project';
+    if (sc !== cmdUsageScope) {
+      cmdUsageScope = sc;
+      try { localStorage.setItem('fl.usageScope', sc); } catch (_) {}
+      cmdTokCache.at = 0;
+      if (cmdActivityTab === 'tokens') ensureCmdTokens(true);
+      renderCommandCenter();
+    }
     return;
   }
   if (cmd === 'page') {
@@ -6506,10 +6625,18 @@ function doctorInnerHtml() {
   const cls = R.score >= 85 ? 'ok' : (R.score >= 60 ? 'warn' : 'bad');
   /* FlowLens-55：远程轻量体检——只含远程 API 可读项（API/DB 可读性/队列），其余项 level=na 标「远程不可用」，不参与扣分 */
   let h = '<div class="dochead"><span class="docscore ' + cls + (R.lite ? ' lite' : '') + '">' + (R.lite ? '轻量健康分' : '健康分') + ' <b>' + R.score + '</b> / 100</span><span class="diagtip">' + (R.lite ? '远程轻量体检 · 仅远程可读项计分，其余标「远程不可用」' : '只读巡检') + ' · 最后 ' + esc(rel((R.at || 0) * 1000 || Date.now())) + '</span><button class="sbtn doccopy" id="docCopy" title="复制体检摘要（健康分 + 异常项），方便贴群或存档">复制摘要</button></div><div class="doclist">';
-  for (const it of (R.items || [])) {
+  (R.items || []).forEach((it, idx) => {
     const lv = it.level === 'na' ? 'na' : (it.level || 'ok');
-    h += '<div class="docrow ' + esc(lv) + '"><i class="docdot"></i><div class="docmain"><div class="doclabel">' + esc(it.label || it.id || '') + '</div><div class="docdetail">' + esc(it.detail || '') + '</div>' + (it.hint && it.level !== 'ok' && lv !== 'na' ? '<div class="dochint">' + esc(it.hint) + '</div>' : '') + '</div></div>';
-  }
+    h += '<div class="docrow ' + esc(lv) + '"><i class="docdot"></i><div class="docmain"><div class="doclabel">' + esc(it.label || it.id || '') + '</div><div class="docdetail">' + esc(it.detail || '') + '</div>' + (it.hint && it.level !== 'ok' && lv !== 'na' ? '<div class="dochint">' + esc(it.hint) + '</div>' : '');
+    if (lv !== 'ok' && lv !== 'na' && (it.impact || it.fix || it.verify)) {
+      h += '<div class="docguide">' +
+        (it.impact ? '<div class="dgline"><b>影响</b><span>' + esc(it.impact) + '</span></div>' : '') +
+        (it.fix ? '<div class="dgline"><b>处置</b><div class="dgfix"><pre class="dgcmd">' + esc(it.fix) + '</pre><button type="button" class="sbtn dgcopy" data-docfix="' + idx + '" title="复制排查 / 修复命令（不会自动执行）">复制命令</button></div></div>' : '') +
+        (it.verify ? '<div class="dgline"><b>复查</b><span>' + esc(it.verify) + '</span></div>' : '') +
+        '</div>';
+    }
+    h += '</div></div>';
+  });
   h += '</div>';
   return h;
 }
@@ -6520,17 +6647,24 @@ function paintDoctor() {
   if (cb) cb.addEventListener('click', () => {
     copyText(doctorDigest(DOCTOR).text).then(() => toast('体检摘要已复制到剪贴板')).catch(e => toast('复制失败：' + msgOf(e)));
   });
+  box.querySelectorAll('[data-docfix]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const it = ((DOCTOR && DOCTOR.items) || [])[+btn.dataset.docfix];
+      if (!it || !it.fix) return;
+      copyText(it.fix).then(() => toast('处置命令已复制（不会自动执行）')).catch(e => toast('复制失败：' + msgOf(e)));
+    });
+  });
 }
-let doctorBusy = false;
-async function loadDoctor() {
+let doctorBusy = false, doctorAt = 0;
+async function loadDoctor(force, silent) {
   if (!isTauri) {
     DOCTOR = { score: 0, at: 0, items: [{ id: 'err', label: '模式', level: 'bad', detail: '浏览器预览不巡检（需 Tauri 运行环境）', hint: '' }] };
     paintDoctor(); return;
   }
   if (doctorBusy) return;
   doctorBusy = true;
-  DOCTOR = null; paintDoctor();
-  try { DOCTOR = await invoke('run_doctor', { board: st.board }); }
+  if (!silent) { DOCTOR = null; paintDoctor(); }
+  try { DOCTOR = await invoke('run_doctor', { board: st.board }); doctorAt = Date.now(); }
   catch (e) { DOCTOR = { score: 0, at: 0, items: [{ id: 'err', label: '巡检', level: 'bad', detail: msgOf(e), hint: '' }] }; }
   doctorBusy = false;
   paintDoctor();

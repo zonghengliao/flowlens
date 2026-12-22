@@ -12,9 +12,16 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub struct DocItem {
     pub id: String,
     pub label: String,
-    pub level: String, // ok | warn | bad
+    pub level: String, // ok | warn | bad | na
     pub detail: String,
     pub hint: String,
+    /// 处置指引（异常项才有）：影响面 / 可复制的排查或修复命令 / 复查标准
+    #[serde(default)]
+    pub impact: String,
+    #[serde(default)]
+    pub fix: String,
+    #[serde(default)]
+    pub verify: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -35,6 +42,75 @@ pub fn item(id: &str, label: &str, level: &str, detail: &str, hint: &str) -> Doc
         level: level.to_string(),
         detail: detail.to_string(),
         hint: hint.to_string(),
+        impact: String::new(),
+        fix: String::new(),
+        verify: String::new(),
+    }
+}
+
+/// 给异常项补「影响面 / 处置命令 / 复查标准」。命令均为只读排查或官方 CLI 写操作；
+/// 孤儿 run 没有官方 CLI，明确提示先备份再按运维流程处理，不在这里自动改库。
+fn attach_guides(items: &mut [DocItem], board: &str) {
+    let board_db = if board == "default" {
+        "~/.hermes/kanban.db".to_string()
+    } else {
+        format!("~/.hermes/kanban/boards/{board}/kanban.db")
+    };
+    for it in items.iter_mut() {
+        if it.level != "warn" && it.level != "bad" {
+            continue;
+        }
+        let (impact, fix, verify) = match it.id.as_str() {
+            "board_db" if it.level == "bad" && it.detail.contains("找不到") => (
+                "看板库缺失时无法读取任务、队列与历史事件",
+                format!("hermes kanban --board {board} boards"),
+                "确认看板 slug 正确并打开一次该看板，重新巡检应显示体积正常",
+            ),
+            "board_db" => (
+                "看板数据库过大时查询、备份与巡检都会变慢",
+                format!("hermes kanban --board {board} gc --event-retention-days 30 --log-retention-days 30"),
+                "重新巡检，board_db 合计体积回落到 200MB 以下",
+            ),
+            "zombie_claims" => (
+                "过期 claim 会占住任务，dispatcher 不会重新派发，任务看起来一直在运行",
+                format!("hermes kanban --board {board} list --status running --json\n# 确认任务确实已停滞后逐个执行：\nhermes kanban --board {board} reclaim <task-id> --reason \"claim 已过期\""),
+                "重新巡检「僵尸 claim」应为 0，任务回到可派发状态",
+            ),
+            "orphan_runs" => (
+                "running 的残留 run 会干扰耗时、成本、卡死雷达与队列统计",
+                format!("sqlite3 -readonly {board_db} \"select r.id,r.task_id,r.status from task_runs r where r.status='running' and not exists (select 1 from tasks t where t.id=r.task_id and t.status='running')\"\n# 已确认无对应运行中任务后，先备份数据库再按运维流程清理这些 run 状态"),
+                "重新巡检「孤儿 run」应为 0；备份文件保留在 kanban 数据目录",
+            ),
+            "queue" => (
+                "阻塞任务会拖住下游依赖；长期积压会降低吞吐",
+                format!("hermes kanban --board {board} diagnostics --severity warning"),
+                "打开收件箱处理阻塞原因后重新巡检，阻塞数应回落",
+            ),
+            "gateway" => (
+                "gateway 不更新时任务状态、会话与自动派发都会停在旧状态",
+                "hermes gateway status".to_string(),
+                "确认 Hermes 主进程/网关在运行后重新巡检，日志更新时间应在 15 分钟内",
+            ),
+            "gateway_errors" => (
+                "gateway 连续报错可能意味着消息通道或 worker 启动异常",
+                "grep -nE 'ERROR|FATAL|Traceback' ~/.hermes/logs/gateway.log | tail -n 20".to_string(),
+                "定位并处理报错后重新巡检，最后 500 行错误行数应下降",
+            ),
+            "disk" => (
+                "磁盘将满会导致构建失败、数据库写入失败与备份损坏",
+                "df -h / && du -sh ~/.hermes/* | sort -h | tail -n 10".to_string(),
+                "清理构建产物或旧日志后重新巡检，根分区可用空间应大于 10GB",
+            ),
+            "remote_api" => (
+                "远程 API 不可达时所有远程视图与动作都拿不到数据",
+                "curl -fsS <远程地址>/health".to_string(),
+                "确认远程 Hermes 在线并在「连接设置」检查地址与令牌后重新巡检",
+            ),
+            _ => continue,
+        };
+        it.impact = impact.to_string();
+        it.fix = fix;
+        it.verify = verify.to_string();
     }
 }
 
@@ -444,6 +520,7 @@ pub fn report(board: &str) -> DoctorReport {
     }
 
     items.push(check_disk());
+    attach_guides(&mut items, b);
 
     let score = score_of(&items);
     DoctorReport {
@@ -876,5 +953,22 @@ mod tests {
         assert_eq!(item_of(&rep, "workers").level, "ok");
         assert!(item_of(&rep, "workers").detail.contains("没有活跃 worker"));
         let _ = now;
+    }
+
+    #[test]
+    fn abnormal_items_get_actionable_guides() {
+        let mut items = vec![
+            item("orphan_runs", "孤儿 run", "warn", "3 条孤儿 run", ""),
+            item("zombie_claims", "僵尸 claim", "bad", "2 张", ""),
+            item("gateway", "Gateway 状态", "ok", "正常", "正常"),
+        ];
+        attach_guides(&mut items, "dev");
+        assert!(items[0].fix.contains("sqlite3 -readonly"));
+        assert!(items[0].fix.contains("kanban/boards/dev/kanban.db"));
+        assert!(!items[0].impact.is_empty() && !items[0].verify.is_empty());
+        assert!(items[1]
+            .fix
+            .contains("hermes kanban --board dev reclaim <task-id>"));
+        assert!(items[2].fix.is_empty(), "正常项不挂处置指引");
     }
 }

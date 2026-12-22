@@ -236,7 +236,7 @@ fn map_task(r: &rusqlite::Row) -> rusqlite::Result<TaskRow> {
 }
 
 fn qmarks(n: usize) -> String {
-    std::iter::repeat("?").take(n).collect::<Vec<_>>().join(",")
+    std::iter::repeat_n("?", n).collect::<Vec<_>>().join(",")
 }
 
 pub fn get_flow(board: &str, project_id: &str) -> Result<Flow, String> {

@@ -249,11 +249,7 @@ pub fn run_on(
     });
     let res = (|| -> Result<(Vec<String>, Vec<Vec<String>>, bool), String> {
         let mut stmt = conn.prepare(sql).map_err(|e| map_err(e, false))?;
-        let cols: Vec<String> = stmt
-            .column_names()
-            .into_iter()
-            .map(|s| s.to_string())
-            .collect();
+        let cols: Vec<String> = stmt.column_names().map(|s| s.to_string()).collect();
         let mut rows: Vec<Vec<String>> = Vec::new();
         let mut truncated = false;
         let mut iter = stmt.query([]).map_err(|e| map_err(e, false))?;

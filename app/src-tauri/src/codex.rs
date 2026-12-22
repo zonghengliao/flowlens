@@ -12,7 +12,7 @@
 //! - 报错：最后回合被中止（turn_aborted）且最后活动在 24 小时内。
 //! 已正常完成的会话不返回。全程只读，不写任何 Codex 数据。
 
-use crate::settings::{self, HarnessCfg};
+use crate::settings::HarnessCfg;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -459,6 +459,7 @@ pub fn rel_ago(ts: i64, now: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings;
 
     const SAMPLE: &str = r##"{"timestamp":"2026-12-17T19:54:20.000Z","type":"session_meta","payload":{"id":"s-1","timestamp":"2026-12-17T19:54:20.000Z","cwd":"/Users/x/proj","originator":"codex_cli_rs"}}
 {"timestamp":"2026-12-17T19:54:21.000Z","type":"event_msg","payload":{"type":"task_started"}}

@@ -392,6 +392,35 @@ await step('项目体检：费用归因 + 环境巡检 + 依赖链体检', async
   return { score, cost, chain, doc };
 });
 
+await step('体检异常项：影响 / 处置命令 / 复查指引 + 复制命令', async () => {
+  await click('.itabbar .itab[data-itab="health"]').catch(() => {});
+  await page.evaluate(() => window.__flow.doctor.set({
+    score: 72, at: Math.floor(Date.now() / 1000), lite: false,
+    items: [
+      { id: 'orphan_runs', label: '孤儿 run', level: 'warn', detail: '3 条 task_runs 仍为 running 但任务已不在运行', hint: '建议清理',
+        impact: '干扰耗时/成本统计', fix: 'sqlite3 -readonly ~/.hermes/kanban/boards/dev/kanban.db "select 1"', verify: '重新巡检应为 0' },
+      { id: 'queue', label: '任务队列', level: 'ok', detail: '运行中 0 · 阻塞 0 · 待办 0', hint: '队列正常', impact: '', fix: '', verify: '' }
+    ]
+  }));
+  const g = await page.evaluate(() => {
+    const box = document.querySelector('#docBox');
+    const guide = box.querySelector('.docguide');
+    const ok = box.querySelector('.docrow.ok');
+    return {
+      guides: box.querySelectorAll('.docguide').length,
+      txt: guide ? guide.innerText.replace(/\s+/g, ' ') : '',
+      hasCopy: !!(guide && guide.querySelector('[data-docfix]')),
+      okGuide: !!(ok && ok.querySelector('.docguide')),
+    };
+  });
+  must(g.guides === 1 && g.hasCopy, '异常项缺处置指引/复制命令按钮：' + JSON.stringify(g));
+  must(g.txt.includes('影响') && g.txt.includes('处置') && g.txt.includes('复查') && g.txt.includes('sqlite3 -readonly'), '处置指引内容不完整：' + g.txt);
+  must(!g.okGuide, '正常项不应显示处置指引');
+  await page.evaluate(() => window.__flow.doctor.reload());
+  await page.waitForSelector('#docBox .dochead', { timeout: 12000 });
+  return { guides: g.guides, txt: g.txt.slice(0, 80) };
+});
+
 await step('洞察：六个页签点击后只显示当前面板', async () => {
   const tabs = ['health', 'trend', 'cost', 'failsig', 'usage', 'brief'];
   const seen = [];
@@ -545,6 +574,7 @@ await step('动态与提醒：搜索 + 类型筛选', async () => {
   }
   const body0 = await text('#alertBody');
   const kinds = await page.locator('#alertKind option').count();
+  must(kinds >= 7, '告警类型下拉应始终列出全部类型（含全部类型）：' + kinds);
   const hasRows = await page.locator('#alertBody .arow').count();
   await page.fill('#alertSearch', 't_');
   await page.waitForTimeout(250);
@@ -685,16 +715,26 @@ await step('Agent 页 · 活动会话页签（L）：打开 → 会话列表 →
   return { chars: s.chars, cards: s.cards, back };
 });
 
-await step('跨项目全局搜索', async () => {
+await step('全局搜索（跨全部看板含归档）', async () => {
   await click('#globalBtn');
   await page.waitForSelector('#gsMask:not([hidden])', { timeout: 5000 });
+  const sub = await text('#gsSub');
+  must(sub.includes('全部看板') && sub.includes('含归档'), '全局搜索副标题没写明跨看板/含归档：' + sub);
   await page.fill('#gsQ', 't_');
-  await page.waitForTimeout(500);
-  const body = await text('#gsBody');
+  await page.waitForFunction(() => {
+    const b = document.querySelector('#gsBody');
+    return b && b.querySelectorAll('.irow').length > 0;
+  }, null, { timeout: 12000 });
+  const v = await page.evaluate(() => ({
+    rows: document.querySelectorAll('#gsBody .irow').length,
+    text: (document.querySelector('#gsBody') || {}).innerText || '',
+    metas: Array.from(document.querySelectorAll('#gsBody .irow .imeta')).slice(0, 5).map(x => x.innerText),
+  }));
+  must(v.rows > 0 && /命中/.test(v.text), '全局搜索未返回带命中原因的结果：' + JSON.stringify(v).slice(0, 240));
   await page.screenshot({ path: path.join(OUT, 'shot-10-globalsearch.png') });
   await click('#gsX');
   await page.waitForSelector('#gsMask', { state: 'hidden', timeout: 5000 });
-  return { chars: body.length };
+  return { rows: v.rows, metas: v.metas };
 });
 
 await step('项目总览（快捷键 O）：指挥中心 · 项目总览范围', async () => {
@@ -1462,6 +1502,26 @@ await step('指挥中心 · 近 7 天活动：任务量 / 消耗 tokens 标签�
   must(!/\d(?:\.\d+)?\s?[KMB]\b/.test(tokText), 'tokens 用了 k/M/B 缩写：' + tokText);
   must(!/\d{4,}/.test([tok.foot, tok.kpiText].concat(tok.titles).join(' ')), 'tokens 没按完整数值显示（缺千分位）：' + tokText);
   must(!tok.footClipped && !tok.kpiClipped, 'tokens 完整数值被截断：' + JSON.stringify({ foot: tok.footClipped, kpi: tok.kpiClipped, kpiText: tok.kpiText }));
+  /* 用量口径切换：项目 → 看板 → 本机全部（真实 profile 汇总，标出会话归属与缓存写未上报） */
+  await click('#pageCommand .cmd-tokscope-btn[data-scope="machine"]');
+  await page.waitForFunction(() => {
+    const n = document.querySelector('#pageCommand .cmd-toknote');
+    const f = document.querySelector('#pageCommand .cmd-dayfoot');
+    return n && n.innerText.includes('本机全部 profile') && n.innerText.includes('未归属') && f && f.innerText.includes('缓存写');
+  }, null, { timeout: 15000 });
+  const mac = await page.evaluate(() => ({
+    on: (document.querySelector('#pageCommand .cmd-tokscope-btn.on') || {}).dataset.scope || '',
+    note: (document.querySelector('#pageCommand .cmd-toknote') || {}).innerText || '',
+    foot: (document.querySelector('#pageCommand .cmd-dayfoot') || {}).innerText || '',
+    bars: document.querySelectorAll('#pageCommand .cmd-days .cmd-day .cmd-bars i.tok').length,
+  }));
+  must(mac.on === 'machine' && mac.bars === 7 && mac.note.includes('归属看板任务') && mac.note.includes('started_at'), '本机全部口径说明缺失：' + JSON.stringify(mac));
+  must(!/\d(?:\.\d+)?\s?[KMB]\b/.test(mac.foot + ' ' + mac.note) && !/\d{4,}/.test(mac.foot + ' ' + mac.note), '本机全部口径数值格式不对：' + JSON.stringify(mac));
+  await click('#pageCommand .cmd-tokscope-btn[data-scope="project"]');
+  await page.waitForFunction(() => {
+    const n = document.querySelector('#pageCommand .cmd-toknote');
+    return n && n.innerText.includes('当前项目');
+  }, null, { timeout: 8000 });
   await click('#pageCommand .cmd-tabs .cmd-atab[data-tab="tasks"]');
   await page.waitForFunction(() => document.querySelectorAll('#pageCommand .cmd-days .cmd-day .cmd-bars i.made').length === 7, null, { timeout: 8000 });
   return { tabs: tabs.labels, tokenBars: tok.bars, foot: tok.foot };
@@ -1496,6 +1556,7 @@ await step('指挥中心 · 区块跳转 + 收件箱页（阶段 2：跨看板�
   must(inb.tabs >= 6 && inb.chips.includes('review') && inb.chips.includes('blocked') && inb.chips.includes('stalled') && inb.chips.includes('orphan'),
     '收件箱筛选条不全：' + JSON.stringify(inb));
   must(inb.note.includes('个看板扫描') && inb.note.includes('官方 CLI'), '收件箱缺跨看板 / CLI 说明：' + inb.note);
+  must(inb.note.includes('自动刷新') || inb.note.includes('刷新已暂停') || inb.note.includes('暂缓自动刷新'), '收件箱缺自动刷新状态说明：' + inb.note);
   await shot('00b-inbox');
   /* 筛选切换：点「待审」再回到「全部」，轻量、不触发写动作 */
   await click('#pageInbox .ibtabs .ibtab[data-kk="review"]');

@@ -212,10 +212,9 @@ pub fn pick_error_line(text: &str) -> Option<String> {
         if has_err_word(l)
             && !l.to_ascii_lowercase().starts_with("session:")
             && !l.to_ascii_lowercase().starts_with("session ")
+            && first.is_none()
         {
-            if first.is_none() {
-                first = Some(l.to_string());
-            }
+            first = Some(l.to_string());
         }
     }
     first

@@ -334,7 +334,7 @@ fn run_inner(
                 .trim();
             let why = if line.to_ascii_uppercase().starts_with("FAILED") {
                 line.trim_start_matches(|c: char| c.is_ascii_alphabetic())
-                    .trim_start_matches(|c: char| c == ':' || c == '：')
+                    .trim_start_matches([':', '：'])
                     .trim()
                     .to_string()
             } else {

@@ -160,6 +160,13 @@ html[data-theme="dark"] .cmd-hero .btn.primary:hover{background:#C9D4DB;border-c
 .cmd-atab:hover{color:var(--text)}
 .cmd-atab.on{background:var(--subtle);color:var(--text);font-weight:600}
 .cmd-dayfoot{margin-top:8px;font-size:11px;color:var(--text-3);line-height:1.5}
+.cmd-tokbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:4px}
+.cmd-tokscope{display:inline-flex;border:1px solid var(--border);border-radius:8px;overflow:hidden;background:var(--panel);flex:none}
+.cmd-tokscope-btn{height:24px;padding:0 9px;border:0;border-right:1px solid var(--border);background:transparent;color:var(--text-3);font:500 11px var(--font);cursor:pointer;white-space:nowrap}
+.cmd-tokscope-btn:last-child{border-right:0}
+.cmd-tokscope-btn:hover{color:var(--text)}
+.cmd-tokscope-btn.on{background:var(--subtle);color:var(--text);font-weight:600}
+.cmd-toknote{font-size:10.5px;color:var(--text-3);line-height:1.45;overflow-wrap:anywhere}
 .cmd-day{flex:1;min-width:0;display:flex;flex-direction:column;align-items:center;gap:6px;height:100%;justify-content:flex-end}
 .cmd-day .cmd-bars{display:flex;align-items:flex-end;gap:4px;height:92px;width:100%;justify-content:center}
 .cmd-day .cmd-bars i{display:block;width:8px;max-width:36%;border-radius:2px;min-height:2px;opacity:1}

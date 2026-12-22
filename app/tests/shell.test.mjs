@@ -97,14 +97,15 @@ test('dashboard：tokenDaySeries 按天对齐真实用量并汇总缓存', () =>
     { key: '2026-12-22', label: '12-22' }
   ];
   const rows = [
-    { day: '2026-12-21', inputTokens: 1200, outputTokens: 300, cacheReadTokens: 5000, cacheWriteTokens: 800 },
-    { day: '2026-12-22', inputTokens: 400, outputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 200 }
+    { day: '2026-12-21', inputTokens: 1200, outputTokens: 300, cacheReadTokens: 5000, cacheWriteTokens: 800, sessions: 2 },
+    { day: '2026-12-22', inputTokens: 400, outputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 200, sessions: 1 }
   ];
   const s = tokenDaySeries(daily, rows);
   assert.deepEqual(s.days.map(d => d.tokens), [0, 1500, 500]);
   assert.equal(s.total, 2000);
   assert.equal(s.cacheRead, 5000);
   assert.equal(s.cacheWrite, 1000);
+  assert.equal(s.sessions, 3);
   assert.equal(s.max, 1500);
 });
 

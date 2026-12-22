@@ -1,3 +1,10 @@
+#![allow(
+    clippy::doc_lazy_continuation,
+    clippy::type_complexity,
+    clippy::nonminimal_bool,
+    clippy::ptr_arg,
+    clippy::too_many_arguments
+)]
 pub mod activity;
 pub mod agent_create;
 pub mod agents;
@@ -22,6 +29,7 @@ pub mod notify;
 pub mod project_add;
 pub mod query;
 pub mod remote;
+pub mod search;
 pub mod settings;
 pub mod stall;
 pub mod task_action;
@@ -125,6 +133,13 @@ fn locate_task(task_id: String) -> Result<model::TaskLocation, String> {
         return Err("远程模式下不支持跨看板定位（仅本机模式可用）".to_string());
     }
     hermes::locate_task(&task_id)
+}
+
+/// 全局检索（只读，本机）：遍历全部看板，含归档任务，匹配任务字段 / 评论 / 事件 / 运行记录。
+#[tauri::command]
+fn global_search(q: String, limit: Option<u32>) -> Result<Vec<search::GlobalHit>, String> {
+    require_local_mode("全局检索（跨看板含归档）")?;
+    search::global_search(&q, limit.unwrap_or(80))
 }
 
 #[tauri::command]
@@ -327,7 +342,7 @@ fn stall_scan(
     slow_secs: Option<i64>,
     stall_secs: Option<i64>,
 ) -> stall::StallReport {
-    let mut fallback = |title: &str, reason: String| stall::StallReport {
+    let fallback = |title: &str, reason: String| stall::StallReport {
         at: stall::now_sec(),
         slow_secs: slow_secs.unwrap_or(stall::SLOW_DEFAULT_SECS),
         stall_secs: stall_secs.unwrap_or(stall::STALL_DEFAULT_SECS),
@@ -402,6 +417,13 @@ fn usage_daily_project(
 ) -> Result<Vec<usage::DayUsage>, String> {
     require_local_mode("读取项目每日用量")?;
     usage::usage_daily_project(&board, &project, days)
+}
+
+/// 本机全部 profile 会话用量（只读）：所有会话 + 已归属/未归属看板任务会话数。
+#[tauri::command]
+fn usage_machine(days: u32) -> Result<usage::MachineUsage, String> {
+    require_local_mode("读取本机全部用量")?;
+    usage::usage_machine(days)
 }
 
 /// 费用归因（FlowLens-45，只读）：按负责人 / 模型 / 项目拆成本 + 无效开销 Top 10。
@@ -1423,6 +1445,7 @@ pub fn run() {
             task_events,
             task_body,
             locate_task,
+            global_search,
             flow_rev,
             create_task,
             create_board,
@@ -1440,6 +1463,7 @@ pub fn run() {
             diagnose_task,
             usage_daily,
             usage_daily_project,
+            usage_machine,
             cost_attr,
             run_query,
             audit_list,

@@ -7,7 +7,7 @@
 //! 这样走查脚本不可能改到真实看板数据。窗口 / 托盘 / 通知类副作用命令做空操作桩。
 use flowlens_lib::{
     agents, audit, cost, doctor, failsig, gitinfo, harness_status, hermes, inbox, live, models,
-    query, settings, stall, tasklog, usage,
+    query, search, settings, stall, tasklog, usage,
 };
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
@@ -169,6 +169,15 @@ fn dispatch(cmd: &str, a: &Value) -> Result<Value, String> {
             let project = arg_str(a, "project").unwrap_or_default();
             let days = arg_u64(a, "days").unwrap_or(7) as u32;
             to_val(&usage::usage_daily_project(&board, &project, days)?)
+        }
+        "usage_machine" => {
+            let days = arg_u64(a, "days").unwrap_or(7) as u32;
+            to_val(&usage::usage_machine(days)?)
+        }
+        "global_search" => {
+            let q = arg_str(a, "q").unwrap_or_default();
+            let limit = arg_u64(a, "limit").unwrap_or(80) as u32;
+            to_val(&search::global_search(&q, limit)?)
         }
         "get_settings" => to_val(&settings::load().view()),
         "get_harness_settings" => to_val(&harness_status::view(&settings::load().harness)),

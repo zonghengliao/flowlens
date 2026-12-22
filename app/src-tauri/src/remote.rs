@@ -700,7 +700,7 @@ pub fn get_flow(r: &Remote, board: &str, project_id: &str) -> Result<Flow, Strin
                 .collect();
             evs.sort_by_key(|e| ji(e, "id").unwrap_or(0));
             for e in evs {
-                let kind = js(&e, "kind");
+                let kind = js(e, "kind");
                 let run_id = ji(e, "run_id");
                 let map = payload_obj(e.get("payload"));
                 if kind == "owner_admitted" {
