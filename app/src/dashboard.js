@@ -52,6 +52,43 @@ export function portfolioSummary(rows) {
   };
 }
 
+const normTitle = s => String(s || '').replace(/\s+/g, ' ').trim();
+
+/**
+ * 把全机活跃会话收敛到「当前项目 + 任务确实执行中」。
+ * 会话可能滞后于任务状态（任务已完成但会话尚未退出），也可能来自其他项目；
+ * 指挥中心的当前运行必须与任务页同口径，不能把已完成任务重新算作运行中。
+ */
+export function scopeLiveToFlow(flow, live) {
+  if (!live || !Array.isArray(live.running)) return live;
+  const nodes = (Array.isArray(flow && flow.nodes) ? flow.nodes : []).filter(n => n && !n.boundary);
+  const byId = new Map();
+  const byTitle = new Map();
+  for (const n of nodes) {
+    byId.set(n.id, n);
+    const k = normTitle(n.title);
+    if (!k) continue;
+    if (!byTitle.has(k)) byTitle.set(k, []);
+    byTitle.get(k).push(n);
+  }
+  const pickNode = it => {
+    if (it.taskId) return byId.get(it.taskId) || null;
+    const list = byTitle.get(normTitle(it.title)) || [];
+    return list.find(n => n.status === 'running' && !n.orphan) || list[0] || null;
+  };
+  const running = [];
+  for (const it of live.running) {
+    if (!it) continue;
+    const node = pickNode(it);
+    if (!node) continue; // 不属于当前项目
+    if (node.status !== 'running' || node.orphan) continue; // 已完成/待审/阻塞等，不留在当前运行
+    running.push({ ...it, taskId: it.taskId || node.id });
+  }
+  const errors = live.errors;
+  const errCount = Array.isArray(errors) ? errors.length : (Number(live.errors) || 0);
+  return { ...live, running, count: running.length + errCount };
+}
+
 /**
  * 指挥中心模型：
  * flow = D（含 nodes/edges/board/project），live = LIVE，alerts = ALERTS，

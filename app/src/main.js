@@ -58,7 +58,7 @@ import { BRIEF_HIST_KEY, BRIEF_HIST_MAX, BRIEF_TEXT_MAX, weekCompare, parseBrief
 import { buildUsageBreakdown } from './usageinsight.js';
 import { parseTemplates, upsertTemplate, removeTemplate, applyTemplate } from './templates.js';
 import { PAGE_IDS, PAGE_LABELS, normalizePage, pageForKey, initialSidebarCollapsed, pageTitle, normalizeSettingsTab } from './shell.js';
-import { buildDashboard, portfolioSummary, DASH_LABELS } from './dashboard.js';
+import { buildDashboard, portfolioSummary, DASH_LABELS, scopeLiveToFlow } from './dashboard.js';
 import { buildEvidenceReport, evidencePreviewHtml } from './evidence.js';
 import { buildDispatchAdvice } from './dispatch.js';
 import { buildPitfallTemplate, buildPitfallPrompt, extractDraftText, pitfallFileName } from './pitfall.js';
@@ -4986,7 +4986,8 @@ function renderCommandCenter(forcePort) {
   const I = computeInsights(D, now);
   const U = aggregateUsage(D.nodes || []);
   const cost = sumCostUsd(D.nodes || []);
-  const m = buildDashboard(D, LIVE, ALERTS, now, { avgDurMs: I.avgDur, costUsd: cost.total, hasCost: cost.has, usageTasks: U.total.tasks, usage: U.hasUsage ? U.total : null, unread: alertUnread });
+  const liveScoped = scopeLiveToFlow(D, LIVE);
+  const m = buildDashboard(D, liveScoped, ALERTS, now, { avgDurMs: I.avgDur, costUsd: cost.total, hasCost: cost.has, usageTasks: U.total.tasks, usage: U.hasUsage ? U.total : null, unread: alertUnread });
   const header = '<div class="cmd-hero cmd-head">' +
     '<div class="cmd-hero-main">' +
       '<h2><span class="pg-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="7" height="7" rx="1.6"/><rect x="13" y="4" width="7" height="7" rx="1.6"/><rect x="4" y="13" width="7" height="7" rx="1.6"/><rect x="13" y="13" width="7" height="7" rx="1.6"/></svg></span><span>指挥中心</span></h2>' +
@@ -5001,7 +5002,7 @@ function renderCommandCenter(forcePort) {
       '<button type="button" class="' + (cmdScope === 'portfolio' ? 'on' : '') + '" data-cmd="scope" data-scope="portfolio">项目总览</button></div>' +
       '<button class="btn" data-cmd="refresh" title="立即刷新当前看板与活动会话">⟳ 刷新</button>' +
       '<button class="btn primary" data-cmd="newtask">＋ 新建任务</button></div></div>';
-  const adv = buildDispatchAdvice(D, LIVE, now);
+  const adv = buildDispatchAdvice(D, liveScoped, now);
   let body = '';
   if (cmdScope === 'portfolio') {
     body = '<div id="cmdPortfolio"><div class="cmd-card"><div class="cmd-empty">正在读取本看板所有项目…</div></div></div>';
