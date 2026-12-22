@@ -17,7 +17,7 @@
     <button type="button" class="navitem" id="navTasks" data-page="tasks" title="任务：流程图 / 时间线 / 表格"><span class="ni" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 6.5h15M4.5 12h15M4.5 17.5h9"/></svg></span><span class="nl">任务</span></button>
     <button type="button" class="navitem" id="agentBtn" data-page="agents" title="Agent 架构与会话（A / L）"><span class="ni" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5.5" r="2.2"/><circle cx="5.5" cy="18" r="2.2"/><circle cx="18.5" cy="18" r="2.2"/><path d="M11 7.5c-.8 3-2.7 5.3-4.3 8.3M13 7.5c.8 3 2.7 5.3 4.3 8.3M7.7 18h8.6"/></svg></span><span class="nl">Agent</span></button>
     <button type="button" class="navitem" id="navInbox" data-page="inbox" title="待我处理"><span class="ni" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 13.5h4.2l1.4 2.8h4.8l1.4-2.8H20"/><path d="M5.6 5.5h12.8L20 13.5v4.2a1.3 1.3 0 0 1-1.3 1.3H5.3A1.3 1.3 0 0 1 4 17.7v-4.2z"/></svg></span><span class="nl">待我处理</span><span class="nb" id="navInboxBadge" hidden>0</span></button>
-    <button type="button" class="navitem" id="navInsights" data-page="insights" title="洞察：体检 / 趋势 / 费用 / 指纹（I）"><span class="ni" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 19.5V10M12 19.5V4.5M19 19.5v-6.5"/></svg></span><span class="nl">洞察</span></button>
+    <button type="button" class="navitem" id="navInsights" data-page="insights" title="洞察：体检 / 趋势 / 费用 / 指纹 / 耗时与用量 / AI 简报（I）"><span class="ni" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 19.5V10M12 19.5V4.5M19 19.5v-6.5"/></svg></span><span class="nl">洞察</span></button>
     <button type="button" class="navitem" id="alertBtn" data-page="activity" title="动态与提醒（N）"><span class="ni" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12.5h4l2.4-6.5 4.2 13 2.4-6.5h5"/></svg></span><span class="nl">动态</span><span class="nb" id="alertCnt" hidden>0</span></button>
   </nav>
   <div class="sb-foot">
@@ -488,7 +488,7 @@
   <div class="modal insight" role="dialog" aria-modal="true" aria-labelledby="insightTitle">
     <div class="mh">
       <div>
-        <div class="mt" id="insightTitle">项目体检</div>
+        <div class="mt" id="insightTitle">洞察</div>
         <div class="ms" id="insightSub"></div>
       </div>
       <button class="mx" id="insightX" title="关闭 (Esc)">×</button>
@@ -592,6 +592,13 @@
         <span class="ihint" id="newModeHint">字段精确、毫秒级</span>
       </div>
       <div id="newPaneForm">
+        <div class="tplrow">
+          <select id="tplPick" title="本机任务模板"><option value="">本机模板…</option></select>
+          <button type="button" class="btn sm" id="tplApply" title="把模板的标题 / 说明 / 负责人填进表单">填充</button>
+          <input id="tplName" maxlength="40" placeholder="模板名" autocomplete="off" spellcheck="false">
+          <button type="button" class="btn sm" id="tplSave" title="把当前表单存成本机模板（不写看板）">存为模板</button>
+          <button type="button" class="btn sm" id="tplDel" title="删除选中的本机模板">删除</button>
+        </div>
         <div class="fields">
           <label>标题 <span class="hint">必填 · 最多 200 字</span>
             <input id="newTaskTitle" maxlength="200" placeholder="一句话说清要做什么" autocomplete="off" spellcheck="false">

@@ -163,14 +163,14 @@ test('接入契约：index.html 弹窗结构 + main.js ⌘K 入口/命令/交互
   assert.ok(pStart > 0 && pEnd > pStart, '找不到 paletteCommands()');
   const body = js.slice(pStart, pEnd);
   for (const call of [
-    'switchBoard(b.slug)', 'switchProject(p.id)', 'openInsights()', 'openAllBoards()', 'openAlerts()',
+    'switchBoard(b.slug)', 'switchProject(p.id)', "openInsights('health')", 'openAllBoards()', 'openAlerts()',
     'openWatch()', 'openGlobalSearch()', 'openConn()', 'openHelp()', 'openExportMenu()',
     "setView('flow')", "setView('timeline')", "setView('table')", 'openConn(\'ui\')', 'focusRunning()', 'fit()'
   ]) assert.ok(body.includes(call), '命令表缺少入口：' + call);
   // 固定入口排在看板 / 项目之前：空 query 时前 12 条正好把固定命令看全（看板 / 项目靠输入筛选）
   assert.ok(body.indexOf("id: 'view:flow'") > 0 && body.indexOf("id: 'view:flow'") < body.indexOf('for (const b of boards)'));
   assert.ok(body.indexOf('for (const b of boards)') < body.indexOf('for (const p of projects)'));
-  assert.equal((body.match(/\{ id: '/g) || []).length, 15, '固定命令应正好 15 条（新增表格视图 + 界面偏好 + Agent 架构）');
+  assert.equal((body.match(/\{ id: '/g) || []).length, 27, '固定命令 27 条（原 15 + 洞察六页签新增 5 + 页面导航 3 + 设置页签 4）');
   // 「切到各看板 / 各项目」是按当前数据现算的，不是写死的
   assert.ok(body.includes('for (const b of boards)') && body.includes('for (const p of projects)'));
   // 每项都有 { id, label, hint, keywords, run }

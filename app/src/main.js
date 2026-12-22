@@ -54,6 +54,8 @@ import { parseSearch, matchSearch, searchSummary, searchSuggest } from './search
 import { auditSummary, auditRow, auditCsv, auditCsvName } from './audit.js';
 import { parseHits, appendHits, hitRuleLabel, repushText, HITS_KEY } from './rulehist.js';
 import { BRIEF_HIST_KEY, BRIEF_HIST_MAX, BRIEF_TEXT_MAX, weekCompare, parseBriefHist, pushBriefHist, briefHistText } from './weekcmp.js';
+import { buildUsageBreakdown } from './usageinsight.js';
+import { parseTemplates, upsertTemplate, removeTemplate, applyTemplate } from './templates.js';
 import { PAGE_IDS, PAGE_LABELS, normalizePage, pageForKey, initialSidebarCollapsed, pageTitle, normalizeSettingsTab } from './shell.js';
 import { buildDashboard, portfolioSummary, DASH_LABELS } from './dashboard.js';
 
@@ -2227,7 +2229,7 @@ function renderGlobalResults() {
   const q = (($('#gsQ') && $('#gsQ').value) || '').trim();
   if (gsLoading) { body.innerHTML = '<div class="iempty">正在读取当前看板的项目任务…</div>'; return; }
   if (!q) {
-    body.innerHTML = '<div class="iempty">输入关键词搜索当前看板 ' + (projects || []).length + ' 个项目的任务（标题 / 编号 / 责任人）。共索引 ' + GS_ROWS.length + ' 个任务。</div>';
+    body.innerHTML = '<div class="iempty">输入关键词搜索当前看板 ' + (projects || []).length + ' 个项目的任务（标题 / 编号 / 责任人 / 评论 / 事件 / 运行记录）。共索引 ' + GS_ROWS.length + ' 个任务。</div>';
     GS_HITS = [];
     return;
   }
@@ -2273,17 +2275,29 @@ function paletteCommands() {
     { id: 'view:timeline', label: '切到时间线视图', hint: '时间线（甘特图）：按开始时间排布', keywords: ['时间线', '甘特', '视图', 'timeline', 'gantt', 'view'], run: () => setView('timeline') },
     { id: 'view:table', label: '切到表格视图', hint: '表格：状态 / 编号 / 标题 / 责任人 / 优先级 / 次数 / 耗时 / 创建时间', keywords: ['表格', '视图', 'table', 'list', 'view'], run: () => setView('table') },
     { id: 'agents', label: '打开 Agent 架构', hint: '所有 Agent 的团队架构 · 谁在工作 · 正在执行的任务与命令', keywords: ['agent', '架构', '团队', '命令', 'architecture', 'agents', '实时'], run: () => openAgents() },
-    { id: 'insight', label: '打开项目体检', hint: '当前项目的进度 / 瓶颈 / 趋势 / 用量', keywords: ['体检', 'insights', '健康', '报告'], run: () => openInsights() },
+    { id: 'insight', label: '打开项目体检', hint: '洞察：体检 / 趋势 / 费用 / 失败指纹 / 耗时与用量 / AI 简报', keywords: ['体检', '洞察', 'insights', '健康', '报告'], run: () => openInsights('health') },
     { id: 'allboards', label: '跨看板总览', hint: '一屏查看所有看板的项目数与状态分布', keywords: ['看板', '总览', 'boards', 'overview'], run: () => openAllBoards() },
     { id: 'alerts', label: '打开告警中心', hint: '动态与提醒：任务状态变化、提醒规则', keywords: ['告警', '提醒', '动态', 'alerts', '通知'], run: () => openAlerts() },
     { id: 'watch', label: '打开关注列表', hint: '已关注任务（跨项目追踪）', keywords: ['关注', 'watch', '收藏', '星标'], run: () => openWatch() },
-    { id: 'search', label: '全局搜索', hint: '在当前看板的所有项目里搜任务', keywords: ['搜索', '查找', 'search', 'global', 'find'], run: () => openGlobalSearch() },
+    { id: 'search', label: '全局搜索', hint: '在当前看板的所有项目里搜任务 / 评论 / 事件 / 运行记录', keywords: ['搜索', '查找', 'search', 'global', 'find'], run: () => openGlobalSearch() },
     { id: 'settings', label: '打开设置', hint: '连接 Hermes（本地 / 远程）· Harness 接入', keywords: ['设置', '连接', '远程', 'settings', 'config', 'harness'], run: () => openConn() },
     { id: 'settings:ui', label: '界面偏好设置', hint: '紧凑度 / 字号 / 默认视图', keywords: ['界面', '字号', '紧凑度', '默认视图', 'ui', 'density', 'font'], run: () => openConn('ui') },
     { id: 'help', label: '查看快捷键帮助', hint: '全部快捷键与操作说明', keywords: ['帮助', '快捷键', 'help'], run: () => openHelp() },
     { id: 'export', label: '导出流程图', hint: 'PNG / SVG / Markdown / HTML 报告 / Mermaid / CSV', keywords: ['导出', 'export', 'png', 'svg', 'markdown', 'html', '报告', 'report', 'csv', 'mermaid'], run: () => openExportMenu() },
     { id: 'focus:running', label: '聚焦执行中', hint: '跳到第一个执行中的任务', keywords: ['聚焦', '执行中', '运行中', 'running', 'focus'], run: () => focusRunning() },
-    { id: 'fit', label: '适应画布', hint: '把所有节点缩放到可见范围', keywords: ['适应', '画布', '缩放', 'fit', 'zoom'], run: () => fit() }
+    { id: 'fit', label: '适应画布', hint: '把所有节点缩放到可见范围', keywords: ['适应', '画布', '缩放', 'fit', 'zoom'], run: () => fit() },
+    { id: 'insight:trend', label: '洞察：趋势', hint: '7/30 天吞吐、积压、负责人负载与预测', keywords: ['趋势', 'insights', 'trend', '吞吐'], run: () => openInsights('trend') },
+    { id: 'insight:cost', label: '洞察：费用', hint: '费用归因、无效开销与 30 天费用趋势', keywords: ['费用', '成本', 'insights', 'cost', '用量'], run: () => openInsights('cost') },
+    { id: 'insight:failsig', label: '洞察：失败指纹', hint: '同错归并，点指纹聚焦看板', keywords: ['失败', '指纹', 'insights', 'error', 'failsig'], run: () => openInsights('failsig') },
+    { id: 'insight:usage', label: '洞察：耗时与用量', hint: '按负责人 / 模型的任务、运行、失败、tokens、费用与 7 天趋势', keywords: ['耗时', '用量', 'token', 'insights', 'usage', '明细'], run: () => openInsights('usage') },
+    { id: 'insight:brief', label: '洞察：AI 简报', hint: '生成 AI 周报与查看本机简报归档', keywords: ['AI', '周报', '简报', '归档', 'insights', 'brief'], run: () => openInsights('brief') },
+    { id: 'go:command', label: '进入指挥中心', hint: '当前项目与运行态势总览', keywords: ['指挥中心', '首页', 'command', 'dashboard'], run: () => navigate('command') },
+    { id: 'go:tasks', label: '进入任务视图', hint: '流程图 / 时间线 / 表格', keywords: ['任务', '流程图', 'tasks'], run: () => navigate('tasks') },
+    { id: 'go:inbox', label: '进入待我处理', hint: '待我处理', keywords: ['待我处理', '收件箱', 'inbox', '待审'], run: () => navigate('inbox') },
+    { id: 'settings:brief', label: '设置：简报', hint: '驻留简报规则与最近生成历史', keywords: ['设置', '简报', '周报', 'brief'], run: () => openConn('brief') },
+    { id: 'settings:notify', label: '设置：通知', hint: '桌面通知与推送规则', keywords: ['设置', '通知', 'notify'], run: () => openConn('notify') },
+    { id: 'settings:audit', label: '设置：审计', hint: '本机写操作审计记录与导出', keywords: ['设置', '审计', 'audit'], run: () => openConn('audit') },
+    { id: 'settings:advanced', label: '设置：高级', hint: '只读查询台与高级选项', keywords: ['设置', '高级', '查询台', 'advanced', 'query'], run: () => openConn('advanced') }
   );
   /* 切到各看板（当前看板只提示不重切，避免项目被重置成第一个） */
   for (const b of boards) {
@@ -2538,6 +2552,7 @@ function bind() {
   }
   const gst = $('#globalSearchTop'); if (gst) gst.addEventListener('click', openGlobalSearch);
   const ntt = $('#newTaskTop'); if (ntt) ntt.addEventListener('click', openNewTask);
+  bindTemplates(); loadTplsFile();
   const adn = $('#advancedDone'); if (adn) adn.addEventListener('click', closeConn);
   const ntb = $('#newTaskBtn'); if (ntb) ntb.addEventListener('click', openNewTask);
   $('#newX').addEventListener('click', closeNewTask);
@@ -2815,7 +2830,7 @@ function bind() {
     else if (e.key === '/') { e.preventDefault(); if (currentPage !== 'tasks') navigate('tasks'); requestAnimationFrame(() => $('#q').focus()); }
     else if (e.key === 'e' || e.key === 'E') { if (currentPage === 'tasks') { if (e.shiftKey) exportSvgDiagram(); else exportPng(); } }
     else if (e.key === 'm' || e.key === 'M') { if (currentPage === 'tasks') { if (e.shiftKey) exportMarkdownReport(); else setMinimap(!mmOn); } }
-    else if (e.key === 'i' || e.key === 'I') { openInsights(); }
+    else if (e.key === 'i' || e.key === 'I') { openInsights('health'); }
     else if (e.key === 'c' || e.key === 'C') { openNewTask(); }
     else if (currentPage === 'tasks' && e.key.indexOf('Arrow') === 0 && tag !== 'button' && tag !== 'select' && tag !== 'a') { e.preventDefault(); moveSelection(e.key); }
   });
@@ -3552,6 +3567,53 @@ async function loadModelChoices(force) {
     const r = $('#newTaskRes'); if (r && newMode === 'agent') { r.hidden = false; r.className = 'testres bad'; r.textContent = '读取模型列表失败：' + msgOf(e); }
   }
 }
+/* 本机任务模板：走 templates.json（load_templates / save_templates），不写看板库 */
+let TPLS = [];
+async function loadTplsFile() {
+  try { TPLS = parseTemplates(await invoke('load_templates') || []); } catch (e) { TPLS = []; }
+  renderTplPick('');
+}
+function renderTplPick(keep) {
+  const sel = $('#tplPick');
+  if (!sel) return;
+  sel.innerHTML = '<option value="">本机模板…</option>' + TPLS.map(t => '<option value="' + esc(t.name) + '">' + esc(t.name) + '</option>').join('');
+  if (keep) sel.value = keep;
+}
+function bindTemplates() {
+  const apply = $('#tplApply'), save = $('#tplSave'), del = $('#tplDel'), sel = $('#tplPick'), nm = $('#tplName');
+  if (!apply || !save || !del || !sel) return;
+  apply.addEventListener('click', () => {
+    const tpl = TPLS.find(t => t.name === sel.value);
+    if (!tpl) { toast('先选一个模板'); return; }
+    const v = applyTemplate(tpl);
+    $('#newTaskTitle').value = v.title;
+    $('#newTaskBody').value = v.body;
+    if (v.assignee && [...$('#newTaskAssignee').options].some(o => o.value === v.assignee)) $('#newTaskAssignee').value = v.assignee;
+    toast('已填入模板「' + tpl.name + '」，确认后再创建');
+  });
+  save.addEventListener('click', async () => {
+    const name = ((nm && nm.value) || '').trim() || (($('#newTaskTitle') || {}).value || '').trim().slice(0, 40);
+    const R = upsertTemplate(TPLS, { name, title: ($('#newTaskTitle') || {}).value, body: ($('#newTaskBody') || {}).value, assignee: ($('#newTaskAssignee') || {}).value });
+    if (R.error) { toast(R.error); return; }
+    try {
+      TPLS = parseTemplates(await invoke('save_templates', { list: R.list }));
+    } catch (e) { toast('存模板失败：' + String(e && e.message ? e.message : e)); return; }
+    renderTplPick(name); if (nm) nm.value = '';
+    toast('已存本机模板「' + name + '」');
+  });
+  del.addEventListener('click', async () => {
+    if (!sel.value) { toast('先选要删除的模板'); return; }
+    const name = sel.value;
+    const next = removeTemplate(TPLS, name);
+    try {
+      TPLS = parseTemplates(await invoke('save_templates', { list: next }));
+    } catch (e) { toast('删模板失败：' + String(e && e.message ? e.message : e)); return; }
+    renderTplPick('');
+    toast('已删除模板「' + name + '」');
+  });
+  sel.addEventListener('change', () => { if (nm) nm.value = sel.value; });
+}
+
 function openNewTask(prefill) {
   if (!isTauri) return;
   const cb = $('#connBtn');
@@ -3576,7 +3638,10 @@ function openNewTask(prefill) {
   $('#newTaskProject').value = curP ? (curP.name || curP.slug || curP.id) : '';
   $('#newTaskTitle').value = '';
   $('#newTaskBody').value = '';
-  const fm = $('#newTaskModel'); if (fm) fm.value = '';
+  const fm = $('#newTaskModel'), nm = $('#tplName');
+  if (fm) fm.value = '';
+  if (nm) nm.value = '';
+  renderTplPick('');
   const ag = $('#newAgentText'); if (ag) ag.value = '';
   const r = $('#newTaskRes'); r.hidden = true; r.className = 'testres'; r.textContent = '';
   const go = $('#newTaskGo'); go.disabled = false;
@@ -4547,7 +4612,7 @@ function navigate(page, opts = {}) {
   } else if (page === 'agents') {
     openAgents(opts.tab || 'arch');
   } else if (page === 'insights') {
-    openInsights();
+    openInsights('health');
   } else if (page === 'activity') {
     openAlerts();
   } else if (page === 'settings') {
@@ -6187,7 +6252,111 @@ function weekSectionHtml(flow, nowMs) {
   return h;
 }
 
-function openInsights() {
+/* 阶段 3 · 洞察页签：六个页签各自守一类区块，切换只显隐不重算 */
+let ITAB = 'health';
+const ITAB_META = [
+  ['health', '体检'], ['trend', '趋势'], ['cost', '费用'],
+  ['failsig', '失败指纹'], ['usage', '耗时与用量'], ['brief', 'AI 简报']
+];
+function insightTabOf(el) {
+  const c = ' ' + String((el && el.className) || '') + ' ';
+  if (c.includes(' wksec ') || c.includes(' trsec ') || c.includes(' ownsec ')) return 'trend';
+  if (c.includes(' costsec ')) return 'cost';
+  if (c.includes(' fssec ')) return 'failsig';
+  if (c.includes(' uisec ') || c.includes(' usec ')) return 'usage';
+  if (c.includes(' aisec ') || c.includes(' brhist ')) return 'brief';
+  return 'health';
+}
+function layoutInsightTabs(body, keepTab) {
+  const kids = Array.from(body.children);
+  const panes = {};
+  for (const [id] of ITAB_META) {
+    const p = document.createElement('div');
+    p.className = 'itab-pane';
+    p.dataset.itab = id;
+    panes[id] = p;
+  }
+  for (const k of kids) panes[insightTabOf(k)].appendChild(k);
+  body.innerHTML = '';
+  const nav = document.createElement('div');
+  nav.className = 'itabbar';
+  nav.setAttribute('role', 'tablist');
+  nav.innerHTML = ITAB_META.map(([id, label]) => '<button class="itab" role="tab" data-itab="' + id + '" aria-selected="false">' + esc(label) + '</button>').join('');
+  body.appendChild(nav);
+  for (const [id] of ITAB_META) {
+    const p = panes[id];
+    if (!p.children.length) p.innerHTML = '<div class="iempty">该页签暂无数据</div>';
+    body.appendChild(p);
+  }
+  nav.addEventListener('click', e => {
+    const b = e.target.closest('.itab');
+    if (b) setInsightTab(body, b.dataset.itab, true);
+  });
+  setInsightTab(body, keepTab || ITAB, false);
+}
+function setInsightTab(body, tab, scroll) {
+  if (!ITAB_META.some(([id]) => id === tab)) tab = 'health';
+  ITAB = tab;
+  if (!body) body = $('#insightBody');
+  if (!body) return;
+  $$('.itab', body).forEach(b => {
+    const on = b.dataset.itab === tab;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-selected', on ? 'true' : 'false');
+  });
+  $$('.itab-pane', body).forEach(p => { p.hidden = p.dataset.itab !== tab; });
+  if (scroll) body.scrollTop = 0;
+}
+
+/* 阶段 3 · 耗时与用量明细：按负责人 / 模型聚合运行次数、平均耗时、tokens、费用；
+   分日 token 与跨项目汇总当前拿不到，明确标不可用，不估算。 */
+function usageInsightSectionHtml(flow, nowMs) {
+  const R = buildUsageBreakdown(flow && flow.nodes, nowMs, 7);
+  const pj = (D && D.project && D.project.name) || st.project || '当前项目';
+  const usd = v => '$' + (Number(v) || 0).toFixed(4);
+  const dur = ms => (ms == null ? '—' : fsDur(ms));
+  const dimTable = (title, list) => {
+    let t = '<h4>' + title + ' <em>' + list.length + ' 项</em></h4>';
+    if (!list.length) return t + '<div class="iempty">暂无数据</div>';
+    t += '<table class="udtable"><thead><tr><th>对象</th><th>任务</th><th>运行</th><th>失败</th><th>平均耗时</th><th>tokens</th><th>缓存读/写</th><th>费用</th></tr></thead><tbody>';
+    t += list.map(x => '<tr><td>' + esc(x.key) + '</td><td>' + x.tasks + '</td><td>' + x.runs + '</td><td>' + x.failed +
+      '</td><td>' + esc(dur(x.avgMs)) + '</td><td>' + fmtTokens(x.tokens) + '</td><td>' + fmtTokens(x.cacheRead) + ' / ' + fmtTokens(x.cacheWrite) +
+      '</td><td>' + esc(usd(x.costUsd)) + '</td></tr>').join('');
+    return t + '</tbody></table>';
+  };
+  let h = '<div class="isec uisec"><h4>耗时与用量明细 <em>当前项目 · 近 ' + R.days + ' 天运行</em></h4>';
+  h += '<div class="igrid"><div class="itile"><label>任务 / 运行</label><b>' + R.total.tasks + ' / ' + R.total.runs + '</b><small>失败 run ' + R.total.failed + ' 次</small></div>' +
+    '<div class="itile"><label>平均运行耗时</label><b>' + esc(dur(R.total.avgMs)) + '</b><small>有起止时间的 run</small></div>' +
+    '<div class="itile"><label>tokens</label><b>' + fmtTokens(R.total.tokens) + '</b><small>缓存读 ' + fmtTokens(R.total.cacheRead) + ' · 缓存写 ' + fmtTokens(R.total.cacheWrite) + '</small></div>' +
+    '<div class="itile"><label>费用</label><b>' + esc(usd(R.total.costUsd)) + '</b><small>' + (R.hasUsage ? '任务级 usage 汇总' : '暂无 usage 数据') + '</small></div></div>';
+  h += dimTable('按负责人', R.byAssignee);
+  h += dimTable('按模型', R.byModel);
+  h += '<h4>按项目 <em>当前项目</em></h4><div class="iempty">单项目视图只含「' + esc(pj) + '」；跨项目汇总请切到项目总览。</div>';
+  h += '<h4>失败原因排行 <em>按失败任务数</em></h4>';
+  h += R.failures.length
+    ? '<div class="udfail">' + R.failures.map((x, i) => '<div class="udfrow"><b>' + (i + 1) + '</b><span class="udfcount">×' + x.count + '</span><span class="udftext" title="' + esc(x.reason) + '">' + esc(x.reason) + '</span></div>').join('') + '</div>'
+    : '<div class="iempty">近 7 天没有记录到失败原因</div>';
+  const maxRuns = Math.max(1, ...R.daily.map(d => d.runs));
+  h += '<h4>近 ' + R.days + ' 天运行趋势</h4><div class="udays">' + R.daily.map(d =>
+    '<div class="uday" title="' + esc(d.key + '：运行 ' + d.runs + ' · 失败 ' + d.failed + ' · 平均 ' + dur(d.avgMs)) + '">' +
+      '<span class="udbar"><i style="height:' + Math.max(4, Math.round(d.runs / maxRuns * 100)) + '%"></i></span>' +
+      '<b>' + d.runs + '</b><small>' + esc(d.key.slice(5)) + '</small><em>' + esc(dur(d.avgMs)) + '</em></div>').join('') + '</div>';
+  h += '<div class="iempty">分日 tokens 趋势：不可用（任务级 usage 只有累计值，无法可靠拆分到天）；分日费用与缓存见「费用」页签的 30 天趋势。</div>';
+  h += '</div>';
+  return h;
+}
+
+/* AI 简报归档：本机生成过的周报历史 */
+function briefArchiveHtml() {
+  if (!BRIEF_HIST.length) return '<div class="isec brhist"><h4>简报归档 <em>本机历史</em></h4><div class="iempty">还没有归档记录（每次生成周报 / 驻留简报后会记一条，最多 ' + BRIEF_HIST_MAX + ' 条）</div></div>';
+  return '<div class="isec brhist"><h4>简报归档 <em>' + BRIEF_HIST.length + ' 条 · 最多 ' + BRIEF_HIST_MAX + ' 条</em></h4>' +
+    BRIEF_HIST.map(r => r.text
+      ? '<details class="bhitem"><summary title="' + esc((r.board || '') + ' / ' + (r.project || '') + (r.path ? ' · ' + r.path : '')) + '">' + esc(briefHistText(r)) + '</summary><pre>' + esc(r.text) + '</pre></details>'
+      : '<div class="bhitem shitem">' + esc(briefHistText(r)) + '</div>').join('') + '</div>';
+}
+
+function openInsights(tab) {
+  if (tab && ['health', 'trend', 'cost', 'failsig', 'usage', 'brief'].includes(tab)) ITAB = tab;
   if (!D) { toast('数据还没加载好'); return; }
   closeMenu();
   const nowMs = Date.now();
@@ -6236,7 +6405,7 @@ function openInsights() {
   h += failsigSectionHtml();
   h += doctorSectionHtml();
   h += chainSectionHtml(D);
-  h += '<div class="isec"><h4>负责人负载 <em>' + T.owners.length + ' 人</em></h4>' + (T.owners.length
+  h += '<div class="isec ownsec"><h4>负责人负载 <em>' + T.owners.length + ' 人</em></h4>' + (T.owners.length
     ? T.owners.slice(0, 10).map(o => '<div class="towner"><div class="tname">' + esc(o.name) + '</div><div class="tmeta">执行 ' + o.running + ' · 阻塞 ' + o.blocked + ' · 待办 ' + o.pending + ' · ' + T.days + ' 天完成 ' + o.done7d + '</div><div class="tspark">' +
       o.daily.map((c, i) => '<i style="height:' + Math.max(8, Math.round(c / T.maxOwnerDay * 100)) + '%" title="' + esc(T.buckets[i].label + '：' + c) + '"></i>').join('') + '</div></div>').join('')
     : '<div class="iempty">没有可统计的负责人数据</div>') + '</div>';
@@ -6265,11 +6434,14 @@ function openInsights() {
   } else {
     h += '<div class="isec"><h4>数据检查 <em>0</em></h4><div class="iempty">依赖图无循环、无悬空引用、无异常状态 ✓</div></div>';
   }
+  h += usageInsightSectionHtml(D, nowMs);
   h += usageSectionHtml();
   h += '<div class="isec"><h4>下一步可开工 <em>' + I.next.length + '</em></h4>' + rows(I.next, n =>
     '<button class="irow" data-jump="' + esc(n.id) + '"><span class="idot" style="--ic:var(--st-' + n.status + ')"></span><span class="iid">' + esc(n.id) + '</span><span class="ititle">' + esc(n.title) + '</span><span class="imeta">' + esc(statusLabel(n)) + ' · ' + (n.pending.length ? ('等 ' + n.pending.length + ' 个上游') : '上游已满足') + '</span></button>', '没有待办任务') + '</div>';
   h += aiBriefSectionHtml(); /* AI 周报：远程 / 浏览器预览返回空串（整块不渲染） */
+  h += briefArchiveHtml();
   $('#insightBody').innerHTML = h;
+  layoutInsightTabs($('#insightBody'), ITAB);
   if (prevScroll) $('#insightBody').scrollTop = prevScroll;
   bindAiBrief();
   bindDoctorUi();

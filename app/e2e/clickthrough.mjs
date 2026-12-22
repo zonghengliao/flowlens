@@ -375,8 +375,10 @@ await step('抽屉：关闭', async () => {
 await step('项目体检：费用归因 + 环境巡检 + 依赖链体检', async () => {
   await click('#navInsights');
   await page.waitForSelector('#insightMask:not([hidden])', { timeout: 6000 });
-  const txt0 = await text('#insightBody');
-  must(txt0.includes('费用归因') && txt0.includes('环境巡检') && txt0.includes('依赖链体检'), '体检缺区块：' + txt0.slice(0, 120).replace(/\n/g, ' '));
+  const txt0 = await page.evaluate(() => (document.querySelector('#insightBody') || {}).textContent || '');
+  must(txt0.includes('费用归因') && txt0.includes('环境巡检') && txt0.includes('依赖链体检'), '体检缺区块：' + txt0.slice(0, 160).replace(/\n/g, ' '));
+  must(await page.isVisible('.itabbar'), '洞察页签栏未显示');
+  must((await page.$$eval('.itab', els => els.length)) === 6, '洞察应有 6 个页签');
   await page.waitForSelector('#docBox .dochead', { timeout: 15000 });
   await page.waitForFunction(() => {
     const c = document.querySelector('#costBox');
@@ -420,6 +422,7 @@ await step('卡死雷达：体检面板区块 + 打开清单 + 阈值保存', as
 });
 
 await step('失败指纹：体检面板区块 + 重新聚类 + 聚焦/复制（有样本时）', async () => {
+  await click('[data-itab="failsig"]');
   await page.waitForSelector('#fsBox', { timeout: 15000 });
   await page.waitForFunction(() => {
     const b = document.querySelector('#fsBox');
@@ -442,6 +445,7 @@ await step('失败指纹：体检面板区块 + 重新聚类 + 聚焦/复制（�
     await page.keyboard.press('Escape');
     await page.waitForSelector('#focusBtn', { state: 'hidden', timeout: 5000 }).catch(() => {});
     await page.evaluate(() => window.__flow.openInsights());
+    await click('[data-itab="failsig"]');
     await page.waitForSelector('#fsBox .fsrow', { timeout: 8000 });
     await click('#fsBox .fsrow [data-fcopy]');
     copied = await page.evaluate(() => (document.querySelector('#toast') || {}).textContent || '');
@@ -451,6 +455,7 @@ await step('失败指纹：体检面板区块 + 重新聚类 + 聚焦/复制（�
 });
 
 await step('费用归因：Tab 切换（负责人/模型/项目）+ 各维合计 + 无效开销 Top 10', async () => {
+  await click('[data-itab="cost"]');
   await page.waitForSelector('#costBox .costbars, #costBox .iempty', { timeout: 15000 });
   const hasCsv = !!(await page.$('#costCsv'));
   await click('.costsec [data-ctab="assignee"]');
@@ -475,7 +480,22 @@ await step('费用归因：Tab 切换（负责人/模型/项目）+ 各维合计
   return { head, aRows, mRows, pRows, waste, hasCsv };
 });
 
+await step('洞察：耗时与用量页签（分维表 + 失败原因排行 + 7 天趋势）', async () => {
+  await click('[data-itab="usage"]');
+  await page.waitForSelector('.uisec', { timeout: 8000 });
+  must(await page.isVisible('.uisec'), '耗时与用量页签未显示');
+  const title = await text('.uisec h4');
+  must(title.includes('耗时与用量'), '耗时与用量标题异常：' + title);
+  const rows = await page.$$eval('.uisec .udtable tbody tr', els => els.length);
+  const days = await page.$$eval('.uisec .uday', els => els.length);
+  must(days === 7, '7 天趋势柱数量应为 7，实际 ' + days);
+  await shot('06e-usage');
+  await click('[data-itab="cost"]');
+  return { rows, days };
+});
+
 await step('项目体检：重新巡检按钮', async () => {
+  await click('[data-itab="health"]');
   const before = await text('#docBox .docscore');
   await click('#docRefresh');
   await page.waitForSelector('#docBox .dochead', { timeout: 12000 });
@@ -1157,6 +1177,7 @@ await step('事件页签分批渲染 + 日志增量尾读（FlowLens-52）', asy
 await step('周对比（FlowLens-53）：体检弹窗 本周 vs 上周 吞吐/积压/成本', async () => {
   const r = await page.evaluate(() => { window.__flow.openInsights(); return window.__flow.week.compare(); });
   await page.waitForSelector('#insightMask:not([hidden])', { timeout: 6000 });
+  await click('[data-itab="trend"]');
   const txt = await text('#insightBody');
   must(txt.includes('本周 vs 上周'), '体检弹窗缺周对比区块');
   must(txt.includes('吞吐') && txt.includes('积压') && txt.includes('成本'), '周对比缺吞吐/积压/成本三项');

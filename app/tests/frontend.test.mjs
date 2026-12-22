@@ -407,6 +407,23 @@ test('跨项目全局搜索：拍平排除归档/边界，匹配标题/编号/�
   assert.equal(searchRows(rows, '支付', 1).length, 1);
 });
 
+test('全局搜索：命中评论 / 事件 / 运行记录 / 会话标题', () => {
+  const rows = [{
+    board: 'dev',
+    node: {
+      id: 't_x', title: '普通任务', assignee: 'dev-a',
+      comments: [{ body: '这里卡在迁移编号冲突', author: 'manong' }],
+      events: [{ kind: 'gave_up', label: 'dispatcher 放弃', detail: '连续 3 次失败' }],
+      runs: [{ profile: 'backend-developer', summary: '补了幂等校验', error: 'ENOSPC' }],
+      sessionTitle: '修复库存扣减并发'
+    }
+  }];
+  for (const q of ['迁移编号', 'MANONG', '放弃', 'ENOSPC', '幂等校验', '库存扣减']) {
+    assert.deepEqual(searchRows(rows, q).map(r => r.node.id), ['t_x'], q);
+  }
+  assert.equal(searchRows(rows, '不存在的词').length, 0);
+});
+
 
 test('趋势：近 7 天完成吞吐与负责人负载统计', () => {
   const now = new Date(2026, 11, 20, 15, 0, 0).getTime();

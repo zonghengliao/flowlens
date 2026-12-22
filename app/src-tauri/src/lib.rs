@@ -28,6 +28,7 @@ pub mod task_action;
 pub mod task_create;
 pub mod task_link;
 pub mod tasklog;
+pub mod templates;
 pub mod text;
 pub mod usage;
 pub mod window_state;
@@ -609,6 +610,19 @@ fn agents_overview() -> Result<agents::AgentsData, String> {
 #[tauri::command]
 fn get_settings() -> settings::SettingsView {
     settings::load().view()
+}
+
+/// 本机任务模板：读 / 写 templates.json（本机配置文件，不碰看板库）。
+#[tauri::command]
+fn load_templates() -> Vec<templates::TaskTemplate> {
+    templates::load()
+}
+
+#[tauri::command]
+fn save_templates(
+    list: Vec<templates::TaskTemplate>,
+) -> Result<Vec<templates::TaskTemplate>, String> {
+    templates::save(list)
 }
 
 /// 设置页 · Harness 接入：当前保存的配置 + 各适配器探测状态。
@@ -1393,6 +1407,8 @@ pub fn run() {
             list_live,
             agents_overview,
             get_settings,
+            load_templates,
+            save_templates,
             save_settings,
             get_harness_settings,
             probe_harness,

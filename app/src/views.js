@@ -107,8 +107,12 @@ export function searchRows(rows, q, limit) {
   for (const r of (rows || [])) {
     const n = r && r.node;
     if (!n) continue;
-    const hay = [n.title, n.id, n.assignee].map(x => String(x == null ? '' : x).toLowerCase());
-    if (hay.some(x => x.includes(needle))) {
+    const hay = [n.title, n.id, n.assignee, n.sessionTitle];
+    for (const c of (n.comments || [])) if (c) hay.push(c.body, c.author);
+    for (const e of (n.events || [])) if (e) hay.push(e.label, e.detail, e.kind);
+    for (const r of (n.runs || [])) if (r) hay.push(r.summary, r.error, r.profile);
+    const text = hay.map(x => String(x == null ? '' : x).toLowerCase());
+    if (text.some(x => x.includes(needle))) {
       hits.push(r);
       if (hits.length >= cap) break;
     }

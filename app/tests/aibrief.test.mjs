@@ -228,7 +228,7 @@ function codeOnly(js) {
 function aiBlock(js) {
   /* AI 周报区块止于成本区块注释（openInsights 之前还夹着成本/卡死雷达/失败指纹等无关函数） */
   const end = js.indexOf('/* ---------- 成本趋势');
-  return js.slice(js.indexOf('const AI = {'), end > 0 ? end : js.indexOf('function openInsights()'));
+  return js.slice(js.indexOf('const AI = {'), end > 0 ? end : js.indexOf('function openInsights(tab)'));
 }
 
 test('main.js：导入 aibrief，体检弹窗接上 AI 周报区块，远程模式整块不渲染', () => {
@@ -239,7 +239,7 @@ test('main.js：导入 aibrief，体检弹窗接上 AI 周报区块，远程模�
   assert.ok(js.includes("if (!aiBriefVisible()) return '';"), '不允许时整块不渲染');
   assert.ok(js.includes("aiBriefAllowed({ tauri: isTauri, mode: CUR_MODE, remote: !!(cb && cb.classList.contains('remote')) })"), '本机模式口径与抽屉操作区一致');
   assert.ok(js.includes('bindAiBrief();'), '渲染后绑定事件');
-  const open = js.slice(js.indexOf('function openInsights()'), js.indexOf('function insightsSummaryText'));
+  const open = js.slice(js.indexOf('function openInsights(tab)'), js.indexOf('function insightsSummaryText'));
   assert.ok(open.includes('h += aiBriefSectionHtml();'), 'AI 周报在体检弹窗内');
   assert.ok(open.includes('bindAiBrief();'));
 });
@@ -251,7 +251,7 @@ test('main.js：只有用户点按钮才 invoke(ai_summary)；busy 防重入、�
   assert.equal(hits, 2, "invoke('ai_summary') 只允许两处：runAiBrief 与需求对话 generateProposal（都由点击触发）");
   const gen = js.slice(js.indexOf('async function generateProposal('), js.indexOf('/* 确认创建：只读提案表单当前值'));
   assert.ok(gen.includes("await invoke('ai_summary'"), '需求对话用 ai_summary 起草提案');
-  assert.ok(!js.slice(js.indexOf('function renderCommandCenter('), js.indexOf('function openInsights()')).includes('generateProposal('), '渲染路径不触发提案生成');
+  assert.ok(!js.slice(js.indexOf('function renderCommandCenter('), js.indexOf('function openInsights(tab)')).includes('generateProposal('), '渲染路径不触发提案生成');
   assert.ok(block.includes("const out = await invoke('ai_summary', args);"), '带 aiSummaryArgs 组好的参数调用');
   assert.ok(block.includes('if (AI.busy) return;'), 'busy 防重入');
   assert.ok(block.includes('if (AI.tok !== tok) return;'), '过期回包丢弃');
@@ -263,7 +263,7 @@ test('main.js：只有用户点按钮才 invoke(ai_summary)；busy 防重入、�
   assert.ok(block.includes('aiWaitText()'), 'loading 显示已等待秒数');
   assert.ok(block.includes('stopAiTimer();'), '完成/重置时清计时器');
   /* 自动触发的路径（打开体检 / 切 7·30 天 / 列表渲染）不得调用 ai_summary 或 runAiBrief */
-  const open = js.slice(js.indexOf('function openInsights()'), js.indexOf('function insightsSummaryText'));
+  const open = js.slice(js.indexOf('function openInsights(tab)'), js.indexOf('function insightsSummaryText'));
   assert.ok(!open.includes("invoke('ai_summary'") && !open.includes('runAiBrief'), '打开弹窗不自动调用');
   const html = block.slice(block.indexOf('function aiBriefSectionHtml'), block.indexOf('function paintAiBrief'));
   assert.ok(!html.includes('runAiBrief') && !html.includes('ai_summary'), '渲染区块不触发调用');
