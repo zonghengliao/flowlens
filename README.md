@@ -37,6 +37,18 @@ open index.html
 
 > 原型生成的 `flow-data.json` / `index.html` 含本机真实任务数据，已在 `.gitignore` 中排除，不随仓库发布。
 
+## 界面预览（演示数据）
+
+> 截图由 `cd app && node e2e/readme-shots.mjs` 用一套临时演示数据（虚构项目 / 任务）重启真前端 + 只读桥实拍，不读取本机真实看板；输出在 `docs/screenshots/`。
+
+| 流程图（执行流 + 卡死徽标） | 任务详情抽屉（概览 / 日志 / AI 诊断） |
+|---|---|
+| ![流程图](docs/screenshots/flow.png) | ![任务详情抽屉](docs/screenshots/task-drawer.png) |
+| **项目体检（指标卡 + 巡检 + 依赖链 + 费用）** | **活动会话（运行中 / 报错）** |
+| ![项目体检](docs/screenshots/insights.png) | ![活动会话](docs/screenshots/activity.png) |
+| **时间线（甘特）** | **表格视图** |
+| ![时间线](docs/screenshots/timeline.png) | ![表格视图](docs/screenshots/table.png) |
+
 ## 功能一览（FlowLens-01～27 + 第二批增强 FlowLens-29～43 + 第三批 44/45/46）
 
 > 除注明外全部**只读**：不写 Hermes 数据、不改任务状态。凡涉及写入 / 外发的入口一律**仅本机模式（local）**可用——远程模式（连远端 Hermes HTTP API）会报错拒绝并保持只读；逐条权限、落盘位置与凭据口径见 [SECURITY.md](SECURITY.md)。
@@ -151,7 +163,7 @@ PNG（`E`）、SVG（`⇧E`）、Markdown 快照（`⇧M`）、Mermaid（`.mmd`�
 ## 质量与测试
 
 - `app/src-tauri/tests/probe_fixture.rs` 在临时目录里搭一棵脱敏的 Hermes 数据树（看板库 + projects.db + state.db），经 `FLOWLENS_HOME` 驱动 `flowlens-probe` 做端到端断言（流程拓扑、边界/孤儿节点、执行流、活动会话、指纹、只读不落盘）。不依赖本机任何真实数据。
-- 单元测试基线（2026-12-21 实测）：前端 `cd app && node --check src/main.js && node --test tests/` → **383 passed / 0 failed**；Rust `cd app/src-tauri && cargo fmt && cargo test --lib` → **185 passed / 0 failed / 3 ignored**。前端纯函数模块（`app/src/*.js`）与 `app/tests/*.test.mjs` 一一对应。
+- 单元测试基线（2026-12-22 实测）：前端 `cd app && pnpm test:js`（= `node --test tests/*.test.mjs`）→ **383 passed / 0 failed**；Rust `cd app/src-tauri && cargo fmt --check && cargo test` → **185 passed / 0 failed / 3 ignored**（+ `tests/probe_fixture.rs` 6 例集成断言全过）。
 - **逐页点击走查**：`cd app && node e2e/clickthrough.mjs --out <输出目录>`（需要本机 Chrome；可选 `FLOWLENS_PW` 指定 playwright 路径）——起本地静态服务指向 `app/dist`，起只读桥 `flowlens-bridge`（`app/src-tauri/src/bin/bridge.rs`，同名同参只读命令，写命令一律返回错误，窗口 / 托盘副作用为空桩）替前端 `invoke` 供真实本机看板数据，在 headless Chrome 里跑 51 步逐页点击，逐步记耗时 / 信息 / 错误，产出 `report.json` 与截图；全程不写任何看板数据。
 - **静态防回归**：`app/tests/imports.test.mjs` 校验 `main.js` 从本地 `./*.js` 导入的名字必须在该模块里有 `export`，且模块导出了而 `main.js` 在用却没 import 的名字也会报错（`cleanUiPrefs` 漏 import 这类构建期不报、运行期才炸的问题不再复发）。
 - GitHub Actions：前端构建 + macOS / Ubuntu / Windows 三平台 `cargo test --release --locked` + `cargo fmt --check`。
