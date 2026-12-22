@@ -4831,7 +4831,7 @@ function renderCommandCenter(forcePort) {
   if (!el) return;
   if (!D) {
     el.innerHTML = '<div class="cmd-wrap"><div class="cmd-hero cmd-head"><div class="cmd-hero-main">' +
-      '<h2>指挥中心</h2><div class="cmd-sub"><span>实时监控 · 只读</span><span class="cmd-sep">·</span><span>正在读取看板数据…</span></div></div></div>' +
+      '<h2><span class="pg-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="7" height="7" rx="1.6"/><rect x="13" y="4" width="7" height="7" rx="1.6"/><rect x="4" y="13" width="7" height="7" rx="1.6"/><rect x="13" y="13" width="7" height="7" rx="1.6"/></svg></span><span>指挥中心</span></h2><div class="cmd-sub"><span>实时监控 · 只读</span><span class="cmd-sep">·</span><span>正在读取看板数据…</span></div></div></div>' +
       '<div class="cmd-card"><div class="cmd-empty">数据加载后这里会显示当前项目的进度、运行中任务、待处理与最近动态。</div></div></div>';
     return;
   }
@@ -4842,7 +4842,7 @@ function renderCommandCenter(forcePort) {
   const m = buildDashboard(D, LIVE, ALERTS, now, { avgDurMs: I.avgDur, costUsd: cost.total, hasCost: cost.has, usageTasks: U.total.tasks, usage: U.hasUsage ? U.total : null, unread: alertUnread });
   const header = '<div class="cmd-hero cmd-head">' +
     '<div class="cmd-hero-main">' +
-      '<h2>指挥中心</h2>' +
+      '<h2><span class="pg-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="7" height="7" rx="1.6"/><rect x="13" y="4" width="7" height="7" rx="1.6"/><rect x="4" y="13" width="7" height="7" rx="1.6"/><rect x="13" y="13" width="7" height="7" rx="1.6"/></svg></span><span>指挥中心</span></h2>' +
       '<div class="cmd-sub"><span class="cmd-chip">实时监控 · 只读</span><span class="cmd-sep">·</span><span class="cmd-chip">看板 ' + esc(st.board || '') + '</span><span class="cmd-chip">' + esc(m.project || '') + '</span>' +
         '<span>' + esc(m.total + ' 个任务 · 完成 ' + m.pct + '%') + '</span><span class="cmd-sep">·</span>' +
         '<span>刷新间隔 ' + esc(pollLabel(st.pollMs)) + '</span>' +
@@ -5027,7 +5027,7 @@ function renderInboxLocal() {
     ' · 疑似卡死 ' + counts.stalled + ' · 僵尸认领 ' + counts.orphan + '（不含「偏慢」提示）' +
     (IB.at ? ' · 扫描于 ' + rel(IB.at) : '') + ' · 写动作走官方 CLI（仅本机）';
   el.innerHTML = '<div class="inbox-wrap">' +
-    '<div class="pg-head"><div class="pg-head-in"><div><h2 class="pg-title">待我处理</h2>' +
+    '<div class="pg-head"><div class="pg-head-in"><div><h2 class="pg-title"><span class="pg-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 13.5h4.2l1.4 2.8h4.8l1.4-2.8H20"/><path d="M5.6 5.5h12.8L20 13.5v4.2a1.3 1.3 0 0 1-1.3 1.3H5.3A1.3 1.3 0 0 1 4 17.7v-4.2z"/></svg></span><span>待我处理</span></h2>' +
     '<div class="inbox-note pg-sub">' + summary + '</div></div></div></div>' +
     '<div class="pg-tabbar ibtabbar">' + chips + '</div>' +
     '<div class="pg-body inbox-body">' +
@@ -5042,7 +5042,7 @@ function renderInbox() {
   if (!el) return;
   if (inboxLocalAllowed()) { renderInboxLocal(); return; }
   if (!D) {
-    el.innerHTML = '<div class="inbox-wrap"><div class="pg-head"><div class="pg-head-in"><div><h2 class="pg-title">待我处理</h2>' +
+    el.innerHTML = '<div class="inbox-wrap"><div class="pg-head"><div class="pg-head-in"><div><h2 class="pg-title"><span class="pg-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 13.5h4.2l1.4 2.8h4.8l1.4-2.8H20"/><path d="M5.6 5.5h12.8L20 13.5v4.2a1.3 1.3 0 0 1-1.3 1.3H5.3A1.3 1.3 0 0 1 4 17.7v-4.2z"/></svg></span><span>待我处理</span></h2>' +
       '<div class="inbox-note pg-sub">正在读取看板数据…</div></div></div></div></div>';
     return;
   }
@@ -5055,7 +5055,7 @@ function renderInbox() {
       '<span class="ibact">查看任务 →</span></button>';
   }).join('');
   el.innerHTML = '<div class="inbox-wrap">' +
-    '<div class="pg-head"><div class="pg-head-in"><div><h2 class="pg-title">待我处理</h2>' +
+    '<div class="pg-head"><div class="pg-head-in"><div><h2 class="pg-title"><span class="pg-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 13.5h4.2l1.4 2.8h4.8l1.4-2.8H20"/><path d="M5.6 5.5h12.8L20 13.5v4.2a1.3 1.3 0 0 1-1.3 1.3H5.3A1.3 1.3 0 0 1 4 17.7v-4.2z"/></svg></span><span>待我处理</span></h2>' +
     '<div class="inbox-note pg-sub">当前项目 ' + m.pendingCount + ' 项需要关注（待审 ' + m.reviewCount + ' · 阻塞/僵尸 ' + m.blockedCount + '）' + (m.alerts.unread ? ' · 未读动态 ' + m.alerts.unread : '') + '</div></div></div></div>' +
     '<div class="pg-body inbox-body">' +
     '<div class="inbox-note">跨看板聚合与写动作（通过验收 / 打回 / 评论 / 解阻塞）仅本机模式可用；当前为只读预览。</div>' +
