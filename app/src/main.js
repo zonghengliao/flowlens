@@ -58,7 +58,7 @@ import { BRIEF_HIST_KEY, BRIEF_HIST_MAX, BRIEF_TEXT_MAX, weekCompare, parseBrief
 import { buildUsageBreakdown } from './usageinsight.js';
 import { parseTemplates, upsertTemplate, removeTemplate, applyTemplate } from './templates.js';
 import { PAGE_IDS, PAGE_LABELS, normalizePage, pageForKey, initialSidebarCollapsed, pageTitle, normalizeSettingsTab } from './shell.js';
-import { buildDashboard, portfolioSummary, DASH_LABELS, scopeLiveToFlow } from './dashboard.js';
+import { buildDashboard, portfolioSummary, DASH_LABELS, tokenDaySeries } from './dashboard.js';
 import { buildEvidenceReport, evidencePreviewHtml } from './evidence.js';
 import { buildDispatchAdvice } from './dispatch.js';
 import { buildPitfallTemplate, buildPitfallPrompt, extractDraftText, pitfallFileName } from './pitfall.js';
@@ -104,6 +104,33 @@ let cmdScope = 'project';
 let cmdPortTimer = 0;
 let cmdPortSeq = 0;
 let cmdPortCache = { key: '', data: null, at: 0 };
+/* 近 7 天活动标签：任务量 / 每天消耗 tokens；token 按天数据来自各 profile state.db 的真实会话用量 */
+let cmdActivityTab = 'tasks';
+let cmdTokCache = { key: '', at: 0, rows: [], err: '' };
+let cmdTokLoading = '';
+let cmdTokSeq = 0;
+function ensureCmdTokens(force) {
+  const key = (st.board || '') + '|' + (st.project || '');
+  if (!force && cmdTokCache.key === key && Date.now() - cmdTokCache.at < 30000) return;
+  if (!force && cmdTokLoading === key) return;
+  if (!isTauri || CUR_MODE === 'remote') {
+    cmdTokCache = { key, at: Date.now(), rows: [], err: CUR_MODE === 'remote' ? 'remote' : 'local' };
+    return;
+  }
+  cmdTokLoading = key;
+  const seq = ++cmdTokSeq;
+  invoke('usage_daily_project', { board: st.board, project: st.project, days: 7 }).then(rows => {
+    if (seq !== cmdTokSeq) return;
+    cmdTokCache = { key, at: Date.now(), rows: Array.isArray(rows) ? rows : [], err: '' };
+    cmdTokLoading = '';
+    if (currentPage === 'command' && cmdScope === 'project' && ((st.board || '') + '|' + (st.project || '')) === key) renderCommandCenter();
+  }).catch(e => {
+    if (seq !== cmdTokSeq) return;
+    cmdTokCache = { key, at: Date.now(), rows: [], err: msgOf(e) };
+    cmdTokLoading = '';
+    if (currentPage === 'command' && cmdScope === 'project' && ((st.board || '') + '|' + (st.project || '')) === key) renderCommandCenter();
+  });
+}
 const st = {
   board: null, project: null, hidden: new Set(['archived']), q: '', selected: null, collapseDone: true, expandedRuns: new Set(),
   tab: 'overview', k: 1, tx: 0, ty: 0, theme: 'light', mode: 'window', view: 'flow', layout: 'chain',
@@ -3491,6 +3518,7 @@ function setPollMs(ms, opts) {
 /* 手动立即刷新：强制拉 flow + 活动会话；暂停时也能用，且不会重新开启自动刷新 */
 async function refreshNow() {
   if (RP.on) { toast('回放中：先按 Esc 退出回放再刷新'); return false; }
+  cmdTokCache.at = 0;
   const ok = await poll(true);
   await pollLive();
   await pollStall(true);
@@ -4890,9 +4918,29 @@ function cmdProjectHtml(m, adv) {
     return '<button type="button" class="cmd-pitem" data-cmd="task" data-id="' + esc(p.id) + '"><span class="cmd-pk ' + p.kind + '">' + label + '</span>' +
       '<span class="cmd-pt" title="' + esc(p.title) + '">' + esc(p.id + ' · ' + p.title) + '</span><span class="cmd-pm">' + esc((p.assignee ? p.assignee + ' · ' : '') + age) + '</span></button>';
   }).join('');
-  const days = m.daily.map(d => '<div class="cmd-day" title="' + d.label + '：新建 ' + d.created + ' · 完成 ' + d.done + '"><div class="cmd-bars">' +
+  const taskDays = m.daily.map(d => '<div class="cmd-day" title="' + d.label + '：新建 ' + d.created + ' · 完成 ' + d.done + '"><div class="cmd-bars">' +
     '<i class="made" style="height:' + Math.max(2, Math.round(d.created / m.dailyMax * 100)) + '%"></i>' +
     '<i class="fin" style="height:' + Math.max(2, Math.round(d.done / m.dailyMax * 100)) + '%"></i></div><span class="cmd-dl">' + esc(d.label) + '</span></div>').join('');
+  const actTab = cmdActivityTab === 'tokens' ? 'tokens' : 'tasks';
+  const actKey = (st.board || '') + '|' + (st.project || '');
+  const tokCached = cmdTokCache.key === actKey;
+  const tokSeries = tokenDaySeries(m.daily, tokCached ? cmdTokCache.rows : []);
+  const tokLoading = cmdTokLoading === actKey && !tokCached;
+  const tokErr = tokCached ? cmdTokCache.err : '';
+  const tokDays = tokSeries.days.map(d => '<div class="cmd-day" title="' + esc(d.label + '：消耗 ' + fmtTokens(d.tokens) + ' tokens（入 ' + fmtTokens(d.input) + ' / 出 ' + fmtTokens(d.output) + '）· 缓存读 ' + fmtTokens(d.cacheRead) + ' · 缓存写 ' + fmtTokens(d.cacheWrite)) + '"><div class="cmd-bars">' +
+    '<i class="tok" style="height:' + (d.tokens ? Math.max(2, Math.round(d.tokens / tokSeries.max * 100)) : 2) + '%"></i></div><span class="cmd-dl">' + esc(d.label) + '</span></div>').join('');
+  const actTabs = '<span class="cmd-tabs">' +
+    '<button type="button" class="cmd-atab' + (actTab === 'tasks' ? ' on' : '') + '" data-cmd="cmdtab" data-tab="tasks" aria-pressed="' + (actTab === 'tasks') + '">任务量</button>' +
+    '<button type="button" class="cmd-atab' + (actTab === 'tokens' ? ' on' : '') + '" data-cmd="cmdtab" data-tab="tokens" aria-pressed="' + (actTab === 'tokens') + '">消耗 tokens</button></span>';
+  const actLegend = actTab === 'tasks'
+    ? '<span class="cmd-legend"><span><i style="background:var(--brand-2)"></i>新建</span><span><i style="background:var(--st-done)"></i>完成</span></span>'
+    : '<span class="cmd-legend"><span><i style="background:var(--brand)"></i>消耗 tokens（入+出）</span></span>';
+  const tokBody = tokErr
+    ? '<div class="cmd-empty">' + (tokErr === 'remote' ? '远程模式暂不支持按天模型用量统计；切回本机可查看。' : '每日 tokens 读取失败：' + esc(tokErr)) + '</div>'
+    : (tokLoading
+      ? '<div class="cmd-empty">正在统计近 7 天真实用量…</div>'
+      : '<div class="cmd-days">' + tokDays + '</div>' +
+        '<div class="cmd-dayfoot">近 7 天合计 ' + fmtTokens(tokSeries.total) + ' tokens · 缓存读 ' + fmtTokens(tokSeries.cacheRead) + ' · 缓存写 ' + fmtTokens(tokSeries.cacheWrite) + '</div>');
   const events = m.recentEvents.length ? m.recentEvents.map(e => {
     const when = e.ts ? new Date(e.ts).toTimeString().slice(0, 5) : '';
     return '<button type="button" class="cmd-ev" data-tone="' + esc(evTone(e)) + '" data-cmd="' + (e.nodeId ? 'task' : 'page') + '" data-id="' + esc(e.nodeId || '') + '" data-page="activity">' +
@@ -4936,8 +4984,8 @@ function cmdProjectHtml(m, adv) {
         '<div class="cmd-mixbar" title="任务状态分布">' + (mix || '<i style="width:100%;background:var(--subtle-2)"></i>') + '</div>' +
         '<div class="cmd-mix">' + (mixList || '<span>暂无任务</span>') + '</div>' +
       '</section>' +
-      '<section class="cmd-card"><div class="cmd-card-h"><h3>近 7 天活动</h3><span class="cmd-legend"><span><i style="background:var(--brand-2)"></i>新建</span><span><i style="background:var(--st-done)"></i>完成</span></span></div>' +
-        '<div class="cmd-days">' + days + '</div>' +
+      '<section class="cmd-card"><div class="cmd-card-h"><h3>近 7 天活动</h3><span class="cmd-acts">' + actTabs + actLegend + '</span></div>' +
+        (actTab === 'tasks' ? '<div class="cmd-days">' + taskDays + '</div>' : tokBody) +
       '</section>' +
     '</div>' +
     '<div class="cmd-grid">' +
@@ -4983,11 +5031,11 @@ function renderCommandCenter(forcePort) {
     return;
   }
   const now = Date.now();
+  if (cmdScope === 'project') ensureCmdTokens(false);
   const I = computeInsights(D, now);
   const U = aggregateUsage(D.nodes || []);
   const cost = sumCostUsd(D.nodes || []);
-  const liveScoped = scopeLiveToFlow(D, LIVE);
-  const m = buildDashboard(D, liveScoped, ALERTS, now, { avgDurMs: I.avgDur, costUsd: cost.total, hasCost: cost.has, usageTasks: U.total.tasks, usage: U.hasUsage ? U.total : null, unread: alertUnread });
+  const m = buildDashboard(D, LIVE, ALERTS, now, { avgDurMs: I.avgDur, costUsd: cost.total, hasCost: cost.has, usageTasks: U.total.tasks, usage: U.hasUsage ? U.total : null, unread: alertUnread });
   const header = '<div class="cmd-hero cmd-head">' +
     '<div class="cmd-hero-main">' +
       '<h2><span class="pg-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="7" height="7" rx="1.6"/><rect x="13" y="4" width="7" height="7" rx="1.6"/><rect x="4" y="13" width="7" height="7" rx="1.6"/><rect x="13" y="13" width="7" height="7" rx="1.6"/></svg></span><span>指挥中心</span></h2>' +
@@ -5002,7 +5050,7 @@ function renderCommandCenter(forcePort) {
       '<button type="button" class="' + (cmdScope === 'portfolio' ? 'on' : '') + '" data-cmd="scope" data-scope="portfolio">项目总览</button></div>' +
       '<button class="btn" data-cmd="refresh" title="立即刷新当前看板与活动会话">⟳ 刷新</button>' +
       '<button class="btn primary" data-cmd="newtask">＋ 新建任务</button></div></div>';
-  const adv = buildDispatchAdvice(D, liveScoped, now);
+  const adv = buildDispatchAdvice(D, LIVE, now);
   let body = '';
   if (cmdScope === 'portfolio') {
     body = '<div id="cmdPortfolio"><div class="cmd-card"><div class="cmd-empty">正在读取本看板所有项目…</div></div></div>';
@@ -5232,6 +5280,11 @@ function cmdClick(e) {
   const cmd = t.dataset.cmd;
   if (cmd === 'scope') {
     cmdScope = t.dataset.scope === 'portfolio' ? 'portfolio' : 'project';
+    renderCommandCenter();
+    return;
+  }
+  if (cmd === 'cmdtab') {
+    cmdActivityTab = t.dataset.tab === 'tokens' ? 'tokens' : 'tasks';
     renderCommandCenter();
     return;
   }

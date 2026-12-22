@@ -29,6 +29,24 @@ export function dashDayBuckets(nowMs, days = 7) {
   return out;
 }
 
+/** 把后端按天用量对齐到近 7 天分桶（rows: DayUsage[]，按 day 对 key）。 */
+export function tokenDaySeries(daily, rows) {
+  const byDay = new Map((Array.isArray(rows) ? rows : []).map(r => [r && r.day, r]));
+  let total = 0, cacheRead = 0, cacheWrite = 0, max = 0;
+  const days = (Array.isArray(daily) ? daily : []).map(b => {
+    const r = byDay.get(b.key) || {};
+    const input = Number(r.inputTokens) || 0;
+    const output = Number(r.outputTokens) || 0;
+    const tok = input + output;
+    const cr = Number(r.cacheReadTokens) || 0;
+    const cw = Number(r.cacheWriteTokens) || 0;
+    total += tok; cacheRead += cr; cacheWrite += cw;
+    if (tok > max) max = tok;
+    return { ...b, input, output, tokens: tok, cacheRead: cr, cacheWrite: cw };
+  });
+  return { days, total, cacheRead, cacheWrite, max: max || 1 };
+}
+
 /** 跨看板项目总览的汇总（rows: [{ project, flow, error }]），口径与既有项目总览一致。 */
 export function portfolioSummary(rows) {
   let total = 0, done = 0, running = 0, blocked = 0, review = 0, failed = 0;
@@ -50,43 +68,6 @@ export function portfolioSummary(rows) {
     pct: total ? Math.round(done / total * 100) : 0,
     items
   };
-}
-
-const normTitle = s => String(s || '').replace(/\s+/g, ' ').trim();
-
-/**
- * 把全机活跃会话收敛到「当前项目 + 任务确实执行中」。
- * 会话可能滞后于任务状态（任务已完成但会话尚未退出），也可能来自其他项目；
- * 指挥中心的当前运行必须与任务页同口径，不能把已完成任务重新算作运行中。
- */
-export function scopeLiveToFlow(flow, live) {
-  if (!live || !Array.isArray(live.running)) return live;
-  const nodes = (Array.isArray(flow && flow.nodes) ? flow.nodes : []).filter(n => n && !n.boundary);
-  const byId = new Map();
-  const byTitle = new Map();
-  for (const n of nodes) {
-    byId.set(n.id, n);
-    const k = normTitle(n.title);
-    if (!k) continue;
-    if (!byTitle.has(k)) byTitle.set(k, []);
-    byTitle.get(k).push(n);
-  }
-  const pickNode = it => {
-    if (it.taskId) return byId.get(it.taskId) || null;
-    const list = byTitle.get(normTitle(it.title)) || [];
-    return list.find(n => n.status === 'running' && !n.orphan) || list[0] || null;
-  };
-  const running = [];
-  for (const it of live.running) {
-    if (!it) continue;
-    const node = pickNode(it);
-    if (!node) continue; // 不属于当前项目
-    if (node.status !== 'running' || node.orphan) continue; // 已完成/待审/阻塞等，不留在当前运行
-    running.push({ ...it, taskId: it.taskId || node.id });
-  }
-  const errors = live.errors;
-  const errCount = Array.isArray(errors) ? errors.length : (Number(live.errors) || 0);
-  return { ...live, running, count: running.length + errCount };
 }
 
 /**

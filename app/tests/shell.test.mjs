@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { PAGE_IDS, PAGE_LABELS, PAGE_HINTS, normalizePage, pageForKey, initialSidebarCollapsed, pageTitle, normalizeSettingsTab, SETTINGS_TABS } from '../src/shell.js';
-import { buildDashboard, dashDayBuckets, portfolioSummary, scopeLiveToFlow, DASH_ORDER, DASH_LABELS } from '../src/dashboard.js';
+import { buildDashboard, dashDayBuckets, portfolioSummary, tokenDaySeries, DASH_ORDER, DASH_LABELS } from '../src/dashboard.js';
 
 const NOW = new Date(2026, 11, 22, 12, 0, 0).getTime();
 const H = 3600_000;
@@ -73,27 +73,39 @@ test('dashboard：统计口径排除归档与边界伪节点', () => {
   assert.equal(d.statusMix.find(x => x.status === 'done').count, 1);
 });
 
-test('dashboard：当前运行只保留当前项目里任务仍在执行的会话', () => {
+test('dashboard：当前运行原样保留全机活跃会话（与 Agent 页同口径，不按项目/任务过滤）', () => {
   const flow = { nodes: [
     { id: 'd1', title: '【MES-P2.0-05】已完成的活', status: 'done' },
-    { id: 'r1', title: '【MES-P2.0-06】执行中的活', status: 'running', assignee: 'dev-b' },
-    { id: 'z1', title: '僵尸任务', status: 'running', orphan: true }
+    { id: 'r1', title: '【MES-P2.0-06】执行中的活', status: 'running', assignee: 'dev-b' }
   ] };
   const live = { running: [
-    { profile: 'dev', title: '【MES-P2.0-05】已完成的活', taskId: '' },
-    { profile: 'dev', title: '【MES-P2.0-06】执行中的活', taskId: '', startedAt: 1000 },
-    { profile: 'dev', title: '别的项目', taskId: 'other' },
-    { profile: 'dev', title: '僵尸任务', taskId: '' },
-    { profile: 'dev', title: '执行中的活', taskId: 'r1', startedAt: 2000 }
+    { profile: 'backend-developer', title: '【MES-P2.0-05】已完成的活', detail: 'waiting for stream response' },
+    { profile: 'backend-developer', title: '【MES-P2.0-06】执行中的活', taskId: 't_06' },
+    { profile: 'laoliu', source: 'local', title: '新开的本机会话', detail: 'context compression completed' }
   ], errors: [{ profile: 'x' }] };
-  const scoped = scopeLiveToFlow(flow, live);
-  assert.equal(scoped.running.length, 2);
-  assert.deepEqual(scoped.running.map(x => x.taskId), ['r1', 'r1']);
-  assert.equal(scoped.count, 3);
-  const d = buildDashboard(flow, scoped, [], NOW);
-  assert.equal(d.runningCount, 1);
-  assert.equal(d.live.count, 3);
-  assert.ok(!d.live.running.some(x => x.title.includes('05')));
+  const d = buildDashboard(flow, live, [], NOW);
+  assert.equal(d.live.running.length, 3);
+  assert.equal(d.live.count, 4);
+  assert.ok(d.live.running.some(x => x.profile === 'laoliu' && x.title === '新开的本机会话'));
+  assert.ok(d.live.running.some(x => x.title.includes('05') && x.detail === 'waiting for stream response'));
+});
+
+test('dashboard：tokenDaySeries 按天对齐真实用量并汇总缓存', () => {
+  const daily = [
+    { key: '2026-12-20', label: '12-20' },
+    { key: '2026-12-21', label: '12-21' },
+    { key: '2026-12-22', label: '12-22' }
+  ];
+  const rows = [
+    { day: '2026-12-21', inputTokens: 1200, outputTokens: 300, cacheReadTokens: 5000, cacheWriteTokens: 800 },
+    { day: '2026-12-22', inputTokens: 400, outputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 200 }
+  ];
+  const s = tokenDaySeries(daily, rows);
+  assert.deepEqual(s.days.map(d => d.tokens), [0, 1500, 500]);
+  assert.equal(s.total, 2000);
+  assert.equal(s.cacheRead, 5000);
+  assert.equal(s.cacheWrite, 1000);
+  assert.equal(s.max, 1500);
 });
 
 test('dashboard：近 7 天新建 / 完成分桶与最近事件按时间倒序', () => {

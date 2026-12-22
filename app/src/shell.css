@@ -153,11 +153,19 @@ html[data-theme="dark"] .cmd-hero .btn.primary:hover{background:#C9D4DB;border-c
 .cmd-mix button:hover{color:var(--text);text-decoration:underline;text-underline-offset:2px}
 .cmd-mix i{width:7px;height:7px;border-radius:50%;background:var(--c);display:inline-block}
 .cmd-days{display:flex;align-items:flex-end;gap:10px;height:124px;padding-top:6px}
+.cmd-acts{display:inline-flex;align-items:center;gap:12px;min-width:0;flex-wrap:wrap;justify-content:flex-end}
+.cmd-tabs{display:inline-flex;border:1px solid var(--border);border-radius:8px;overflow:hidden;background:var(--panel)}
+.cmd-atab{height:24px;padding:0 9px;border:0;border-right:1px solid var(--border);background:transparent;color:var(--text-3);font:500 11px var(--font);cursor:pointer}
+.cmd-atab:last-child{border-right:0}
+.cmd-atab:hover{color:var(--text)}
+.cmd-atab.on{background:var(--subtle);color:var(--text);font-weight:600}
+.cmd-dayfoot{margin-top:8px;font-size:11px;color:var(--text-3);line-height:1.5}
 .cmd-day{flex:1;min-width:0;display:flex;flex-direction:column;align-items:center;gap:6px;height:100%;justify-content:flex-end}
 .cmd-day .cmd-bars{display:flex;align-items:flex-end;gap:4px;height:92px;width:100%;justify-content:center}
 .cmd-day .cmd-bars i{display:block;width:8px;max-width:36%;border-radius:2px;min-height:2px;opacity:1}
 .cmd-day .cmd-bars i.made{background:var(--brand-2)}
 .cmd-day .cmd-bars i.fin{background:var(--st-done)}
+.cmd-day .cmd-bars i.tok{width:12px;max-width:48%;background:var(--brand)}
 .cmd-day .cmd-dl{font-size:10px;color:var(--text-3);white-space:nowrap;letter-spacing:.01em}
 .cmd-legend{display:flex;gap:14px;font-size:10.5px;color:var(--text-3)}
 .cmd-legend i{display:inline-block;width:7px;height:7px;border-radius:2px;margin-right:5px}

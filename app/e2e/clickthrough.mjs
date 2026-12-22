@@ -1404,6 +1404,36 @@ await step('Agent 架构视图（FlowLens-61）：打开 → 架构图/团队/�
   return { nodes: v.nodes, teams: v.teams, feed: v.feed };
 });
 
+await step('指挥中心 · 近 7 天活动：任务量 / 消耗 tokens 标签切换', async () => {
+  await click('#navCommand');
+  await page.waitForSelector('#pageCommand .cmd-tabs .cmd-atab', { timeout: 10000 });
+  const tabs = await page.evaluate(() => ({
+    labels: Array.from(document.querySelectorAll('#pageCommand .cmd-tabs .cmd-atab')).map(b => b.innerText.trim()),
+    on: (document.querySelector('#pageCommand .cmd-tabs .cmd-atab.on') || {}).dataset ? document.querySelector('#pageCommand .cmd-tabs .cmd-atab.on').dataset.tab : '',
+    taskBars: document.querySelectorAll('#pageCommand .cmd-days .cmd-day .cmd-bars i.made').length
+  }));
+  must(tabs.labels.join(',') === '任务量,消耗 tokens', '近 7 天活动标签不对：' + JSON.stringify(tabs));
+  must(tabs.on === 'tasks' && tabs.taskBars === 7, '默认任务量柱状图不对：' + JSON.stringify(tabs));
+  await click('#pageCommand .cmd-tabs .cmd-atab[data-tab="tokens"]');
+  await page.waitForFunction(() => document.querySelectorAll('#pageCommand .cmd-days .cmd-day .cmd-bars i.tok').length === 7
+    && !!document.querySelector('#pageCommand .cmd-dayfoot'), null, { timeout: 15000 });
+  const tok = await page.evaluate(() => {
+    const bars = Array.from(document.querySelectorAll('#pageCommand .cmd-days .cmd-day .cmd-bars i.tok'));
+    const foot = document.querySelector('#pageCommand .cmd-dayfoot');
+    return {
+      on: (document.querySelector('#pageCommand .cmd-tabs .cmd-atab.on') || {}).dataset.tab || '',
+      bars: bars.length,
+      maxH: Math.max(...bars.map(b => parseFloat(b.style.height) || 0)),
+      foot: foot ? foot.innerText.replace(/\s+/g, ' ').trim() : ''
+    };
+  });
+  must(tok.on === 'tokens' && tok.bars === 7 && tok.maxH > 0, 'tokens 柱状图没画出来：' + JSON.stringify(tok));
+  must(tok.foot.includes('近 7 天合计') && tok.foot.includes('tokens') && tok.foot.includes('缓存读'), 'tokens 合计/缓存说明缺失：' + tok.foot);
+  await click('#pageCommand .cmd-tabs .cmd-atab[data-tab="tasks"]');
+  await page.waitForFunction(() => document.querySelectorAll('#pageCommand .cmd-days .cmd-day .cmd-bars i.made').length === 7, null, { timeout: 8000 });
+  return { tabs: tabs.labels, tokenBars: tok.bars, foot: tok.foot };
+});
+
 await step('指挥中心 · 区块跳转 + 收件箱页（阶段 2：跨看板扫描 + 行内确认面板）', async () => {
   await click('#navCommand');
   await page.waitForSelector('#pageCommand:not([hidden]) .cmd-card', { timeout: 8000 });

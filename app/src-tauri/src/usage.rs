@@ -82,6 +82,8 @@ pub struct DayUsage {
     pub cost_usd: f64,
     pub input_tokens: i64,
     pub output_tokens: i64,
+    pub cache_read_tokens: i64,
+    pub cache_write_tokens: i64,
     pub sessions: i64,
 }
 
@@ -142,7 +144,8 @@ pub fn daily(db_groups: &[(String, Vec<String>)], days: u32, now_sec: i64) -> Ve
         let q = vec!["?"; ids.len()].join(",");
         let sql = format!(
             "SELECT started_at, coalesce(input_tokens,0), coalesce(output_tokens,0), \
-             coalesce(coalesce(actual_cost_usd, estimated_cost_usd, 0.0), 0.0) \
+             coalesce(coalesce(actual_cost_usd, estimated_cost_usd, 0.0), 0.0), \
+             coalesce(cache_read_tokens,0), coalesce(cache_write_tokens,0) \
              FROM sessions WHERE id IN ({q})"
         );
         let Ok(mut stmt) = conn.prepare(&sql) else {
@@ -154,12 +157,14 @@ pub fn daily(db_groups: &[(String, Vec<String>)], days: u32, now_sec: i64) -> Ve
                 r.get::<_, i64>(1)?,
                 r.get::<_, i64>(2)?,
                 r.get::<_, f64>(3)?,
+                r.get::<_, i64>(4)?,
+                r.get::<_, i64>(5)?,
             ))
         }) else {
             continue;
         };
         for row in rows.flatten() {
-            let (ts, input, output, cost) = row;
+            let (ts, input, output, cost, cache_read, cache_write) = row;
             let Some(ts) = ts else { continue };
             // started_at 是 REAL 纪元秒；个别旧库可能存毫秒，> 1e12 时按毫秒折算
             let secs = if ts > 1e12 {
@@ -175,6 +180,8 @@ pub fn daily(db_groups: &[(String, Vec<String>)], days: u32, now_sec: i64) -> Ve
             slot.cost_usd += cost;
             slot.input_tokens += input;
             slot.output_tokens += output;
+            slot.cache_read_tokens += cache_read;
+            slot.cache_write_tokens += cache_write;
             slot.sessions += 1;
         }
     }
@@ -201,6 +208,69 @@ pub fn usage_daily(board: &str, days: u32) -> Result<Vec<DayUsage>, String> {
             let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else {
                 continue;
             };
+            let dbp = v.get("db").and_then(|x| x.as_str()).unwrap_or("");
+            let sid = v.get("session_id").and_then(|x| x.as_str()).unwrap_or("");
+            if !dbp.is_empty() && !sid.is_empty() {
+                grouped
+                    .entry(dbp.to_string())
+                    .or_default()
+                    .insert(sid.to_string());
+            }
+        }
+    }
+    let groups: Vec<(String, Vec<String>)> = grouped
+        .into_iter()
+        .map(|(db, set)| (db, set.into_iter().collect()))
+        .collect();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    Ok(daily(&groups, days, now))
+}
+
+/// 只看某个项目：owner_admitted 事件 → request_id 里的任务号 → tasks.project_id。
+/// 用于指挥中心「近 7 天活动」的每日 tokens，口径与任务页当前项目一致。
+pub fn usage_daily_project(board: &str, project: &str, days: u32) -> Result<Vec<DayUsage>, String> {
+    let board = board.trim();
+    if !crate::task_create::valid_board(board) {
+        return Err("看板标识不合法".to_string());
+    }
+    let project = project.trim();
+    if project.is_empty() {
+        return Err("项目标识不合法".to_string());
+    }
+    let db = crate::hermes::board_db_path(board);
+    let con = crate::hermes::open_ro(&db)?;
+    let mut stmt = con
+        .prepare("SELECT id FROM tasks WHERE project_id = ?1")
+        .map_err(|e| format!("查询项目任务失败：{e}"))?;
+    let mut tasks = std::collections::HashSet::new();
+    if let Ok(rows) = stmt.query_map(rusqlite::params![project], |r| r.get::<_, String>(0)) {
+        for id in rows.flatten() {
+            tasks.insert(id);
+        }
+    }
+    let mut stmt = con
+        .prepare(
+            "SELECT payload FROM task_events WHERE kind='owner_admitted' AND payload IS NOT NULL",
+        )
+        .map_err(|e| format!("查询事件失败：{e}"))?;
+    let mut grouped: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
+        std::collections::BTreeMap::new();
+    if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+        for raw in rows.flatten() {
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else {
+                continue;
+            };
+            let tid = v
+                .get("request_id")
+                .and_then(|x| x.as_str())
+                .and_then(crate::cost::task_from_request_id);
+            let Some(tid) = tid else { continue };
+            if !tasks.contains(&tid) {
+                continue;
+            }
             let dbp = v.get("db").and_then(|x| x.as_str()).unwrap_or("");
             let sid = v.get("session_id").and_then(|x| x.as_str()).unwrap_or("");
             if !dbp.is_empty() && !sid.is_empty() {

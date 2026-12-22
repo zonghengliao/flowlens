@@ -164,6 +164,12 @@ fn dispatch(cmd: &str, a: &Value) -> Result<Value, String> {
             let days = arg_u64(a, "days").unwrap_or(30) as u32;
             to_val(&usage::usage_daily(&board, days)?)
         }
+        "usage_daily_project" => {
+            let board = arg_str(a, "board").unwrap_or_default();
+            let project = arg_str(a, "project").unwrap_or_default();
+            let days = arg_u64(a, "days").unwrap_or(7) as u32;
+            to_val(&usage::usage_daily_project(&board, &project, days)?)
+        }
         "get_settings" => to_val(&settings::load().view()),
         "get_harness_settings" => to_val(&harness_status::view(&settings::load().harness)),
         "probe_harness" => {

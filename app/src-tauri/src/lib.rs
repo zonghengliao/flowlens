@@ -394,6 +394,16 @@ fn usage_daily(board: String, days: u32) -> Result<Vec<usage::DayUsage>, String>
     usage::usage_daily(&board, days)
 }
 
+#[tauri::command]
+fn usage_daily_project(
+    board: String,
+    project: String,
+    days: u32,
+) -> Result<Vec<usage::DayUsage>, String> {
+    require_local_mode("读取项目每日用量")?;
+    usage::usage_daily_project(&board, &project, days)
+}
+
 /// 费用归因（FlowLens-45，只读）：按负责人 / 模型 / 项目拆成本 + 无效开销 Top 10。
 #[tauri::command]
 fn cost_attr(board: String, days: u32) -> cost::CostReport {
@@ -1429,6 +1439,7 @@ pub fn run() {
             failure_signatures,
             diagnose_task,
             usage_daily,
+            usage_daily_project,
             cost_attr,
             run_query,
             audit_list,
