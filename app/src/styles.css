@@ -1298,7 +1298,7 @@ html.ag-lock,body.ag-lock{overflow:hidden}
 .ag-top{display:flex;justify-content:center;margin-bottom:26px}
 .ag-rootwrap{position:relative;min-width:268px;max-width:380px}
 .ag-rootlabel{position:absolute;left:50%;top:-19px;transform:translateX(-50%);font-size:10px;letter-spacing:.05em;color:var(--text-3);white-space:nowrap}
-.ag-teams{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:22px;align-items:start}
+.ag-teams{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:22px;align-items:start;justify-content:center}
 .ag-team{position:relative;border:0;border-top:1px solid var(--border);border-radius:0;background:transparent;padding:12px 0 0;box-shadow:none;transition:border-color .15s}
 .ag-team::before{display:none}
 .ag-team.hot{border-top-color:color-mix(in srgb,var(--tc) 65%,var(--border));box-shadow:none}
