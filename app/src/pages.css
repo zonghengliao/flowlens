@@ -266,3 +266,37 @@ html[data-theme="dark"] .page-shell .btn.primary,html[data-theme="dark"] .inbox-
   .ag-stats{margin-left:0}
   .cmd-hero.cmd-head{align-items:flex-start;flex-wrap:wrap}
 }
+
+/* ---------- 任务页工具栏：按用途分两行，窄屏自动换行，所有按钮始终可见可点 ---------- */
+.filterbar.taskbar{
+  position:relative;height:auto;min-height:0;flex-direction:column;align-items:stretch;gap:0;
+  padding:7px 18px 8px;overflow:visible;
+}
+.taskbar .qtip{top:calc(100% - 2px);right:18px;width:min(420px,calc(100% - 36px));}
+.taskbar [hidden]{display:none!important}
+.taskbar .fb-row{display:flex;align-items:center;gap:7px 10px;flex-wrap:wrap;min-width:0}
+.taskbar .fb-row + .fb-row{
+  margin-top:7px;padding-top:7px;
+  border-top:1px solid color-mix(in srgb,var(--border) 62%,transparent);
+}
+.taskbar .fgroup{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}
+.taskbar .fgroup-status{flex:0 1 auto}
+.taskbar .fb-query{margin-left:auto;flex-wrap:nowrap}
+.taskbar .fb-query .search{flex:0 1 212px;min-width:150px}
+.taskbar .fgroup-view{flex:0 1 auto}
+.taskbar .fb-tools{margin-left:auto;flex-wrap:nowrap}
+.taskbar .fb-row-view{justify-content:flex-start}
+@media (max-width:1180px){
+  .taskbar .btn kbd{display:none}
+  .taskbar .fb-query .search{flex-basis:190px}
+}
+@media (max-width:900px){
+  .filterbar.taskbar{padding-left:14px;padding-right:14px}
+  .taskbar .fb-tools{margin-left:0}
+  .taskbar .fb-query{margin-left:0}
+}
+@media (max-width:680px){
+  .taskbar .fb-query{flex:1 1 100%;flex-wrap:wrap}
+  .taskbar .fb-query .search{flex:1 1 160px}
+  .taskbar .fb-tools{flex-wrap:wrap}
+}

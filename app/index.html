@@ -69,36 +69,47 @@
   <div class="page-pane" id="pageCommand" data-page-pane="command"></div>
   <div class="page-pane" id="pageInbox" data-page-pane="inbox" hidden></div>
   <div class="page-pane" id="pageTasks" data-page-pane="tasks">
-  <div class="filterbar">
-    <div class="chips" id="chips"></div>
-      <button class="chip collapse" id="collapseChip" hidden></button>
-      <button class="chip critchip" id="critChip" aria-pressed="true" title="关键路径高亮：开（点击切换，存本机 fl.crit）"><i class="cd"></i>关键路径</button>
-      <button class="chip watchchip" id="watchBtn" aria-pressed="false" title="关注任务：只看当前项目里已关注的任务（W）"><b class="star">★</b> 关注 <b id="watchCnt" hidden>0</b></button>
-    <div class="viewsw" id="viewSw" role="group" aria-label="视图切换">
-      <button class="btn vsw on" id="viewFlowBtn" data-view="flow" title="流程图视图" aria-pressed="true">流程图</button>
-      <button class="btn vsw" id="viewTimelineBtn" data-view="timeline" title="时间线视图：按开始时间排布的甘特图" aria-pressed="false">时间线</button>
-      <button class="btn vsw" id="viewTableBtn" data-view="table" title="表格视图：状态 / 编号 / 标题 / 责任人 / 优先级 / 次数 / 耗时 / 创建时间" aria-pressed="false">表格</button>
+  <div class="filterbar taskbar">
+    <div class="fb-row fb-row-filter">
+      <div class="fgroup fgroup-status" role="group" aria-label="状态与筛选">
+        <div class="chips" id="chips"></div>
+        <button class="chip critchip" id="critChip" aria-pressed="true" title="关键路径高亮：开（点击切换，存本机 fl.crit）"><i class="cd"></i>关键路径</button>
+        <button class="chip watchchip" id="watchBtn" aria-pressed="false" title="关注任务：只看当前项目里已关注的任务（W）"><b class="star">★</b> 关注 <b id="watchCnt" hidden>0</b></button>
+      </div>
+      <div class="fgroup fb-query">
+        <label class="search">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <input id="q" placeholder="搜索标题 / 编号 / 责任人 · status:running assignee:manong priority:>=2" autocomplete="off" spellcheck="false">
+          <span class="qcount" id="qCount"></span>
+        </label>
+        <button class="btn primary" id="newTaskBtn" title="新建 kanban 任务：填写对话框，由本机 Hermes 写入当前看板（C）"><span>＋</span> 新建任务 <kbd>C</kbd></button>
+      </div>
     </div>
-    <button class="btn layoutbtn" id="layoutBtn" title="流程布局：链式 / 分层 / 泳道 / 径向（点击选择，存本机 fl.layout）">布局：链式</button>
-    <button class="btn replaybtn" id="replayBtn" title="时间线回放：拖动底部时间轴回看任意时刻的任务状态（只读，Esc 退出）">◷ 回放</button>
-    <button class="btn filterbtn" id="filterBtn" title="筛选：负责人 / 优先级 / 创建时间 / 失败次数（可组合，本机）">筛选<span class="fcount" id="filterCnt" hidden>0</span></button>
-    <span class="filterchip" id="filterChip" hidden>
-      <span class="fct" id="filterTxt"></span>
-      <button class="fx" id="filterClear" title="清空筛选" aria-label="清空筛选">×</button>
-    </span>
-    <div class="spacer"></div>
-    <button class="btn ibtn" id="globalBtn" title="跨项目全局搜索：当前看板内所有项目（G）">⌕</button>
-    <button class="btn ibtn" id="liveToggle" aria-pressed="false" title="活动会话面板：显示 / 收起画布内实时执行流（全局会话按 L 看 Agent 页）">◧</button>
-    <button class="btn ibtn" id="viewBtn" title="视图：保存 / 应用搜索词、状态与条件筛选（本机）">▤</button>
-    <label class="search">
-      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-      <input id="q" placeholder="搜索标题 / 编号 / 责任人 · status:running assignee:manong priority:>=2" autocomplete="off" spellcheck="false">
-      <span class="qcount" id="qCount"></span>
-      <div class="qtip" id="qTip" hidden role="listbox" aria-label="搜索操作符提示"></div>
-    </label>
-    <button class="btn" id="focusRun" title="聚焦执行中任务（R）"><span style="color:var(--st-running)">◎</span> 聚焦执行中 <kbd>R</kbd></button>
-    <button class="btn primary" id="newTaskBtn" title="新建 kanban 任务：填写对话框，由本机 Hermes 写入当前看板（C）"><span>＋</span> 新建任务 <kbd>C</kbd></button>
-    <button class="btn" id="exportBtn" title="导出流程图：PNG (E) / SVG (⇧E) / Markdown (⇧M) / HTML 报告 / Mermaid / CSV">⤓ 导出 <kbd>E</kbd></button>
+    <div class="fb-row fb-row-view">
+      <div class="fgroup fgroup-view" role="group" aria-label="视图与布局">
+        <div class="viewsw" id="viewSw" role="group" aria-label="视图切换">
+          <button class="btn vsw on" id="viewFlowBtn" data-view="flow" title="流程图视图" aria-pressed="true">流程图</button>
+          <button class="btn vsw" id="viewTimelineBtn" data-view="timeline" title="时间线视图：按开始时间排布的甘特图" aria-pressed="false">时间线</button>
+          <button class="btn vsw" id="viewTableBtn" data-view="table" title="表格视图：状态 / 编号 / 标题 / 责任人 / 优先级 / 次数 / 耗时 / 创建时间" aria-pressed="false">表格</button>
+        </div>
+        <button class="btn layoutbtn" id="layoutBtn" title="流程布局：链式 / 分层 / 泳道 / 径向（点击选择，存本机 fl.layout）">布局：链式</button>
+        <button class="chip collapse" id="collapseChip" hidden></button>
+        <button class="btn replaybtn" id="replayBtn" title="时间线回放：拖动底部时间轴回看任意时刻的任务状态（只读，Esc 退出）">◷ 回放</button>
+        <button class="btn filterbtn" id="filterBtn" title="筛选：负责人 / 优先级 / 创建时间 / 失败次数（可组合，本机）">筛选<span class="fcount" id="filterCnt" hidden>0</span></button>
+        <span class="filterchip" id="filterChip" hidden>
+          <span class="fct" id="filterTxt"></span>
+          <button class="fx" id="filterClear" title="清空筛选" aria-label="清空筛选">×</button>
+        </span>
+      </div>
+      <div class="fgroup fb-tools">
+        <button class="btn ibtn" id="globalBtn" title="跨项目全局搜索：当前看板内所有项目（G）">⌕</button>
+        <button class="btn ibtn" id="liveToggle" aria-pressed="false" title="活动会话面板：显示 / 收起画布内实时执行流（全局会话按 L 看 Agent 页）">◧</button>
+        <button class="btn ibtn" id="viewBtn" title="视图：保存 / 应用搜索词、状态与条件筛选（本机）">▤</button>
+        <button class="btn" id="focusRun" title="聚焦执行中任务（R）"><span style="color:var(--st-running)">◎</span> 聚焦执行中 <kbd>R</kbd></button>
+        <button class="btn" id="exportBtn" title="导出流程图：PNG (E) / SVG (⇧E) / Markdown (⇧M) / HTML 报告 / Mermaid / CSV">⤓ 导出 <kbd>E</kbd></button>
+      </div>
+    </div>
+    <div class="qtip" id="qTip" hidden role="listbox" aria-label="搜索操作符提示"></div>
   </div>
 
   <div class="fpop" id="filterPop" hidden role="dialog" aria-label="筛选条件">

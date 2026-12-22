@@ -1112,3 +1112,19 @@ test('操作链条修复：新建跨项目先切换并兜底定位，KPI 落点�
   assert.ok(js.includes('function ibScopedItems()') && js.includes('data-ibscope="project"'), '收件箱有当前项目 / 全部看板范围切换');
   assert.ok(js.includes('const all = ibScopedItems();'), '收件箱计数按范围过滤，和指挥中心口径一致');
 });
+
+test('任务页工具条：两行分组 + 窄屏自动换行（所有按钮保留且不遮挡）', () => {
+  const fs = require('node:fs');
+  const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const css = fs.readFileSync(new URL('../src/pages.css', import.meta.url), 'utf8');
+  const iFilter = html.indexOf('fb-row fb-row-filter');
+  const iView = html.indexOf('fb-row fb-row-view');
+  const iQtip = html.indexOf('id="qTip"');
+  assert.ok(html.includes('class="filterbar taskbar"') && iFilter > 0 && iView > iFilter, '任务页工具条应按筛选 / 视图分成两行');
+  assert.ok(iQtip > iView, '搜索提示应挂在工具条下，不能盖住筛选按钮');
+  for (const id of ['q', 'newTaskBtn', 'filterBtn', 'viewSw', 'layoutBtn', 'replayBtn', 'collapseChip', 'critChip', 'watchBtn', 'globalBtn', 'liveToggle', 'viewBtn', 'focusRun', 'exportBtn']) {
+    assert.ok(html.includes('id="' + id + '"'), '任务页工具条缺控件 #' + id);
+  }
+  assert.ok(css.includes('.taskbar .fb-row{') && css.includes('flex-wrap:wrap') && css.includes('.taskbar .fb-query{'), '任务页工具条窄屏应自动换行而不是裁切');
+  assert.ok(css.includes('.taskbar .qtip{') && css.includes('.taskbar [hidden]{display:none!important}'), '搜索提示与 hidden 控件应有明确隐藏/定位规则');
+});

@@ -1506,6 +1506,25 @@ await step('布局：1200 宽自动收起侧栏 + 无横向溢出；1560×940 �
   await p2.waitForTimeout(500);
   const t1200 = await over(p2);
   must(t1200.doc <= 1 && t1200.tb <= 1, '1200 宽任务页有横向溢出：' + JSON.stringify(t1200));
+  const tbar = await p2.evaluate(() => {
+    const bar = document.querySelector('.filterbar.taskbar');
+    if (!bar) return { missing: true };
+    const br = bar.getBoundingClientRect();
+    const bad = [];
+    for (const el of bar.querySelectorAll('button,input')) {
+      const r = el.getBoundingClientRect();
+      if (!r.width || !r.height) continue;
+      const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      if (r.left < br.left - 1 || r.right > br.right + 1 || r.top < br.top - 1 || r.bottom > br.bottom + 1 || !hit || !(hit === el || el.contains(hit) || hit.contains(el))) bad.push(el.id || el.className);
+    }
+    return {
+      rows: bar.querySelectorAll('.fb-row').length,
+      scroll: bar.scrollWidth - bar.clientWidth,
+      overflowX: getComputedStyle(bar).overflowX,
+      bad,
+    };
+  });
+  must(!tbar.missing && tbar.rows === 2 && tbar.scroll <= 1 && tbar.bad.length === 0, '任务页工具条有按钮被裁切或遮挡：' + JSON.stringify(tbar));
   await p2.screenshot({ path: path.join(OUT, 'shot-56-1200-tasks.png') });
   await p2.close();
   /* 1560×940：浅 / 深主题各一张 + 无溢出 */

@@ -1215,12 +1215,12 @@ body:has(.drawer.open) .rpside{right:402px}
 .modal.query .qstat:empty{display:none}
 
 /* ===== 搜索操作符提示（FlowLens-49） ===== */
-.search .qtip{position:absolute;top:33px;right:0;width:min(360px,80vw);max-height:230px;overflow:auto;background:var(--card);border:1px solid var(--border);border-radius:9px;box-shadow:0 8px 22px rgba(0,0,0,.18);padding:4px;z-index:60}
-.search .qtip-row{display:flex;align-items:baseline;gap:8px;width:100%;text-align:left;border:0;background:transparent;padding:5px 8px;border-radius:6px;cursor:pointer;color:var(--foreground)}
-.search .qtip-row:hover,.search .qtip-row.on{background:var(--accent);color:var(--card)}
-.search .qtip-row b{font:600 11.5px var(--mono);white-space:nowrap}
-.search .qtip-row span{font-size:11px;color:var(--muted-foreground);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.search .qtip-row:hover span,.search .qtip-row.on span{color:inherit;opacity:.85}
+.qtip{position:absolute;top:calc(100% + 4px);right:18px;width:min(420px,calc(100% - 36px));max-height:230px;overflow:auto;background:var(--card);border:1px solid var(--border);border-radius:9px;box-shadow:0 8px 22px rgba(0,0,0,.18);padding:4px;z-index:60}
+.qtip-row{display:flex;align-items:baseline;gap:8px;width:100%;text-align:left;border:0;background:transparent;padding:5px 8px;border-radius:6px;cursor:pointer;color:var(--foreground)}
+.qtip-row:hover,.qtip-row.on{background:var(--accent);color:var(--card)}
+.qtip-row b{font:600 11.5px var(--mono);white-space:nowrap}
+.qtip-row span{font-size:11px;color:var(--muted-foreground);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.qtip-row:hover span,.qtip-row.on span{color:inherit;opacity:.85}
 
 /* ===== 操作审计（FlowLens-50） ===== */
 .auditbar{display:flex;align-items:center;gap:8px;margin:8px 0 6px;font-size:11.5px;color:var(--muted-foreground)}
