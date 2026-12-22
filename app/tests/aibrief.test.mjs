@@ -248,7 +248,10 @@ test('main.js：只有用户点按钮才 invoke(ai_summary)；busy 防重入、�
   const js = mainSrc();
   const block = aiBlock(js);
   const hits = codeOnly(js).split("invoke('ai_summary'").length - 1;
-  assert.equal(hits, 1, "invoke('ai_summary') 代码里只能出现一处（runAiBrief）");
+  assert.equal(hits, 2, "invoke('ai_summary') 只允许两处：runAiBrief 与需求对话 generateProposal（都由点击触发）");
+  const gen = js.slice(js.indexOf('async function generateProposal('), js.indexOf('/* 确认创建：只读提案表单当前值'));
+  assert.ok(gen.includes("await invoke('ai_summary'"), '需求对话用 ai_summary 起草提案');
+  assert.ok(!js.slice(js.indexOf('function renderCommandCenter('), js.indexOf('function openInsights()')).includes('generateProposal('), '渲染路径不触发提案生成');
   assert.ok(block.includes("const out = await invoke('ai_summary', args);"), '带 aiSummaryArgs 组好的参数调用');
   assert.ok(block.includes('if (AI.busy) return;'), 'busy 防重入');
   assert.ok(block.includes('if (AI.tok !== tok) return;'), '过期回包丢弃');

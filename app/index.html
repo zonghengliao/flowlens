@@ -476,9 +476,9 @@
         <div class="krow"><kbd>执行流</kbd><span>运行中任务卡片下方显示实时执行流末尾 5 条；僵尸认领不显示</span></div>
         <div class="krow"><kbd>连接</kbd><span>右上角「本地 / 远程」可切换数据源；远程只走 HTTP API，令牌仅存本地 600 权限文件</span></div>
         <div class="krow"><kbd>灵动岛</kbd><span>顶栏「灵动岛」切换为置顶悬浮小窗，可拖动到任意位置</span></div>
-        <div class="krow"><kbd>待我处理</kbd><span>侧栏「待我处理」：跨看板汇总待审 / 阻塞 / 疑似卡死 / 僵尸认领，可筛选；本机模式支持行内写动作（通过验收 / 打回 / 评论），走 Hermes 官方 CLI、二次确认、执行后回读核验；远程模式仍只读，点条目直达任务</span></div>
+        <div class="krow"><kbd>待我处理</kbd><span>侧栏「待我处理」：跨看板汇总待审 / 阻塞 / 疑似卡死 / 僵尸认领，可筛选；本机模式支持行内写动作（通过验收 / 打回 / 改派 / 评论 / 解阻塞），走 Hermes 官方 CLI、二次确认、执行后回读核验；远程模式仍只读，点条目直达任务</span></div>
         <div class="krow"><kbd>查询台</kbd><span>只读查询台入口在 设置 → 高级（仅本机模式）</span></div>
-        <div class="krow"><kbd>新建任务</kbd><span>筛选栏「＋ 新建任务」：标题必填，可选负责人 / 项目 / 说明；提交时调用本机 Hermes 官方 kanban 命令写入并自动定位新节点。仅本地模式可用，远程模式只读</span></div>
+        <div class="krow"><kbd>新建任务</kbd><span>筛选栏「＋ 新建任务」三个页签：表单（标题必填，可选负责人 / 项目 / 说明，提交调本机 Hermes 官方 kanban 命令写入并定位新节点）、自然语言（Hermes Agent 先理解再建卡）、需求对话（模型起草可编辑提案 → 确认创建才写库）。仅本地模式可用，远程模式只读</span></div>
       </div>
     </div>
     <div class="mf"><span class="ihint">默认只读 · 写入（新建任务 / 抽屉操作 / 拖拽依赖 / 告警外发 / AI 周报 / 简报落盘）仅本机模式 · 按 ? 或 Esc 关闭</span></div>
@@ -587,6 +587,7 @@
       <div class="ntabs">
         <button class="ntab on" id="newTabForm" title="表单填写：字段精确、立刻创建，不调用模型">表单</button>
         <button class="ntab" id="newTabAgent" title="自然语言：交给本机 Hermes Agent 理解并创建，可选模型">自然语言 · Hermes Agent</button>
+        <button class="ntab" id="newTabReq" title="需求对话：先让模型起草可编辑提案，确认后才确定性创建">需求对话</button>
         <div class="spacer"></div>
         <span class="ihint" id="newModeHint">字段精确、毫秒级</span>
       </div>
@@ -612,6 +613,43 @@
             <select id="newAgentModel"></select>
           </label>
         </div>
+      </div>
+      <div id="newPaneReq" hidden>
+        <div class="fields">
+          <label>需求描述 <span class="hint">必填 · 说清要做什么（最多 2000 字），先出提案不写库</span>
+            <textarea id="newReqText" rows="3" maxlength="2000" placeholder="例：任务页要能按负责人筛选，并且筛选状态记住；验收标准写清楚" spellcheck="false"></textarea>
+          </label>
+          <div class="frow">
+            <label>提案模型 <span class="hint">只用来起草提案，不执行任务</span>
+              <select id="newReqModel"></select>
+            </label>
+            <div class="reqbtns">
+              <button type="button" class="btn" id="newReqGen">生成提案</button>
+            </div>
+          </div>
+        </div>
+        <div id="newReqProp" hidden>
+          <div class="reqsep">提案（可编辑；确认创建前不会写入任何数据）</div>
+          <div class="fields">
+            <label>标题 <span class="hint">必填 · ≤200 字</span>
+              <input id="prTitle" maxlength="200" autocomplete="off" spellcheck="false">
+            </label>
+            <label>说明 <span class="hint">≤4000 字 · 可写背景 / 验收标准 / 相关文件</span>
+              <textarea id="prBody" rows="4" maxlength="4000" spellcheck="false"></textarea>
+            </label>
+            <div class="frow">
+              <label>负责人 <span class="hint">模型建议不在名单时回落到这里的默认选择</span>
+                <select id="prAssignee"></select>
+              </label>
+              <label>继续修改 <span class="hint">写补充要求，再改一版提案</span>
+                <input id="newReqMore" maxlength="1000" placeholder="例：拆成两张卡，补上回归测试要求" autocomplete="off" spellcheck="false">
+              </label>
+            </div>
+            <div class="reqbtns"><button type="button" class="btn" id="newReqAgain">按补充修改再生成</button></div>
+          </div>
+          <div class="reqwhy" id="newReqWhy" hidden></div>
+        </div>
+        <div class="testres" id="newReqRes" hidden></div>
       </div>
       <div class="fields">
         <div class="frow">

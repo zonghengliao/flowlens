@@ -418,6 +418,11 @@ body.tauri input,body.tauri .dbody,body.tauri .cmd pre,body.tauri .ntext{-webkit
 .fields textarea:focus,.fields select:focus{border-color:var(--brand-2);box-shadow:0 0 0 3px color-mix(in srgb,var(--brand-2) 20%,transparent)}
 .fields select{height:34px;padding:0 8px;border-radius:9px;border:1px solid var(--border);background:var(--bg);color:var(--text);font:12.5px var(--mono);outline:none}
 .frow{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.reqsep{font-size:12px;color:var(--text-2);margin:12px 0 8px;padding-top:10px;border-top:1px dashed var(--border)}
+.reqbtns{display:flex;align-items:flex-end;gap:8px}
+.reqwhy{font-size:12px;color:var(--text-3);margin:4px 0 8px;line-height:1.5}
+.evmore .btn{font-size:12px}
+[id="newReqProp"] .frow{align-items:end}
 .filterbar .btn.primary,.btn.primary{background:var(--brand);border-color:var(--brand);color:#fff;font-weight:600}
 .filterbar .btn.primary:hover,.btn.primary:hover{filter:brightness(1.08)}
 .filterbar .btn.primary kbd{background:rgba(255,255,255,.18);color:#fff;border-color:transparent}

@@ -88,3 +88,10 @@ You can expect an initial reply within a few days. Please give us a reasonable w
 - 远程模式（远程 HTTP API）与浏览器预览下收件箱保持只读：不显示行内写按钮，点条目只跳任务详情。
 - 只读机械校验重跑（2026-12-22，阶段 2 走查产物）：回放 176 条桥接调用（172 成功、4 条未执行：`plugin:event|listen` ×3、`diagnose_task` ×1），`~/.hermes/kanban/` 4,683 个文件 sha256 / size / mtime 全部一致、`diff: []`；`kanban.db` 与 `-wal` 逐字节未变，`-shm` 只记录不判定。
 - 前端单测 410 / 410；Rust lib 193 passed / 0 failed / 3 ignored；走查 56 / 56、consoleErrors 0、桥接调用 176。
+
+## 指挥中心阶段 2 第二批（2026-12-22）改派 / 需求对话提案 / 事件分页
+
+- 收件箱行内「改派」（仅 `review` 与 `blocked` 条目；`running` 不给改派，改派要先释放租约）：`hermes kanban reassign <id> <to> [--reason R]`，目标只能从负责人名单选（含 `none` 取消指派）；执行后 `get_flow` 回读 `assignee`，与目标不一致会明确报警，不假报成功。
+- 新建任务「需求对话」页签：需求文本 → `ai_summary`（`hermes -z` 一次性只读问答，禁用 kanban 写工具）输出严格 JSON 提案 → 前端 `parseProposal` 容错解析（去围栏、抠平衡 JSON、标题缺失判失败让用户重试或手填；模型给的负责人不在名单直接丢弃回落到表单选择）→ 提案字段可编辑、可写补充要求再改一版 → 点「确认创建」才走既有确定性 `create_task`（官方 CLI）；确认前不执行任何写命令、不落审计，取消不留痕。
+- 事件分页：抽屉「事件」页签默认只铺最新 200 条，更早的点「加载更早（已加载 X / 共 Y）」按批追加；事件数据仍由 `get_flow` 一次返回（后端游标分页未做，属已知范围）。
+- 只读机械校验重跑（2026-12-22，走查 56 / 56、`bridgeCallCount 173`）：回放 173 条桥接调用（169 成功、4 条未执行：`plugin:event|listen` ×3、`diagnose_task` ×1），`~/.hermes/kanban/` 4,688 个文件比对 `diff: []`（4,683 一致；`-shm` 只记不判；本次 0 条「新建 0 字节 `-wal`」占位记录——`readonly-check` 新增规则：SQLite 读打开原本无 `-wal` 的库可能建 0 字节 `-wal`，仅「新建且 0 字节」记而不判，非空/变化/删除仍算 diff）。

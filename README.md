@@ -67,7 +67,9 @@ open index.html
 |---|---|
 | 侧栏 + 壳内页 | 左侧栏 7 个入口（指挥中心 / 任务 / Agent / 待我处理 / 洞察 / 动态 / 设置），可收起（宽 <1280 自动收起，存本机 `fl.sidebar`）；默认落地指挥中心（存本机 `fl.page`），独立窗口强制任务页 |
 | 指挥中心 | 进度与计数卡、信号（阻塞 / 待审 / 卡死 / 告警）、分区块直达相应页面；`O` 切到「项目总览」范围（逐项目进度、读取失败原因） |
-| 待我处理 | 侧栏角标 + 跨看板列表（待审 / 阻塞 / 疑似卡死 / 僵尸认领，可筛选）；**本机模式**行内写动作：通过验收（`complete`）、打回（`reopen-review --reason`）、评论（`comment`）——走 Hermes 官方 CLI、二次确认、执行后回读状态核验；远程模式只读，点条目直达任务抽屉 |
+| 待我处理 | 侧栏角标 + 跨看板列表（待审 / 阻塞 / 疑似卡死 / 僵尸认领，可筛选）；**本机模式**行内写动作：通过验收（`complete`）、打回（`reopen-review --reason`）、改派（`reassign`，待审/阻塞行内）、评论（`comment`）、解阻塞（`unblock`）——走 Hermes 官方 CLI、二次确认、执行后回读核验；远程模式只读，点条目直达任务抽屉 |
+| 需求对话建卡 | 新建任务弹窗第三个页签「需求对话」：写需求 → 模型（`ai_summary`，只读问答）起草严格 JSON 提案 → 解析成可编辑表单（标题 / 说明 / 负责人），可写补充要求再改一版 → 点「确认创建」才走确定性 `create_task`；解析失败给兜底提示不建垃圾卡；未确认不写任何数据 |
+| 事件分页 | 抽屉「事件」页签默认只铺最新 200 条，更早的点「加载更早（已加载 X / 共 Y）」分批追加；数据仍由 `get_flow` 一次返回（后端游标分页未做） |
 | 关注 = 虚拟视图 | 任务页开关（`W` 切换）：只看已关注任务（内存 `st.watchOnly`，不写 `fl.v1`）；抽屉 `#dWatch` 关注 / 取消 |
 | 活动会话 | 工具栏 `#liveToggle` 开关，或 `L` 进 Agent 页「活动会话」页签 |
 | 只读查询台入口迁移 | 设置 → 高级 → 打开只读查询台（弹窗） |
@@ -149,7 +151,7 @@ PNG（`E`）、SVG（`⇧E`）、Markdown 快照（`⇧M`）、Mermaid（`.mmd`�
 
 | 路径 | 落点 |
 |---|---|
-| 新建任务（表单 / 自然语言 Agent）、新建项目、新建看板 | 本机 `hermes kanban create` / `hermes project create` / `hermes kanban boards create` |
+| 新建任务（表单 / 自然语言 Agent / 需求对话提案）、新建项目、新建看板 | 本机 `hermes kanban create` / `hermes project create` / `hermes kanban boards create`；需求对话的提案生成走 `ai_summary`（只读），确认后仍走 `create_task` |
 | 抽屉任务操作 7 项 | 本机 `hermes kanban` 的 `unblock` / `block` / `promote` / `reassign` / `set-model` / `edit` / `archive` |
 | 画布拖拽连边 / 删边 | 本机 `hermes kanban link` / `unlink` |
 | 告警 webhook 外发 | 仅向你配置的 webhook 地址 POST（地址存本机 `settings.json`，600 权限；不写日志、不出现在错误文案里） |

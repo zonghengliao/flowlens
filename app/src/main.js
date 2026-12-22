@@ -17,6 +17,7 @@ import { doctorDigest } from './digest.js';
 import { RULES_KEY, parseRules, upsertRule, removeRule, matchRules, ruleText } from './rules.js';
 import { collapseChain as foldChain, aggExpandIds } from './fold.js';
 import { bigBoardAgg, chunkList, EVENT_BATCH } from './perf.js';
+import { proposalPrompt, parseProposal, PROPOSAL_REQ_MAX } from './proposal.js';
 import { VIEWS_KEY, WATCH_KEY, parseViews, cleanView, viewSummary, watchKey, parseWatch, cleanWatch, flattenRows, searchRows, upsertWatch, removeWatch } from './views.js';
 import { buildTimeline, barPct } from './timeline.js';
 import { allBoardsRows, allBoardsHtml, boardDisplayName } from './allboards.js';
@@ -1958,31 +1959,50 @@ function evRowHtml(e) {
     '<span class="ets" title="' + abs(e.ts) + '">' + rel(e.ts) + '</span></div>';
 }
 let EV_TOK = 0;
+const EV = { task: '', list: [], shown: 0 };
+/* 事件分页：默认只铺最新一批，更早的按「加载更早」分批铺（不一次性把上千条塞进 DOM） */
 function tabEvents(n) {
   if (!n.events.length) return '<div class="empty">暂无事件</div>';
-  // 事件可能上千条：先给空容器，paintEvents 每帧渲染 ≤200 条（FlowLens-52）
-  return '<div id="evBox"></div>' + (n.events.length > EVENT_BATCH ? '<div class="evmore" id="evMore"></div>' : '');
+  if (EV.task !== n.id) { EV.task = n.id; EV.shown = 0; }
+  EV.list = n.events.slice().reverse();
+  EV.shown = EV.shown ? Math.min(EV.list.length, Math.max(EV.shown, EVENT_BATCH)) : Math.min(EVENT_BATCH, EV.list.length);
+  return '<div id="evBox"></div><div class="evmore" id="evMore"></div>';
 }
 function paintEvents(n) {
   const box = $('#evBox');
   if (!box) return;
   const tok = ++EV_TOK;
-  const evs = n.events.slice().reverse();
-  const chunks = chunkList(evs, EVENT_BATCH);
+  const rows = EV.list.slice(0, EV.shown);
+  const chunks = chunkList(rows, EVENT_BATCH);
   let i = 0;
-  const more = $('#evMore');
-  if (more) more.textContent = '已渲染 0 / ' + evs.length + ' 条…';
+  const paintMore = () => {
+    if (tok !== EV_TOK) return;
+    const m = $('#evMore');
+    if (!m) return;
+    if (EV.shown < EV.list.length) {
+      m.innerHTML = '<button type="button" class="btn" id="evMoreBtn">加载更早（已加载 ' + EV.shown + ' / 共 ' + EV.list.length + '）</button>';
+      const btn = $('#evMoreBtn');
+      if (btn) btn.addEventListener('click', () => {
+        EV.shown = Math.min(EV.list.length, EV.shown + EVENT_BATCH);
+        paintEvents(n);
+      });
+    } else {
+      m.textContent = EV.list.length > EVENT_BATCH ? '已加载 ' + EV.list.length + ' / 共 ' + EV.list.length + ' 条事件' : '共 ' + EV.list.length + ' 条事件';
+    }
+  };
+  let b = box;
+  let inserted = 0;
   const step = () => {
     if (tok !== EV_TOK) return;
-    const b = $('#evBox');
+    b = $('#evBox');
     if (!b) return;
-    if (chunks[i]) b.insertAdjacentHTML('beforeend', chunks[i].map(evRowHtml).join(''));
+    if (chunks[i]) { b.insertAdjacentHTML('beforeend', chunks[i].map(evRowHtml).join('')); inserted += chunks[i].length; }
     i++;
     const m = $('#evMore');
     if (i < chunks.length) {
-      if (m) m.textContent = '已渲染 ' + (i * EVENT_BATCH) + ' / ' + evs.length + ' 条…';
+      if (m) m.textContent = '已加载 ' + inserted + ' / 共 ' + EV.list.length + ' 条…';
       setTimeout(step, 0);
-    } else if (m) m.textContent = '共 ' + evs.length + ' 条事件';
+    } else paintMore();
   };
   step();
 }
@@ -2496,6 +2516,7 @@ function bind() {
   if (inbP) {
     inbP.addEventListener('click', inboxClick);
     inbP.addEventListener('input', inboxInput);
+    inbP.addEventListener('change', inboxInput);
     inbP.addEventListener('keydown', e => {
       if (!IB.act || IB.act.busy) return;
       if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); runInboxAct(); }
@@ -2537,8 +2558,15 @@ function bind() {
   $('#newMask .modal').addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); closeNewTask(); } });
   $('#newTaskTitle').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); submitNewTask(); } });
   $('#newTaskTitle').addEventListener('input', () => { const r = $('#newTaskRes'); if (r && !r.hidden) r.hidden = true; });
-  $('#newTabForm').addEventListener('click', () => { if (!newBusy) setNewMode('form'); });
-  $('#newTabAgent').addEventListener('click', () => { if (!newBusy) setNewMode('agent'); });
+  $('#newTabForm').addEventListener('click', () => { if (!newBusy && !REQ.busy) setNewMode('form'); });
+  $('#newTabAgent').addEventListener('click', () => { if (!newBusy && !REQ.busy) setNewMode('agent'); });
+  const tabReq = $('#newTabReq'); if (tabReq) tabReq.addEventListener('click', () => { if (!newBusy && !REQ.busy) setNewMode('req'); });
+  const reqGen = $('#newReqGen'); if (reqGen) reqGen.addEventListener('click', () => generateProposal(''));
+  const reqAgain = $('#newReqAgain'); if (reqAgain) reqAgain.addEventListener('click', () => {
+    const fb = ($('#newReqMore') || {}).value || '';
+    if (!String(fb).trim()) { reqRes('bad', '先写一句补充要求，再点「按补充修改再生成」'); return; }
+    generateProposal(String(fb));
+  });
   $('#newAgentText').addEventListener('input', () => { const r = $('#newTaskRes'); if (r && !r.hidden) r.hidden = true; });
   $('#newTaskAssignee').addEventListener('change', updateAgentCtx);
   $('#newTaskProject').addEventListener('input', updateAgentCtx);
@@ -3402,25 +3430,27 @@ const KNOWN_ASSIGNEES = ['laoliu', 'manong', 'architect', 'backend-developer', '
 let newBusy = false;
 let newMode = 'form';
 let modelsLoaded = false;
-function goLabel() { return newMode === 'agent' ? '交给 Hermes 创建' : '创建任务'; }
+let REQ = { prev: null, busy: false };
+function goLabel() { return newMode === 'agent' ? '交给 Hermes 创建' : newMode === 'req' ? '确认创建' : '创建任务'; }
 function setNewMode(m) {
-  newMode = m === 'agent' ? 'agent' : 'form';
-  try { localStorage.setItem('fl.newmode', newMode); } catch (e) {}
-  const isA = newMode === 'agent';
-  $('#newTabForm').classList.toggle('on', !isA);
+  newMode = m === 'agent' ? 'agent' : m === 'req' ? 'req' : 'form';
+  if (newMode !== 'req') { try { localStorage.setItem('fl.newmode', newMode); } catch (e) {} }
+  const isA = newMode === 'agent', isR = newMode === 'req';
+  $('#newTabForm').classList.toggle('on', newMode === 'form');
   $('#newTabAgent').classList.toggle('on', isA);
-  $('#newPaneForm').hidden = isA;
+  const tabR = $('#newTabReq'); if (tabR) tabR.classList.toggle('on', isR);
+  $('#newPaneForm').hidden = newMode !== 'form';
   $('#newPaneAgent').hidden = !isA;
+  const paneR = $('#newPaneReq'); if (paneR) paneR.hidden = !isR;
   const c = $('#newAgentCtx'); if (c) c.hidden = !isA;
-  $('#newModeHint').textContent = isA ? 'Hermes Agent 先理解再建卡（几秒到几十秒）' : '字段精确、毫秒级';
+  $('#newModeHint').textContent = isA ? 'Hermes Agent 先理解再建卡（几秒到几十秒）' : isR ? '先出提案，改到满意再确认创建' : '字段精确、毫秒级';
   const go = $('#newTaskGo'); go.textContent = goLabel();
   const r = $('#newTaskRes'); if (r) { r.hidden = true; r.textContent = ''; r.className = 'testres'; }
+  const rr = $('#newReqRes'); if (rr) { rr.hidden = true; rr.textContent = ''; rr.className = 'testres'; }
   loadModelChoices();
-  if (isA) {
-    setTimeout(() => { const t = $('#newAgentText'); if (t) t.focus(); }, 40);
-  } else {
-    setTimeout(() => { const t = $('#newTaskTitle'); if (t) t.focus(); }, 40);
-  }
+  if (isA) setTimeout(() => { const t = $('#newAgentText'); if (t) t.focus(); }, 40);
+  else if (isR) setTimeout(() => { const t = $('#newReqText'); if (t) t.focus(); }, 40);
+  else setTimeout(() => { const t = $('#newTaskTitle'); if (t) t.focus(); }, 40);
 }
 function projectMatch(text) {
   const t = (text || '').trim().toLowerCase();
@@ -3457,9 +3487,10 @@ async function resolveProjectInput() {
 async function loadModelChoices(force) {
   if (!isTauri) return;
   const agent = $('#newAgentModel'), form = $('#newTaskModel');
+  const req = $('#newReqModel');
   if (!agent) return;
   if (modelsLoaded && !force && agent.options.length && (!form || form.options.length > 1)) return;
-  const keepA = agent.value, keepF = form ? form.value : '';
+  const keepA = agent.value, keepF = form ? form.value : '', keepR = req ? req.value : '';
   try {
     const list = await invoke('list_models');
     if (!list || !list.length) {
@@ -3475,10 +3506,16 @@ async function loadModelChoices(force) {
       form.innerHTML = '<option value="">不固定（按负责人默认模型执行）</option>' + opts;
       form.value = [...form.options].some(o => o.value === keepF) ? keepF : '';
     }
+    if (req) {
+      req.innerHTML = opts;
+      const pickR = [...req.options].find(o => o.value === keepR) || req.options[0];
+      if (pickR) req.value = pickR.value;
+    }
     modelsLoaded = true;
   } catch (e) {
     agent.innerHTML = '<option value="">读取模型失败</option>';
     if (form) form.innerHTML = '<option value="">不固定（按负责人默认模型执行）</option>';
+    if (req) req.innerHTML = '<option value="">读取模型失败</option>';
     const r = $('#newTaskRes'); if (r && newMode === 'agent') { r.hidden = false; r.className = 'testres bad'; r.textContent = '读取模型列表失败：' + msgOf(e); }
   }
 }
@@ -3492,6 +3529,14 @@ function openNewTask() {
   const cur = selA.value;
   selA.innerHTML = '<option value="">不指派（稍后分配）</option>' + [...seen].sort().map(a => '<option value="' + esc(a) + '">' + esc(a) + '</option>').join('');
   selA.value = seen.has(cur) ? cur : '';
+  const prA = $('#prAssignee');
+  if (prA) { prA.innerHTML = selA.innerHTML; prA.value = ''; }
+  const reqT = $('#newReqText'); if (reqT) reqT.value = '';
+  const reqM = $('#newReqMore'); if (reqM) reqM.value = '';
+  const reqP = $('#newReqProp'); if (reqP) reqP.hidden = true;
+  const reqW = $('#newReqWhy'); if (reqW) { reqW.hidden = true; reqW.textContent = ''; }
+  const reqR = $('#newReqRes'); if (reqR) { reqR.hidden = true; reqR.textContent = ''; reqR.className = 'testres'; }
+  REQ.prev = null;
   const ps = projects || [];
   fillProjectList();
   const curP = ps.find(p => p.id === st.project);
@@ -3529,6 +3574,7 @@ async function submitNewTask() {
   const res = $('#newTaskRes');
   const show = (cls, text) => { res.hidden = false; res.className = 'testres ' + cls; res.textContent = text; };
   if (newMode === 'agent') return submitAgentTask(show);
+  if (newMode === 'req') return submitReqTask(show);
   const title = $('#newTaskTitle').value.trim();
   if (!title) { show('bad', '标题不能为空'); $('#newTaskTitle').focus(); return; }
   const body = $('#newTaskBody').value.trim();
@@ -3577,6 +3623,79 @@ async function submitAgentTask(show) {
     const secs = (r.elapsedMs / 1000).toFixed(1);
     const extra = [r.model, secs + ' 秒', r.totalTokens ? (Math.round(r.totalTokens / 100) / 10) + 'K tokens' : null].filter(Boolean).join(' · ');
     show('ok', '✓ 已创建 ' + r.id + ' · ' + (r.title || '') + ' · 状态 ' + r.status + (r.assignee ? ' · 负责人 ' + r.assignee : '') + (rp.created ? ' · 已新建项目「' + rp.name + '」' : '') + '（' + extra + '）');
+    newBusy = false; go.disabled = false; go.textContent = goLabel();
+    toast('已创建任务 ' + r.id);
+    await refreshAndJump(r.id);
+  } catch (e) {
+    newBusy = false; go.disabled = false; go.textContent = goLabel();
+    show('bad', '创建失败：' + msgOf(e));
+  }
+}
+function reqRes(cls, text) {
+  const r = $('#newReqRes'); if (!r) return;
+  r.hidden = false; r.className = 'testres ' + (cls || ''); r.textContent = text;
+}
+/* 需求对话：让模型起草可编辑提案（只读提示词 → ai_summary，不写库） */
+async function generateProposal(feedback) {
+  if (!isTauri || REQ.busy || newBusy) return;
+  const ta = $('#newReqText');
+  const base = (ta && ta.value || '').trim();
+  if (!base) { reqRes('bad', '需求描述不能为空：先写一句要做什么'); if (ta) ta.focus(); return; }
+  if (base.length > PROPOSAL_REQ_MAX) { reqRes('bad', '需求描述太长（最多 ' + PROPOSAL_REQ_MAX + ' 字）'); return; }
+  const fb = String(feedback || '').trim().slice(0, 1000);
+  const reqText = fb ? base + '\n补充要求：' + fb : base;
+  const sel = $('#newReqModel');
+  const val = (sel && sel.value) || '';
+  const k = val.indexOf('\u0001');
+  const provider = k > 0 ? val.slice(0, k) : null;
+  const model = k > 0 ? val.slice(k + 1) : null;
+  const roster = [...$('#newTaskAssignee').options].map(o => o.value).filter(Boolean);
+  const projRaw = (($('#newTaskProject') || {}).value || '').trim();
+  const pm = projRaw ? projectMatch(projRaw) : null;
+  const prompt = proposalPrompt({ req: reqText, prev: REQ.prev, assignees: roster, board: st.board, project: pm ? (pm.name || pm.slug || pm.id) : projRaw });
+  REQ.busy = true;
+  const b1 = $('#newReqGen'), b2 = $('#newReqAgain');
+  if (b1) b1.disabled = true;
+  if (b2) b2.disabled = true;
+  reqRes('', '模型起草提案中…（不写库）');
+  try {
+    const txt = await invoke('ai_summary', { prompt, model, provider });
+    const pr = parseProposal(txt, roster);
+    if (!pr.ok) { reqRes('bad', pr.error); return; }
+    REQ.prev = pr.prop;
+    $('#prTitle').value = pr.prop.title;
+    $('#prBody').value = pr.prop.body;
+    const prA = $('#prAssignee');
+    if (prA) prA.value = pr.prop.assignee || (($('#newTaskAssignee') || {}).value || '');
+    const why = $('#newReqWhy');
+    if (why) { why.hidden = !pr.prop.rationale; why.textContent = pr.prop.rationale ? '模型理由：' + pr.prop.rationale : ''; }
+    const box = $('#newReqProp'); if (box) box.hidden = false;
+    const rr = $('#newReqRes'); if (rr) rr.hidden = true;
+    const more = $('#newReqMore'); if (more) more.value = '';
+  } catch (e) {
+    reqRes('bad', '生成提案失败：' + msgOf(e));
+  } finally {
+    REQ.busy = false;
+    if (b1) b1.disabled = false;
+    if (b2) b2.disabled = false;
+  }
+}
+/* 确认创建：只读提案表单当前值（用户改过的），走确定性 create_task */
+async function submitReqTask(show) {
+  const box = $('#newReqProp');
+  if (!box || box.hidden) { show('bad', '先生成一份提案，再点「确认创建」'); return; }
+  const title = (($('#prTitle') || {}).value || '').trim();
+  if (!title) { show('bad', '提案标题不能为空'); const t = $('#prTitle'); if (t) t.focus(); return; }
+  const body = ((($('#prBody') || {}).value) || '').trim();
+  const prA = $('#prAssignee');
+  const assignee = (prA && prA.value) || ($('#newTaskAssignee').value || null);
+  newBusy = true;
+  const go = $('#newTaskGo'); go.disabled = true; go.textContent = '创建中…';
+  $('#newTaskRes').hidden = true;
+  try {
+    const rp = await resolveProjectInput();
+    const r = await invoke('create_task', { board: st.board, title, body: body || null, assignee, project: rp.id, model: null, provider: null });
+    show('ok', '✓ 已创建 ' + r.id + ' · ' + (r.title || title) + ' · 状态 ' + r.status + (r.assignee ? ' · 负责人 ' + r.assignee : '') + (rp.created ? ' · 已新建项目「' + rp.name + '」' : ''));
     newBusy = false; go.disabled = false; go.textContent = goLabel();
     toast('已创建任务 ' + r.id);
     await refreshAndJump(r.id);
@@ -4632,9 +4751,11 @@ function ibItemHtml(it) {
     if (it.kind === 'review') {
       acts.push('<button type="button" class="ibbtn pri" data-ia="complete" data-id="' + esc(it.id) + '">通过</button>');
       acts.push('<button type="button" class="ibbtn" data-ia="request_changes" data-id="' + esc(it.id) + '">打回</button>');
+      acts.push('<button type="button" class="ibbtn" data-ia="reassign" data-id="' + esc(it.id) + '">改派</button>');
       acts.push('<button type="button" class="ibbtn" data-ia="comment" data-id="' + esc(it.id) + '">评论</button>');
     } else if (it.kind === 'blocked') {
       acts.push('<button type="button" class="ibbtn pri" data-ia="unblock" data-id="' + esc(it.id) + '">解阻塞</button>');
+      acts.push('<button type="button" class="ibbtn" data-ia="reassign" data-id="' + esc(it.id) + '">改派</button>');
     }
   }
   acts.push('<button type="button" class="ibbtn" data-ia="open" data-id="' + esc(it.id) + '">打开 →</button>');
@@ -4668,6 +4789,11 @@ function ibActFormHtml() {
     fields = '<label class="ibf"><span>评论内容（必填）</span><textarea id="ibReason" data-ibf="text" rows="2" maxlength="500" placeholder="例如：看过了，注意边界条件">' + esc(d.text || '') + '</textarea></label>';
   } else if (a.action === 'unblock') {
     fields = '<label class="ibf"><span>解阻塞说明（可选）</span><input id="ibReason" data-ibf="reason" type="text" maxlength="200" placeholder="例如：前置依赖已完成" value="' + esc(d.reason || '') + '" autocomplete="off"></label>';
+  } else if (a.action === 'reassign') {
+    const opts = assigneeChoices(KNOWN_ASSIGNEES, a.item.assignee || '').map(o =>
+      '<option value="' + esc(o.value) + '"' + (String(d.to || '') === o.value ? ' selected' : '') + '>' + esc(o.label) + '</option>').join('');
+    fields = '<label class="ibf"><span>改派给（必选）</span><select id="ibTo" data-ibf="to"><option value="">请选择负责人</option>' + opts + '</select></label>' +
+      '<label class="ibf"><span>改派原因（可选）</span><input id="ibReason" data-ibf="reason" type="text" maxlength="200" placeholder="例如：换更有空的负责人跟进" value="' + esc(d.reason || '') + '" autocomplete="off"></label>';
   }
   const res = a.result;
   const line = res
@@ -4707,7 +4833,7 @@ function renderInboxLocal() {
   el.innerHTML = '<div class="inbox-wrap"><h2>待我处理</h2>' +
     '<div class="inbox-note">跨 ' + ((IB.data && IB.data.boards) || 0) + ' 个看板扫描：待审 ' + counts.review + ' · 阻塞 ' + counts.blocked +
     ' · 疑似卡死 ' + counts.stalled + ' · 僵尸认领 ' + counts.orphan + '（不含「偏慢」提示）' +
-    (IB.at ? ' · 扫描于 ' + rel(IB.at) : '') + '<br>写动作（通过验收 / 打回 / 评论 / 解阻塞）只在本机模式出现，走官方 CLI 并回读核验；跨看板打开任务会切到对应看板。</div>' +
+    (IB.at ? ' · 扫描于 ' + rel(IB.at) : '') + '<br>写动作（通过验收 / 打回 / 改派 / 评论 / 解阻塞）只在本机模式出现，走官方 CLI 并回读核验；跨看板打开任务会切到对应看板。</div>' +
     chips + (IB.act ? ibActFormHtml() : '') +
     '<div class="inbox-list">' + body + '</div>' + errs + '</div>';
 }
@@ -4857,13 +4983,22 @@ async function runInboxAct() {
   } catch (e) {
     a.busy = false; a.err = msgOf(e); renderInbox(); return;
   }
-  let status = '', readErr = '';
+  let status = '', readErr = '', gotAssignee = '', readOk = false;
   try {
     const d = await invoke('get_flow', { board: a.item.board, project: a.item.project || st.project });
     const n = (d.nodes || []).find(x => x.id === a.item.id);
     status = n ? n.status : '';
+    gotAssignee = n ? String(n.assignee || '') : '';
+    readOk = true;
   } catch (e) { readErr = msgOf(e); }
-  const ver = verifyAfter(a.action, status);
+  let ver = verifyAfter(a.action, status);
+  if (a.action === 'reassign' && readOk) {
+    const want = v.payload && v.payload.to ? String(v.payload.to) : '';
+    if (want) {
+      const exp = want === 'none' ? '' : want;
+      ver = { ok: gotAssignee === exp, expect: exp ? '负责人 ' + exp : '未指派' };
+    }
+  }
   let text = actionDoneText(a.action, out);
   let ok = true;
   if (readErr) { text += '；回读核验失败：' + readErr; ok = false; }

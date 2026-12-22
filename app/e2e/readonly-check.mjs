@@ -146,10 +146,14 @@ bridge.kill();
 const after = snap(home);
 const files = [...new Set([...Object.keys(before), ...Object.keys(after)])].sort();
 /* SQLite 的 -shm 是共享内存读缓存（不承载业务数据，只随读连接刷新索引），
-   业务写入一定会落到 kanban.db 或其 -wal：这两者要求逐字节一致，-shm 只记不判。 */
+   业务写入一定会落到 kanban.db 或其 -wal：这两者要求逐字节一致，-shm 只记不判。
+   另外：读打开一个原本没有 -wal 的 WAL 库时，SQLite 可能建出 0 字节的 -wal 占位文件
+   （不含任何页/数据）；只对「新建且 0 字节」的 -wal 记而不判，非空/变化/删除仍算 diff。 */
 const isSharedMem = (f) => f.endsWith('-shm');
+const isEmptyWalCreated = (f, a, b) => f.endsWith('-wal') && !a && !!b && b.size === 0;
 const diff = [];
 const ignored = [];
+const ignoredWal = [];
 for (const f of files) {
   const a = before[f];
   const b = after[f];
@@ -157,6 +161,7 @@ for (const f of files) {
     ignored.push({ file: f, sizeSame: !!a && !!b && a.size === b.size, shaSame: !!a && !!b && a.sha === b.sha });
     continue;
   }
+  if (isEmptyWalCreated(f, a, b)) { ignoredWal.push({ file: f, kind: 'created-empty-wal', after: b }); continue; }
   if (!a) diff.push({ file: f, kind: 'created', after: b });
   else if (!b) diff.push({ file: f, kind: 'deleted', before: a });
   else if (a.size !== b.size || a.mtimeMs !== b.mtimeMs || a.sha !== b.sha) diff.push({ file: f, kind: 'changed', before: a, after: b });
@@ -169,8 +174,9 @@ const summary = {
   callsErr: errs.length,
   errSample: errs.slice(0, 5),
   files: files.length,
-  unchanged: files.length - diff.length - ignored.length,
+  unchanged: files.length - diff.length - ignored.length - ignoredWal.length,
   ignoredSharedMem: ignored,
+  ignoredEmptyWal: ignoredWal,
   diff,
 };
 console.log(JSON.stringify(summary, null, 1));
