@@ -4577,6 +4577,16 @@ function cmdTile(label, value, small, cls, attrs, dotVar) {
     '<label>' + dot + esc(label) + '</label><b>' + esc(value) + '</b><small>' + esc(small || '') + '</small></button>';
 }
 
+function cmdKpi(label, value, small, cls, attrs, extra) {
+  const a = attrs || '';
+  const inner = '<span class="cmd-kpi-l">' + esc(label) + '</span>' +
+    '<span class="cmd-kpi-v">' + esc(value) + '</span>' + (extra || '') +
+    '<span class="cmd-kpi-s">' + esc(small || '') + '</span>';
+  return a
+    ? '<button type="button" class="cmd-kpi ' + (cls || '') + '" ' + a + '>' + inner + '</button>'
+    : '<div class="cmd-kpi static ' + (cls || '') + '">' + inner + '</div>';
+}
+
 function cmdProjectHtml(m) {
   const I = m;
   const evTone = e => e.tone || (e.kind === 'blocked' ? 'bad' : (e.kind === 'done' ? 'ok' : ''));
@@ -4609,8 +4619,21 @@ function cmdProjectHtml(m) {
   }).join('') : '<div class="cmd-empty">当前项目还没有事件</div>';
   const alertsLine = m.alerts.unread ? ' · 未读提醒 ' + m.alerts.unread : '';
   const cost = m.hasCost ? '¥' + Number(m.costUsd).toFixed(2) : '—';
+  const done7 = m.daily.reduce((a, x) => a + (x.done || 0), 0);
+  const kpis = '<div class="cmd-kpis">' +
+    cmdKpi('完成进度', m.pct + '%', m.done + ' / ' + m.total + ' 已完成', 'ok', '',
+      '<span class="cmd-kpi-bar"><i style="width:' + Math.max(0, Math.min(100, m.pct)) + '%"></i></span>') +
+    cmdKpi('正在运行', String(m.runningCount), m.live.count ? m.live.count + ' 个会话活跃' : '无活跃会话', 'run',
+      'data-cmd="page" data-page="agents"') +
+    cmdKpi('待我处理', String(m.pendingCount), '待审 ' + m.reviewCount + ' · 阻塞 ' + m.blockedCount + (m.alerts.unread ? ' · 未读 ' + m.alerts.unread : ''), 'pend',
+      'data-cmd="page" data-page="inbox"') +
+    cmdKpi('近 7 天完成', String(done7), '日均 ' + (done7 / 7).toFixed(1) + ' 个', 'ok',
+      'data-cmd="page" data-page="insights"') +
+    cmdKpi('累计成本', cost, m.hasCost ? m.usageTasks + ' 个任务有用量' : '暂无 usage 数据', 'cost',
+      'data-cmd="page" data-page="insights"') +
+    '</div>';
 
-  return '' +
+  return kpis +
     '<div class="cmd-grid">' +
       '<section class="cmd-card"><div class="cmd-card-h"><h3>当前运行</h3><span><em>' + (m.live.count ? m.live.count + ' 个会话' : m.runningCount + ' 个任务') + '</em> <button class="cmd-link" data-cmd="page" data-page="agents" data-tab="live">全部会话 →</button></span></div>' +
         '<div>' + runHtml + '</div>' +
@@ -4668,7 +4691,9 @@ function renderCommandCenter(forcePort) {
   const el = $('#pageCommand');
   if (!el) return;
   if (!D) {
-    el.innerHTML = '<div class="cmd-wrap"><div class="cmd-head"><div><h2>指挥中心</h2><div class="cmd-sub">正在读取看板数据…</div></div></div>' +
+    el.innerHTML = '<div class="cmd-wrap"><div class="cmd-hero cmd-head"><div class="cmd-hero-main">' +
+      '<div class="cmd-eyebrow"><span class="cmd-live-dot"></span>COMMAND DECK<span class="cmd-eyebrow-sep">·</span>只读监控</div>' +
+      '<h2>指挥中心</h2><div class="cmd-sub"><span>正在读取看板数据…</span></div></div></div>' +
       '<div class="cmd-card"><div class="cmd-empty">数据加载后这里会显示当前项目的进度、运行中任务、待处理与最近动态。</div></div></div>';
     return;
   }
@@ -4677,7 +4702,16 @@ function renderCommandCenter(forcePort) {
   const U = aggregateUsage(D.nodes || []);
   const cost = sumCostUsd(D.nodes || []);
   const m = buildDashboard(D, LIVE, ALERTS, now, { avgDurMs: I.avgDur, costUsd: cost.total, hasCost: cost.has, usageTasks: U.total.tasks, unread: alertUnread });
-  const header = '<div class="cmd-head"><div><h2>指挥中心</h2><div class="cmd-sub">' + esc((st.board || '') + ' / ' + m.project) + ' · ' + esc(m.total + ' 个任务 · 完成 ' + m.pct + '%') + ' · 刷新间隔 ' + esc(pollLabel(st.pollMs)) + (lastSyncAt ? ' · 更新于 ' + esc(rel(lastSyncAt)) : '') + '</div></div>' +
+  const header = '<div class="cmd-hero cmd-head">' +
+    '<div class="cmd-hero-main">' +
+      '<div class="cmd-eyebrow"><span class="cmd-live-dot"></span>COMMAND DECK<span class="cmd-eyebrow-sep">·</span>只读监控</div>' +
+      '<h2>指挥中心</h2>' +
+      '<div class="cmd-sub"><span class="cmd-chip">看板 ' + esc(st.board || '') + '</span><span class="cmd-chip">' + esc(m.project || '') + '</span>' +
+        '<span>' + esc(m.total + ' 个任务 · 完成 ' + m.pct + '%') + '</span><span class="cmd-sep">·</span>' +
+        '<span>刷新间隔 ' + esc(pollLabel(st.pollMs)) + '</span>' +
+        (lastSyncAt ? '<span class="cmd-sep">·</span><span>更新于 ' + esc(rel(lastSyncAt)) + '</span>' : '') +
+      '</div>' +
+    '</div>' +
     '<div class="cmd-actions"><div class="cmd-seg" role="group" aria-label="指挥中心范围">' +
       '<button type="button" class="' + (cmdScope === 'project' ? 'on' : '') + '" data-cmd="scope" data-scope="project">当前项目</button>' +
       '<button type="button" class="' + (cmdScope === 'portfolio' ? 'on' : '') + '" data-cmd="scope" data-scope="portfolio">项目总览</button></div>' +
