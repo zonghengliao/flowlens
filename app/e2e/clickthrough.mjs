@@ -512,6 +512,14 @@ await step('项目体检：关闭', async () => {
 await step('动态与提醒：搜索 + 类型筛选', async () => {
   await click('#alertBtn');
   await page.waitForSelector('#alertMask:not([hidden])', { timeout: 5000 });
+  const bgOnActivity = await page.evaluate(() => {
+    const bg = document.getElementById('siteBgfx');
+    const modal = document.querySelector('#alertMask .modal.alerts');
+    return { bgDisplay: bg ? getComputedStyle(bg).display : 'missing', modalBg: modal ? getComputedStyle(modal).backgroundColor : 'missing' };
+  });
+  if (bgOnActivity.bgDisplay !== 'none' || bgOnActivity.modalBg === 'rgba(0, 0, 0, 0)') {
+    throw new Error('动态页不应显示全站背景或透底：' + JSON.stringify(bgOnActivity));
+  }
   const body0 = await text('#alertBody');
   const kinds = await page.locator('#alertKind option').count();
   const hasRows = await page.locator('#alertBody .arow').count();
@@ -553,7 +561,9 @@ await step('动态与提醒：规则命中历史（FlowLens-51）', async () => 
 await step('动态与提醒：关闭', async () => {
   await click('#alertX');
   await page.waitForSelector('#alertMask', { state: 'hidden', timeout: 5000 });
-  return { closed: true };
+  const bgBack = await page.evaluate(() => getComputedStyle(document.getElementById('siteBgfx')).display);
+  if (bgBack === 'none') throw new Error('关闭动态页后全站背景没有恢复');
+  return { closed: true, bgBack };
 });
 
 await step('关注视图（虚拟视图）：抽屉关注一个任务 → 只看它 → 退出恢复', async () => {

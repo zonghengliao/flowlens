@@ -310,6 +310,8 @@ html[data-theme="dark"] .page-shell .btn.primary,html[data-theme="dark"] .inbox-
 .agent-page{background:transparent}
 .modal-mask.page-shell{background:transparent}
 .page-shell > .modal{background:transparent}
+/* 动态页保持纯色底，不铺全站背景（也省掉不可见的绘制） */
+body[data-page="activity"] #siteBgfx{display:none}
 @media (prefers-reduced-motion:reduce){#siteBgfx canvas{display:none}}
 
 /* ---------- 现在该做什么（调度建议） ---------- */
