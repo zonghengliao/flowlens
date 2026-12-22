@@ -194,10 +194,10 @@ PNG（`E`）、SVG（`⇧E`）、Markdown 快照（`⇧M`）、Mermaid（`.mmd`�
 ## 质量与测试
 
 - `app/src-tauri/tests/probe_fixture.rs` 在临时目录里搭一棵脱敏的 Hermes 数据树（看板库 + projects.db + state.db），经 `FLOWLENS_HOME` 驱动 `flowlens-probe` 做端到端断言（流程拓扑、边界/孤儿节点、执行流、活动会话、指纹、只读不落盘）。不依赖本机任何真实数据。
-- 单元测试基线（2026-12-22 实测）：前端 `cd app && pnpm test:js`（= `node --test tests/*.test.mjs`）→ **383 passed / 0 failed**；Rust `cd app/src-tauri && cargo fmt --check && cargo test` → **185 passed / 0 failed / 3 ignored**（+ `tests/probe_fixture.rs` 6 例集成断言全过）。
-- **逐页点击走查**：`cd app && node e2e/clickthrough.mjs --out <输出目录>`（需要本机 Chrome；可选 `FLOWLENS_PW` 指定 playwright 路径）——起本地静态服务指向 `app/dist`，起只读桥 `flowlens-bridge`（`app/src-tauri/src/bin/bridge.rs`，同名同参只读命令，写命令一律返回错误，窗口 / 托盘副作用为空桩）替前端 `invoke` 供真实本机看板数据，在 headless Chrome 里跑 51 步逐页点击，逐步记耗时 / 信息 / 错误，产出 `report.json` 与截图；全程不写任何看板数据。
+- 单元测试基线（2026-12-23 实测）：前端 `cd app && pnpm test:js`（= `node --test tests/*.test.mjs`）→ **443 passed / 0 failed**；Rust `cd app/src-tauri && cargo fmt --check && cargo test --lib` → **206 passed / 0 failed / 3 ignored**（+ `tests/probe_fixture.rs` 6 例集成断言全过）。
+- **逐页点击走查**：`cd app && node e2e/clickthrough.mjs --out <输出目录>`（需要本机 Chrome；可选 `FLOWLENS_PW` 指定 playwright 路径）——起本地静态服务指向 `app/dist`，起只读桥 `flowlens-bridge`（`app/src-tauri/src/bin/bridge.rs`，同名同参只读命令，写命令一律返回错误，窗口 / 托盘副作用为空桩）替前端 `invoke` 供真实本机看板数据，在 headless Chrome 里跑 63 步逐页点击，逐步记耗时 / 信息 / 错误，产出 `report.json` 与截图；全程不写任何看板数据。CI 用 `e2e/seed-smoke.mjs` 在临时种子 HERMES_HOME 上跑 8 步可重复冒烟。
+- GitHub Actions：前端构建、macOS / Ubuntu / Windows 三平台 `cargo test`、`cargo fmt --check`、Linux `cargo clippy --lib --bins -- -D warnings`、种子 e2e（`e2e-seed`）。
 - **静态防回归**：`app/tests/imports.test.mjs` 校验 `main.js` 从本地 `./*.js` 导入的名字必须在该模块里有 `export`，且模块导出了而 `main.js` 在用却没 import 的名字也会报错（`cleanUiPrefs` 漏 import 这类构建期不报、运行期才炸的问题不再复发）。
-- GitHub Actions：前端构建 + macOS / Ubuntu / Windows 三平台 `cargo test --release --locked` + `cargo fmt --check`。
 - 安全口径见 [SECURITY.md](SECURITY.md)：默认只读、无遥测、写入仅本机模式、令牌只落本机 600 权限文件（macOS 走 Keychain）。
 
 ## 参与贡献
