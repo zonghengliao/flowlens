@@ -350,7 +350,7 @@ test('回归：筛选条与保存视图接线（筛选按钮/弹层/四控件/�
   assert.ok(html.includes('<select id="fFailures"><option value="">全部</option><option value="gt0">&gt; 0</option><option value="ge2">≥ 2</option></select>'));
   // 纯函数在 main.js 里真的用上了
   assert.ok(js.includes("} from './filters.js';"), 'main.js 未引入 filters.js');
-  assert.ok(js.includes('return applyFilters(D.nodes, st.filter, Date.now()).filter(n => !st.hidden.has(n.status));'), '画布/时间线未走 filteredNodes');
+  assert.ok(js.includes('return applyFilters(D.nodes, st.filter, Date.now())') && js.includes('!st.watchOnly || isWatched(st.board, st.project, n.id)'), '画布/时间线未走 filteredNodes（含关注虚拟视图）');
   assert.equal((js.match(/const vis = filteredNodes\(\);/g) || []).length, 2, 'relayout 与 renderTimeline 都应使用 filteredNodes');
   for (const w of ['filterBtn', 'filterClear', 'filterReset', 'filterDone', 'fAssignee', 'fPriority', 'fDays', 'fFailures']) {
     assert.ok(js.includes("#" + w + "'"), 'main.js 未绑定 #' + w);
@@ -961,7 +961,7 @@ test('回归：刷新频率控制接线（fl.poll / 统一调度器 / 顶栏刷�
   assert.ok(js.includes('poller.configure(st.pollMs, { refresh: false })'), 'boot 时按 st.pollMs 起步（0=暂停不排定时器）');
   assert.ok(js.includes('poller.configure(next, { refresh:'), '改间隔 / 恢复立即重排定时器并刷一次');
   assert.ok(js.includes('setInterval(tick, 1000)'), '本地时钟仍 1s（暂停后也能看出数据是哪一刻的）');
-  assert.ok(js.includes('if (!isPollPaused(st.pollMs)) { poll(true); pollLive(); pollStall(true); pollLogs(); }'), '暂停时窗口回焦不抢跑（含卡死雷达 / 日志增量尾读）');
+  assert.ok(js.includes('if (isPollPaused(st.pollMs)) return;') && js.includes("if (currentPage === 'tasks') { poll(true); pollLive(); pollStall(true); pollLogs(); }") && js.includes("if (currentPage === 'command') { poll(true); pollLive(); }"), '暂停时窗口回焦不抢跑，且只轮询当前页面需要的数据');
   assert.ok(js.includes("invoke('flow_rev'") && js.includes('async function poll(force)') && js.includes('async function refreshNow()'),
     '立即刷新强制走 flow_rev → get_flow，且不影响自动刷新频率');
   assert.ok(js.includes("$('#pollBtn')") && js.includes("$('#refreshBtn')"), '顶栏刷新控件都已绑定事件');

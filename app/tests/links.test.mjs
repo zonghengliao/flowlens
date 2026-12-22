@@ -199,7 +199,7 @@ test('main.js 接线：连接点起手 / 临时虚线 / 校验 / 确认弹层 / 
   assert.ok(js.includes("canvas.addEventListener('pointerdown'"));
   /* 切换看板 / 清空看板时把拖拽与弹层收掉 */
   assert.ok(js.includes('cancelLink(); hideLkPop();'));
-  assert.ok(js.includes("if (LKC) closeLkPop(); else if (!$('#palMask').hidden)"), 'Esc 先关依赖确认弹层');
+  assert.ok(js.includes('if (LKC) closeLkPop();') && js.includes("else if (!$('#palMask').hidden) closePalette();"), 'Esc 先关依赖确认弹层');
 });
 
 test('index.html / styles.css：临时虚线层、确认弹层、连接点与 × 的样式都在', () => {

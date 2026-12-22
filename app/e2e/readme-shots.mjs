@@ -162,6 +162,47 @@ const stateDb = path.join(PROF_DIR, 'state.db');
   db.close();
 }
 
+/* Agent 架构页演示：虚构的团队名册（profile.yaml）+ backend-developer 的在岗会话与命令流 */
+{
+  const roster = [
+    ['manong', '开发团队总管：统筹开发任务', '开发团队'],
+    ['architect', '系统架构师：方案设计与评审', '开发团队'],
+    ['backend-developer', '后端开发工程师：服务端开发', '开发团队'],
+    ['frontend-developer', '前端开发工程师：界面开发', '开发团队'],
+    ['test-enginner', '测试工程师：回归与自动化', '开发团队'],
+    ['jiucai', '股票团队总管：研究统筹', '股票团队'],
+    ['bull', '多头研究员：看多逻辑与估值', '股票团队'],
+    ['chief-writer', '写作团队总管：小说与公文', '写作团队'],
+  ];
+  for (const [name, desc, group] of roster) {
+    const dir = path.join(DEMO_HOME, 'profiles', name);
+    await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, 'profile.yaml'), `description: "${desc}"\ngroup: "${group}"\n`);
+  }
+  const bdir = path.join(DEMO_HOME, 'profiles/backend-developer');
+  const bdb = new DatabaseSync(path.join(bdir, 'state.db'));
+  bdb.exec(`
+    CREATE TABLE sessions(
+      id TEXT PRIMARY KEY, title TEXT, source TEXT, model TEXT, started_at REAL,
+      last_activity_at REAL, last_activity_description TEXT, end_reason TEXT);
+    CREATE TABLE session_admissions(
+      seq INTEGER PRIMARY KEY, status TEXT NOT NULL, outcome TEXT, target_session_id TEXT NOT NULL);
+    CREATE TABLE messages(
+      id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, role TEXT NOT NULL,
+      tool_name TEXT, tool_call_id TEXT, content TEXT, tool_calls TEXT,
+      timestamp REAL NOT NULL, active INTEGER NOT NULL DEFAULT 1);
+  `);
+  bdb.prepare(`INSERT INTO sessions VALUES(?,?,?,?,?,?,?,?)`).run('b_live', '库存预占服务', 'kanban', 'deepseek-flash', H(0.7), now - 12, '实现并发预占的集成测试', null);
+  bdb.prepare(`INSERT INTO session_admissions VALUES(?,?,?,?)`).run(1, 'started', null, 'b_live');
+  const btc = (name, args) => JSON.stringify([{ id: 'bc_' + name, function: { name, arguments: JSON.stringify(args) } }]);
+  const bins = bdb.prepare(`INSERT INTO messages(session_id,role,content,tool_calls,timestamp,active) VALUES(?,?,?,?,?,?)`);
+  bins.run('b_live', 'assistant', null, btc('terminal', { command: 'cargo test --locked stock_hold' }), now - 150, 1);
+  bins.run('b_live', 'assistant', null, btc('patch', { path: 'src/services/stock_hold.rs', old_string: 'timeout = 30', new_string: 'timeout = 15' }), now - 100, 1);
+  bins.run('b_live', 'assistant', null, btc('terminal', { command: 'cargo test --locked stock_hold -- --nocapture' }), now - 55, 1);
+  bins.run('b_live', 'assistant', null, btc('search_files', { pattern: 'hold_timeout', path: 'src' }), now - 20, 1);
+  bdb.close();
+}
+
 /* ---------- 只读桥 ---------- */
 const AUDIT_FILE = path.join(tmpRoot, 'audit.jsonl');
 await writeFile(AUDIT_FILE, '');
@@ -250,6 +291,11 @@ async function shot(name) {
 const click = async (sel) => page.locator(sel).first().click({ timeout: 8000 });
 
 await page.goto(`http://127.0.0.1:${PORT}/`, { waitUntil: 'domcontentloaded' });
+// 阶段 1 新外壳：默认落指挥中心（只读），再进任务页
+await page.waitForSelector('#pageCommand:not([hidden]) .cmd-card', { timeout: 25000 });
+await page.waitForTimeout(600);
+await shot('command');
+await click('#navTasks');
 await page.waitForSelector('article.node:visible', { timeout: 25000 });
 await page.waitForTimeout(600);
 await shot('flow');
@@ -281,14 +327,14 @@ await page.waitForSelector('#canvas:not([hidden])', { timeout: 5000 });
 // 活动会话
 const liveOpen = await page.locator('#live.open').count();
 if (!liveOpen) {
-  await click('#liveBtn');
+  await click('#liveToggle');
   await page.waitForFunction(() => document.querySelector('#live').classList.contains('open'), null, { timeout: 4000 });
 }
 await page.waitForTimeout(600);
 await shot('activity');
 
 // 项目体检
-await click('#overview');
+await click('#navInsights');
 await page.waitForSelector('#insightMask:not([hidden])', { timeout: 8000 });
 await page.waitForSelector('#docBox .dochead', { timeout: 15000 });
 await page.waitForFunction(() => {
@@ -307,6 +353,14 @@ await page.waitForTimeout(600);
 await shot('alerts');
 await click('#alertX');
 await page.waitForSelector('#alertMask', { state: 'hidden', timeout: 5000 });
+
+// Agent 架构视图
+await click('#agentBtn');
+await page.waitForSelector('.ag-node', { timeout: 8000 });
+await page.waitForTimeout(900);
+await shot('agents');
+await page.keyboard.press('Escape');
+await page.waitForFunction(() => document.querySelector('#agentPage').hidden, null, { timeout: 4000 });
 
 if (errors.length) console.log('  浏览器报错：', errors.slice(0, 5));
 

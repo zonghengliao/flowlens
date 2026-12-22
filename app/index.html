@@ -6,6 +6,23 @@
 <title>FlowLens · 流程图监控</title>
 </head>
 <body>
+<aside class="sidebar" id="sidebar" aria-label="主导航">
+  <div class="sb-top">
+    <span class="sb-mark" aria-hidden="true">F</span>
+    <button type="button" class="sb-toggle" id="sbToggle" title="收起 / 展开侧栏" aria-label="收起或展开侧栏">«</button>
+  </div>
+  <nav class="sb-nav" aria-label="页面">
+    <button type="button" class="navitem on" id="navCommand" data-page="command" title="指挥中心"><span class="ni" aria-hidden="true">⌂</span><span class="nl">指挥中心</span></button>
+    <button type="button" class="navitem" id="navTasks" data-page="tasks" title="任务：流程图 / 时间线 / 表格"><span class="ni" aria-hidden="true">◈</span><span class="nl">任务</span></button>
+    <button type="button" class="navitem" id="agentBtn" data-page="agents" title="Agent 架构与会话（A / L）"><span class="ni" aria-hidden="true">✦</span><span class="nl">Agent</span></button>
+    <button type="button" class="navitem" id="navInbox" data-page="inbox" title="待我处理（只读预览）"><span class="ni" aria-hidden="true">◎</span><span class="nl">待我处理</span><span class="nb" id="navInboxBadge" hidden>0</span></button>
+    <button type="button" class="navitem" id="navInsights" data-page="insights" title="洞察：体检 / 趋势 / 费用 / 指纹（I）"><span class="ni" aria-hidden="true">◔</span><span class="nl">洞察</span></button>
+    <button type="button" class="navitem" id="alertBtn" data-page="activity" title="动态与提醒（N）"><span class="ni" aria-hidden="true">◉</span><span class="nl">动态</span><span class="nb" id="alertCnt" hidden>0</span></button>
+  </nav>
+  <div class="sb-foot">
+    <button type="button" class="navitem" id="connBtn" data-page="settings" title="设置：连接 / Harness / 通知 / 简报 / 界面 / 审计 / 高级"><span class="ni" aria-hidden="true">⚙</span><span class="nl">设置</span><span class="cmod" id="connTxt">本地</span></button>
+  </div>
+</aside>
 <div class="app">
   <header class="topbar" data-tauri-drag-region>
     <div class="brand" data-tauri-drag-region>
@@ -19,12 +36,12 @@
     </div>
     <div class="crumb" id="crumb"></div>
     <div class="spacer" data-tauri-drag-region></div>
-    <div class="overview" id="overview" role="button" tabindex="0" title="项目进度 · 点击查看项目体检（I）"></div>
-    <span class="costchip" id="costChip" hidden data-tauri-drag-region title="本看板任务累计 token 成本"></span>
-    <div class="upd" id="upd" data-tauri-drag-region title="默认只读；写入（新建任务 / 抽屉操作 / 拖拽依赖）仅本机模式，经本机 Hermes CLI 执行"><i></i><span id="srcTxt">本地只读</span><span class="updsep">·</span><span id="syncTxt">同步中…</span></div>
+    <div class="overview legacy-hidden" id="overview"></div>
+    <span class="costchip legacy-hidden" id="costChip" hidden data-tauri-drag-region title="本看板任务累计 token 成本"></span>
+    <div class="upd" id="upd" data-tauri-drag-region title="本机可操作、远程只读；写入经本机 Hermes 官方 CLI 执行并记审计"><i></i><span id="srcTxt">本地 · 可操作</span><span class="updsep">·</span><span id="syncTxt">同步中…</span></div>
     <span class="briefhint" id="briefHint" hidden data-tauri-drag-region></span>
     <button class="livebtn focusbtn" id="focusBtn" hidden title="失败指纹聚焦：点这里或按 Esc 清除淡化">聚焦</button>
-    <div class="tgrp mon" role="group" aria-label="运行态势">
+    <div class="tgrp mon legacy-hidden" role="group" aria-label="运行态势">
       <button class="livebtn" id="liveBtn" title="活动会话：正在运行 / 报错（L）">
         <i class="ld run"></i><b id="lvRun">0</b><span>运行</span>
         <i class="ld err"></i><b id="lvErr">0</b><span>报错</span>
@@ -33,15 +50,10 @@
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
         <b id="stallCnt">0</b><span id="stallTxt">偏慢</span>
       </button>
-      <button class="livebtn alertbtn" id="alertBtn" title="动态与提醒：任务开始 / 阻塞 / 完成 / 超时（N）">
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 8-3 8h18s-3-1-3-8"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg>
-        <b id="alertCnt" hidden>0</b><span>动态</span>
-      </button>
-      <button class="livebtn wbtn" id="watchBtn" title="关注任务列表：跨项目查看已关注任务（W）">
-        <b class="star">★</b><b id="watchCnt" class="wb" hidden>0</b>
-      </button>
     </div>
     <div class="tgrp ctl" role="group" aria-label="视图控制">
+      <button class="iconbtn" id="globalSearchTop" title="全局搜索：当前看板所有项目（G）" aria-label="全局搜索">⌕</button>
+      <button class="iconbtn" id="newTaskTop" title="新建任务（C）" aria-label="新建任务">＋</button>
       <button class="livebtn pollbtn" id="pollBtn" aria-pressed="false" title="刷新频率：1.5 秒 / 5 秒 / 15 秒 / 30 秒 / 暂停（点击选择，存本机 fl.poll）">
         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
         <span id="pollTxt">刷新 1.5s</span>
@@ -50,19 +62,19 @@
       <button class="livebtn ibtn" id="islandBtn" title="切换为灵动岛（置顶悬浮，可拖动到任意位置）" aria-label="灵动岛">
         <svg class="isl-ico" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><rect x="1.5" y="6" width="21" height="12" rx="6" fill="currentColor"/><circle cx="7.6" cy="12" r="2.1" fill="var(--st-running)"/><rect x="11.6" y="11" width="7" height="2" rx="1" fill="var(--panel)"/></svg>
       </button>
-      <button class="connbtn" id="connBtn" title="设置：连接 Hermes（本地 / 远程）· Harness 接入（Codex / DeepSeek）">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.09a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-        <b>设置</b><span class="cmod" id="connTxt">本地</span>
-      </button>
       <button class="iconbtn" id="helpBtn" title="快捷键与操作帮助 (?)">?</button>
       <button class="iconbtn" id="themeBtn" title="切换主题">☾</button>
     </div>
   </header>
 
+  <div class="page-pane" id="pageCommand" data-page-pane="command"></div>
+  <div class="page-pane" id="pageInbox" data-page-pane="inbox" hidden></div>
+  <div class="page-pane" id="pageTasks" data-page-pane="tasks">
   <div class="filterbar">
     <div class="chips" id="chips"></div>
       <button class="chip collapse" id="collapseChip" hidden></button>
       <button class="chip critchip" id="critChip" aria-pressed="true" title="关键路径高亮：开（点击切换，存本机 fl.crit）"><i class="cd"></i>关键路径</button>
+      <button class="chip watchchip" id="watchBtn" aria-pressed="false" title="关注任务：只看当前项目里已关注的任务（W）"><b class="star">★</b> 关注 <b id="watchCnt" hidden>0</b></button>
     <div class="viewsw" id="viewSw" role="group" aria-label="视图切换">
       <button class="btn vsw on" id="viewFlowBtn" data-view="flow" title="流程图视图" aria-pressed="true">流程图</button>
       <button class="btn vsw" id="viewTimelineBtn" data-view="timeline" title="时间线视图：按开始时间排布的甘特图" aria-pressed="false">时间线</button>
@@ -77,8 +89,8 @@
     </span>
     <div class="spacer"></div>
     <button class="btn ibtn" id="globalBtn" title="跨项目全局搜索：当前看板内所有项目（G）">⌕</button>
+    <button class="btn ibtn" id="liveToggle" aria-pressed="false" title="活动会话面板：显示 / 收起画布内实时执行流（全局会话按 L 看 Agent 页）">◧</button>
     <button class="btn ibtn" id="viewBtn" title="视图：保存 / 应用搜索词、状态与条件筛选（本机）">▤</button>
-    <button class="btn ibtn" id="queryBtn" title="只读查询台：对看板库 / 项目库执行单条 SELECT（本机，最多 200 行，2 秒超时）">⌗</button>
     <label class="search">
       <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
       <input id="q" placeholder="搜索标题 / 编号 / 责任人 · status:running assignee:manong priority:>=2" autocomplete="off" spellcheck="false">
@@ -155,8 +167,9 @@
     <span class="rpsum" id="rpSum"></span>
     <button class="rpbtn rpx" id="rpExit" title="退出回放（Esc）">✕ 退出回放</button>
   </div>
+  </div><!-- /pageTasks -->
 </div>
-<div class="modal-mask" id="connMask" hidden>
+<div class="modal-mask page-shell" id="connMask" hidden>
   <div class="modal settings" id="connModal" role="dialog" aria-modal="true" aria-labelledby="connTitle">
     <div class="mh">
       <div>
@@ -172,6 +185,7 @@
       <button class="stab" data-stab="brief" id="stabBrief" title="每日 / 每周项目简报（Markdown 落盘 + 可选推送）">简报</button>
       <button class="stab" data-stab="ui" title="界面：紧凑度 / 字号 / 默认视图">界面</button>
       <button class="stab" data-stab="audit" id="stabAudit" title="操作审计：本机写操作留痕（最多 200 条）">审计</button>
+      <button class="stab" data-stab="advanced" id="stabAdvanced" title="高级：只读查询台（仅本机模式）">高级</button>
     </div>
     <div class="mb" id="paneConn">
       <div class="modes">
@@ -323,6 +337,17 @@
       <div class="spacer"></div>
       <button class="btn primary" id="auditDone">完成</button>
     </div>
+    <div class="mb" id="paneAdvanced" hidden>
+      <div class="ntip">只读查询台：对当前看板的看板库 / 项目库执行单条 SELECT，只读连接、最多 200 行、2 秒超时。远程模式只读且不提供查询台（仅本机模式可用）。</div>
+      <div class="fields">
+        <button class="btn" id="advancedQueryBtn" title="打开只读查询台（弹窗）">打开只读查询台</button>
+      </div>
+      <div class="ntip">高级设置不写入 Hermes；查询结果只保存在当前会话。</div>
+    </div>
+    <div class="mf" id="footAdvanced" hidden>
+      <div class="spacer"></div>
+      <button class="btn primary" id="advancedDone">完成</button>
+    </div>
     <div class="mf" id="footUi" hidden>
       <div class="spacer"></div>
       <button class="btn primary" id="uiDone">完成</button>
@@ -335,7 +360,7 @@
     </div>
   </div>
 </div>
-<div class="modal-mask" id="alertMask" hidden>
+<div class="modal-mask page-shell" id="alertMask" hidden>
   <div class="modal alerts" role="dialog" aria-modal="true" aria-labelledby="alertTitle">
     <div class="mh">
       <div>
@@ -456,7 +481,7 @@
     <div class="mf"><span class="ihint">默认只读 · 写入（新建任务 / 抽屉操作 / 拖拽依赖 / 告警外发 / AI 周报 / 简报落盘）仅本机模式 · 按 ? 或 Esc 关闭</span></div>
   </div>
 </div>
-<div class="modal-mask" id="insightMask" hidden>
+<div class="modal-mask page-shell" id="insightMask" hidden>
   <div class="modal insight" role="dialog" aria-modal="true" aria-labelledby="insightTitle">
     <div class="mh">
       <div>
@@ -722,6 +747,35 @@
   </div>
 </div>
 <div class="lkpop" id="lkPop" role="dialog" aria-label="依赖确认" hidden></div>
+<div class="agent-page" id="agentPage" hidden role="dialog" aria-modal="false" aria-label="Agent 架构视图">
+  <div class="ag-aurora" aria-hidden="true"><i></i><i></i><i></i></div>
+  <header class="ag-head">
+    <div class="ag-title"><span class="ag-logo" aria-hidden="true">◈</span>Agent<span class="ag-sub">Hermes 团队 · 实时态势</span></div>
+    <div class="ag-tabs" role="tablist" aria-label="Agent 页签">
+      <button type="button" class="ag-tab on" id="agentTabArch" role="tab" aria-selected="true" title="Agent 架构（A）">架构</button>
+      <button type="button" class="ag-tab" id="agentTabLive" role="tab" aria-selected="false" title="活动会话（L）">会话 <b id="agentLiveCnt">0</b></button>
+    </div>
+    <div class="ag-stats" id="agentStats"></div>
+    <button class="ag-x" id="agentX" title="返回 (Esc)" aria-label="返回">×</button>
+  </header>
+  <div class="ag-body">
+    <section class="ag-stage" id="agentStage" aria-label="Agent 架构图">
+      <div class="ag-dots-bg" aria-hidden="true"></div>
+      <svg class="ag-links" id="agLinks" aria-hidden="true"></svg>
+      <div id="agentStageInner"></div>
+    </section>
+    <aside class="ag-feed" aria-label="实时命令流">
+      <div class="ag-feed-h"><span class="ag-lights" aria-hidden="true"><i></i><i></i><i></i></span><span>实时命令流</span><span class="ag-livebadge">LIVE</span></div>
+      <div class="ag-feed-list" id="agentFeed"></div>
+      <div class="ag-feed-foot"><span class="ag-prompt">›</span><span class="ag-cursor" aria-hidden="true"></span><span class="ag-foot-msg">只读 · 每 1.5 秒自动刷新</span></div>
+    </aside>
+  </div>
+  <section class="ag-sessions" id="agentSessionsPane" hidden aria-label="活动会话">
+    <div class="ag-sess-head"><b>活动会话</b><span>运行中 / 报错 · 只显示未结束会话 · 点击任务可定位</span></div>
+    <div class="ag-sess-body" id="agentSessionBody"></div>
+  </section>
+  <div class="ag-err" id="agentErr" hidden></div>
+</div>
 <div class="toast" id="toast"></div>
 <script type="module" src="/src/main.js"></script>
 </body>

@@ -156,28 +156,58 @@ await page.goto(`http://127.0.0.1:${PORT}/`, { waitUntil: 'domcontentloaded' });
 /* 待走查结束才知道总数，这里先跑步骤 */
 let firstTaskId = '';
 
+await step('外壳：默认落指挥中心 + 侧栏导航入口', async () => {
+  await page.waitForSelector('#pageCommand:not([hidden]) .cmd-wrap', { timeout: 25000 });
+  await page.waitForFunction(() => document.querySelectorAll('#pageCommand .cmd-card').length >= 4, null, { timeout: 25000 });
+  const shell = await page.evaluate(() => {
+    const sb = document.querySelector('#sidebar');
+    const nav = ['navCommand', 'navTasks', 'agentBtn', 'navInbox', 'navInsights', 'alertBtn', 'connBtn'];
+    const miss = nav.filter(id => { const el = document.getElementById(id); return !el || !el.getBoundingClientRect().width; });
+    const cur = document.querySelector('#sidebar .navitem.on');
+    const cmd = document.querySelector('#pageCommand');
+    return {
+      page: document.body.dataset.page || '',
+      sbW: Math.round(sb ? sb.getBoundingClientRect().width : 0),
+      miss,
+      cur: cur ? (cur.id || cur.dataset.page || '') : '',
+      cmdChars: cmd && cmd.innerText ? cmd.innerText.length : 0,
+      cmdCards: cmd ? cmd.querySelectorAll('.cmd-card').length : 0,
+    };
+  });
+  must(shell.page === 'command', '默认页面不是指挥中心：' + shell.page);
+  must(shell.sbW >= 180, '侧边栏没展开：' + shell.sbW);
+  must(!shell.miss.length, '侧栏入口缺失/不可见：' + shell.miss.join(','));
+  must(shell.cur === 'navCommand', '侧栏高亮不在指挥中心：' + shell.cur);
+  must(shell.cmdChars > 40 && shell.cmdCards >= 4, '指挥中心内容为空：' + JSON.stringify(shell));
+  await shot('00-command');
+  await click('#navTasks');
+  await page.waitForSelector('#pageTasks:not([hidden])', { timeout: 5000 });
+  return shell;
+});
+
 await step('启动：加载看板与流程图节点', async () => {
   await page.waitForSelector('article.node:visible', { timeout: 25000 });
   const nodes = await page.locator('article.node:visible').count();
   const crumb = await text('#crumb');
   const src = await text('#srcTxt');
-  const cost = await text('#costChip');
   must(nodes > 0, '流程图没有节点');
   must(crumb.length > 0, '面包屑为空');
   const tb = await page.evaluate(() => {
     const t = document.querySelector('.topbar');
-    const ids = ['overview', 'costChip', 'liveBtn', 'alertBtn', 'watchBtn', 'pollBtn', 'refreshBtn', 'islandBtn', 'connBtn', 'helpBtn', 'themeBtn'];
+    const ids = ['globalSearchTop', 'newTaskTop', 'pollBtn', 'refreshBtn', 'islandBtn', 'helpBtn', 'themeBtn'];
     const hidden = ids.filter(id => { const el = document.getElementById(id); return !el || !el.getBoundingClientRect().width; });
-    const grp = [...t.querySelectorAll('.tgrp')].map(g => Math.round(g.getBoundingClientRect().width));
+    const legacy = ['overview', 'costChip', 'liveBtn', 'stallBtn'].filter(id => { const el = document.getElementById(id); return el && el.getBoundingClientRect().width > 0; });
+    const grp = [...t.querySelectorAll('.tgrp')].filter(g => g.getBoundingClientRect().width > 0).map(g => Math.round(g.getBoundingClientRect().width));
     const kids = [...t.children].filter(c => getComputedStyle(c).display !== 'none');
     const rowBottom = Math.max(...kids.map(c => c.getBoundingClientRect().bottom));
-    return { overflow: t.scrollWidth - t.clientWidth, h: Math.round(t.getBoundingClientRect().height), hidden, grp, wrap: Math.round(rowBottom) > Math.round(62 + t.getBoundingClientRect().top) };
+    return { overflow: t.scrollWidth - t.clientWidth, h: Math.round(t.getBoundingClientRect().height), hidden, legacy, grp, wrap: Math.round(rowBottom) > Math.round(62 + t.getBoundingClientRect().top) };
   });
   must(tb.overflow <= 1, '顶栏横向溢出 ' + tb.overflow + 'px');
   must(!tb.hidden.length, '顶栏关键控件没显示：' + tb.hidden.join(','));
-  must(tb.grp.length === 2, '顶栏分组数量不对');
+  must(!tb.legacy.length, '旧的顶栏控件还露在外面：' + tb.legacy.join(','));
+  must(tb.grp.length === 1, '顶栏可见分组数量不对：' + tb.grp.length);
   await shot('01-flow');
-  return { nodes, crumb, src, costChip: cost, topbar: tb };
+  return { nodes, crumb, src, topbar: tb };
 });
 
 await step('视图：时间线', async () => {
@@ -343,7 +373,7 @@ await step('抽屉：关闭', async () => {
 });
 
 await step('项目体检：费用归因 + 环境巡检 + 依赖链体检', async () => {
-  await click('#overview');
+  await click('#navInsights');
   await page.waitForSelector('#insightMask:not([hidden])', { timeout: 6000 });
   const txt0 = await text('#insightBody');
   must(txt0.includes('费用归因') && txt0.includes('环境巡检') && txt0.includes('依赖链体检'), '体检缺区块：' + txt0.slice(0, 120).replace(/\n/g, ' '));
@@ -506,33 +536,100 @@ await step('动态与提醒：关闭', async () => {
   return { closed: true };
 });
 
-await step('关注列表', async () => {
+await step('关注视图（虚拟视图）：抽屉关注一个任务 → 只看它 → 退出恢复', async () => {
+  await page.locator('article.node:visible').first().click();
+  await page.waitForSelector('#drawer.open', { timeout: 8000 });
+  const firstId = await page.evaluate(() => window.__flow.st.selected || '');
+  must(firstId, '抽屉没选中任务');
+  await click('#dWatch');
+  await page.waitForTimeout(150);
+  const cnt = await page.evaluate(() => document.querySelector('#watchCnt').textContent);
+  must(Number(cnt) >= 1, '关注后计数没涨：' + cnt);
+  await click('#dClose');
+  await page.waitForFunction(() => !document.querySelector('#drawer').classList.contains('open'), null, { timeout: 5000 });
   await click('#watchBtn');
-  await page.waitForSelector('#watchMask:not([hidden])', { timeout: 5000 });
-  const body = await text('#watchBody');
-  must(body.length > 0, '关注列表为空');
-  await page.screenshot({ path: path.join(OUT, 'shot-08-watch.png') });
-  await click('#watchX');
-  await page.waitForSelector('#watchMask', { state: 'hidden', timeout: 5000 });
-  return { chars: body.length };
+  await page.waitForFunction(() => window.__flow.st.watchOnly === true, null, { timeout: 4000 });
+  await page.waitForTimeout(350);
+  const v = await page.evaluate(() => {
+    const b = document.querySelector('#watchBtn');
+    return {
+      pressed: b.getAttribute('aria-pressed'),
+      on: b.classList.contains('on'),
+      nodes: [...document.querySelectorAll('article.node')].filter(e => e.offsetWidth > 0 && !e.classList.contains('agg')).map(e => e.dataset.id),
+      page: document.body.dataset.page || '',
+    };
+  });
+  must(v.page === 'tasks', '关注视图不在任务页：' + v.page);
+  must(v.pressed === 'true' && v.on, '关注按钮没有进入视图态');
+  must(v.nodes.length === 1 && v.nodes[0] === firstId, '关注视图过滤不对：' + JSON.stringify(v.nodes) + ' 期望 ' + firstId);
+  await shot('08-watch');
+  await click('#watchBtn');
+  await page.waitForFunction(() => window.__flow.st.watchOnly === false, null, { timeout: 4000 });
+  await page.waitForTimeout(350);
+  const back = await page.evaluate(() => [...document.querySelectorAll('article.node')].filter(e => e.offsetWidth > 0).length);
+  must(back > 1, '退出关注视图后节点没恢复：' + back);
+  /* 收尾：取消关注，别影响后面的步骤 */
+  await page.locator('article.node[data-id="' + firstId + '"]').click();
+  await page.waitForSelector('#drawer.open', { timeout: 6000 });
+  await click('#dWatch');
+  await page.waitForTimeout(150);
+  await click('#dClose');
+  await page.waitForFunction(() => !document.querySelector('#drawer').classList.contains('open'), null, { timeout: 4000 });
+  const cnt2 = await page.evaluate(() => document.querySelector('#watchCnt').textContent);
+  must(/^\d+$/.test(cnt2.trim()), '取消关注后计数异常：' + cnt2);
+  return { id: firstId, watch: cnt, filtered: v.nodes.length, restored: back };
 });
 
-await step('活动会话面板（默认展开 → 收起 → 再展开 → 收起）', async () => {
+await step('活动会话面板：画布内默认展开 → 工具栏开关收起/再展开', async () => {
   const isOpen = async () => (await page.locator('#live.open').count()) > 0;
-  const initOpen = await isOpen();
-  must(initOpen, '活动会话面板默认没有展开');
+  must(await isOpen(), '活动会话面板默认没有展开');
   const body0 = await text('#liveBody');
   must(body0.length > 0, '活动会话面板内容为空');
-  await click('#liveBtn');
+  const on0 = await page.locator('#liveToggle').getAttribute('aria-pressed');
+  must(on0 === 'true', '工具栏会话开关初始状态不对：' + on0);
+  await click('#liveToggle');
   await page.waitForFunction(() => !document.querySelector('#live').classList.contains('open'), null, { timeout: 4000 });
-  await click('#liveBtn');
+  must((await page.locator('#liveToggle').getAttribute('aria-pressed')) === 'false', '收起后开关状态不对');
+  await click('#liveToggle');
   await page.waitForFunction(() => document.querySelector('#live').classList.contains('open'), null, { timeout: 4000 });
   await page.waitForTimeout(300);
   const body1 = await text('#liveBody');
-  await page.screenshot({ path: path.join(OUT, 'shot-09-live.png') });
-  await click('#liveClose');
+  await shot('09-live');
+  await click('#liveToggle');
   await page.waitForFunction(() => !document.querySelector('#live').classList.contains('open'), null, { timeout: 4000 });
-  return { initOpen, chars: body0.length, reopenedChars: body1.length, sample: body0.slice(0, 60).replace(/\n/g, ' ') };
+  return { chars: body0.length, reopenedChars: body1.length, sample: body0.slice(0, 60).replace(/\n/g, ' ') };
+});
+
+await step('Agent 页 · 活动会话页签（L）：打开 → 会话列表 → 切架构 → Esc 回任务页', async () => {
+  await page.evaluate(() => { if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); });
+  await page.keyboard.press('l');
+  await page.waitForSelector('#agentPage:not([hidden])', { timeout: 6000 });
+  await page.waitForSelector('#agentSessionsPane:not([hidden])', { timeout: 5000 });
+  const s = await page.evaluate(() => {
+    const b = document.querySelector('#agentSessionBody');
+    const tab = document.querySelector('#agentTabLive');
+    return {
+      page: document.body.dataset.page || '',
+      chars: b && b.innerText ? b.innerText.trim().length : 0,
+      liveOn: tab ? tab.getAttribute('aria-selected') : null,
+      cards: b ? b.querySelectorAll('.lv-card').length : 0,
+    };
+  });
+  must(s.page === 'agents', '按 L 没进 Agent 页：' + s.page);
+  must(s.liveOn === 'true', '会话页签没有选中：' + s.liveOn);
+  must(s.chars > 0, '活动会话页签内容为空');
+  await shot('09b-agent-live');
+  await click('#agentTabArch');
+  await page.waitForSelector('#agentSessionsPane', { state: 'hidden', timeout: 4000 });
+  must((await page.locator('#agentTabArch').getAttribute('aria-selected')) === 'true', '切到架构页签失败');
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => {
+    const p = document.querySelector('#agentPage');
+    return p && p.hidden && !document.body.classList.contains('ag-lock');
+  }, null, { timeout: 5000 });
+  const back = await page.evaluate(() => document.body.dataset.page || '');
+  must(back === 'tasks', 'Esc 关闭 Agent 页后没回到任务页：' + back);
+  return { chars: s.chars, cards: s.cards, back };
 });
 
 await step('跨项目全局搜索', async () => {
@@ -547,19 +644,28 @@ await step('跨项目全局搜索', async () => {
   return { chars: body.length };
 });
 
-await step('项目总览（快捷键 O）', async () => {
-  await page.locator('body').click({ position: { x: 700, y: 500 } });
+await step('项目总览（快捷键 O）：指挥中心 · 项目总览范围', async () => {
+  await page.evaluate(() => { if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); });
   await page.keyboard.press('o');
-  await page.waitForSelector('#portMask:not([hidden])', { timeout: 6000 });
+  await page.waitForSelector('#pageCommand:not([hidden]) #cmdPortfolio', { timeout: 6000 });
   await page.waitForFunction(() => {
-    const b = document.querySelector('#portBody');
+    const b = document.querySelector('#cmdPortfolio');
     return b && b.textContent.trim().length > 0 && !b.textContent.includes('正在');
-  }, null, { timeout: 10000 }).catch(() => {});
-  const body = await text('#portBody');
+  }, null, { timeout: 12000 });
+  const v = await page.evaluate(() => ({
+    page: document.body.dataset.page || '',
+    scopeOn: (document.querySelector('#pageCommand .cmd-seg .on') || {}).textContent || '',
+    rows: document.querySelectorAll('#cmdPortfolio .cmd-port-row').length,
+    tiles: document.querySelectorAll('#cmdPortfolio .cmd-tile').length,
+    chars: (document.querySelector('#cmdPortfolio') || {}).innerText ? document.querySelector('#cmdPortfolio').innerText.trim().length : 0,
+  }));
+  must(v.page === 'command', '按 O 没进指挥中心：' + v.page);
+  must(v.scopeOn.includes('项目总览'), '指挥中心范围没切到项目总览：' + v.scopeOn);
+  must(v.rows > 0 && v.tiles >= 4, '项目总览内容不对：' + JSON.stringify(v));
   await shot('11-portfolio');
-  await click('#portX');
-  await page.waitForSelector('#portMask', { state: 'hidden', timeout: 5000 });
-  return { chars: body.length };
+  await click('#navTasks');
+  await page.waitForSelector('#pageTasks:not([hidden])', { timeout: 5000 });
+  return v;
 });
 
 await step('切换看板菜单（含「看板总览」「新建看板」）', async () => {
@@ -856,8 +962,17 @@ await step('时间线回放（FlowLens-47）：进入 → 拖到 block 前/后 �
   return { events: s0.n, blockedTask: pick.taskId, hasIn: pick.hasIn, before: beforeCls.replace('node ', ''), after: afterCls.replace('node ', ''), blockedEdges, edgeDbg, listed: evs, speed: spdTxt, sum: sumTxt.slice(0, 60) };
 });
 
-await step('只读查询台（FlowLens-48）：打开 → SELECT 出表格 → 非法语句被拦 → 后端守卫 → 项目库 → Esc 关闭', async () => {
-  await click('#queryBtn');
+await step('只读查询台（FlowLens-48）：设置→高级 打开 → SELECT 出表格 → 非法语句被拦 → 后端守卫 → 项目库 → Esc 关闭', async () => {
+  await click('#connBtn');
+  await page.waitForSelector('#connMask:not([hidden])', { timeout: 5000 });
+  await click('#stabAdvanced');
+  await page.waitForSelector('#paneAdvanced:not([hidden])', { timeout: 4000 });
+  const entryOk = await page.evaluate(() => {
+    const b = document.querySelector('#advancedQueryBtn');
+    return !!b && !b.hidden && b.getBoundingClientRect().width > 0 && document.body.dataset.page === 'settings';
+  });
+  must(entryOk, '设置→高级 里没有可用的只读查询台入口');
+  await click('#advancedQueryBtn');
   await page.waitForSelector('#queryMask:not([hidden])');
   const opened = await page.evaluate(() => window.__flow.query.state().open);
   await click('#queryRunBtn');
@@ -898,6 +1013,10 @@ await step('只读查询台（FlowLens-48）：打开 → SELECT 出表格 → �
   await page.keyboard.press('Escape');
   await page.waitForTimeout(160);
   const closed = await page.evaluate(() => document.querySelector('#queryMask').hidden);
+  await click('#advancedDone');
+  await page.waitForSelector('#connMask', { state: 'hidden', timeout: 4000 });
+  await page.waitForTimeout(120);
+  const backTasks = await page.evaluate(() => ({ page: document.body.dataset.page || '', settingsHidden: !!document.querySelector('#connMask').hidden }));
   const ok = opened && first.err === '' && first.trs > 0 && first.trs === first.rows && first.cols.length >= 2
     && first.heads.length === first.cols.length && first.csv && first.stat.includes('行')
     && hint.h.includes('只允许单条 SELECT') && hint.st === first.stat
@@ -905,9 +1024,9 @@ await step('只读查询台（FlowLens-48）：打开 → SELECT 出表格 → �
     && guard.projErr === '' && guard.projRows > 0 && guard.bigTrunc === true && guard.bigN === 200
     && again.csv && again.hist >= 2
     && projSql.toLowerCase().startsWith('select') && projStat.includes('项目库')
-    && closed;
-  if (!ok) throw new Error('查询台断言失败 ' + JSON.stringify({ opened, first, hint, guard, again, projSql, projStat, closed }));
-  return { rows: first.rows, stat: first.stat, guard, projStat, closed };
+    && closed && entryOk && backTasks.page === 'tasks' && backTasks.settingsHidden;
+  if (!ok) throw new Error('查询台断言失败 ' + JSON.stringify({ opened, first, hint, guard, again, projSql, projStat, closed, entryOk, backTasks }));
+  return { rows: first.rows, stat: first.stat, guard, projStat, closed, back: backTasks.page };
 });
 
 await step('搜索操作符（FlowLens-49）：status: / priority: / 取反 / 非法按文本 / 提示下拉 Tab 补全', async () => {
@@ -1166,6 +1285,36 @@ await step('远程模式体检轻量版（FlowLens-55）：远程可读项计分
   }, null, { timeout: 8000 });
   const back = await page.evaluate(() => document.querySelector('#docBox').innerText.replace(/\s+/g, ' ').slice(0, 80));
   return { lite: v.t.slice(0, 60), na: v.na, warned: v.warnRows, restored: back.slice(0, 40) };
+});
+
+await step('Agent 架构视图（FlowLens-61）：打开 → 架构图/团队/连线/工作中卡片/命令流 → 点命令高亮节点 → Esc 关闭', async () => {
+  await page.click('#agentBtn');
+  await page.waitForSelector('.ag-node', { timeout: 8000 });
+  await page.waitForTimeout(450);
+  const v = await page.evaluate(() => {
+    const pageEl = document.querySelector('#agentPage');
+    const feed = document.querySelector('#agentFeed');
+    return {
+      hidden: pageEl.hidden,
+      nodes: document.querySelectorAll('.ag-node').length,
+      teams: document.querySelectorAll('.ag-team').length,
+      links: document.querySelectorAll('#agLinks path.ag-link').length,
+      stats: document.querySelector('#agentStats') ? document.querySelector('#agentStats').innerText.replace(/\s+/g, ' ') : '',
+      feed: feed.querySelectorAll('.ag-fl').length,
+      lock: document.body.classList.contains('ag-lock'),
+    };
+  });
+  must(!v.hidden && v.nodes >= 2 && v.teams >= 1 && v.links === v.teams, '架构页节点/团队/连线不对：' + JSON.stringify(v));
+  must(v.stats.includes('个 Agent') && v.stats.includes('工作中'), '顶部统计不对：' + v.stats);
+  must(v.feed >= 1 && v.lock, '命令流或滚动锁缺失：' + JSON.stringify(v));
+  await page.click('#agentFeed .ag-fl');
+  await page.waitForTimeout(180);
+  must((await page.locator('.ag-node.ag-flash').count()) >= 1, '点击命令未高亮对应 Agent 节点');
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(220);
+  const closed = await page.evaluate(() => document.querySelector('#agentPage').hidden && !document.body.classList.contains('ag-lock'));
+  must(closed, 'Esc 未关闭架构页或未解锁滚动');
+  return { nodes: v.nodes, teams: v.teams, feed: v.feed };
 });
 
 const failed = results.filter(r => !r.ok);

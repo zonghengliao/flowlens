@@ -1,5 +1,6 @@
 pub mod activity;
 pub mod agent_create;
+pub mod agents;
 pub mod ai_brief;
 pub mod audit;
 pub mod board_add;
@@ -582,6 +583,16 @@ fn list_live() -> Result<LiveData, String> {
             remote::list_live(&r, &boards)
         }
         None => live::list_live(),
+    }
+}
+
+/// Agent 架构视图：本机所有 Agent 的团队归属 / 在工作状态 / 当前任务 / 滚动命令流。
+/// 仅本机模式可用（远程 API 没有 profile 与命令级实时数据，不编造）。
+#[tauri::command]
+fn agents_overview() -> Result<agents::AgentsData, String> {
+    match remote_or_none()? {
+        Some(_) => Err("远程模式下不支持 Agent 架构视图（仅本机模式可用）".to_string()),
+        None => agents::overview(),
     }
 }
 
@@ -1369,6 +1380,7 @@ pub fn run() {
             create_project,
             agent_create_task,
             list_live,
+            agents_overview,
             get_settings,
             save_settings,
             get_harness_settings,

@@ -1,9 +1,11 @@
 import './styles.css';
+import './shell.css';
 import './live.css';
 import { startConstellation } from './stars.js';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { liveCounts, liveGroupsHtml } from './live-ui.js';
+import { buildArchitecture, rootHtml, teamHtml, feedLineHtml, feedEmptyHtml, diffCommands, mergeCommands, agentColor, fmtClock as fmtAgentClock } from './agents.js';
 import { exportDiagram, exportSvg, exportMarkdown, exportMermaid, exportCsv, exportHtml, htmlFileName } from './export.js';
 import { computeInsights, computeBottlenecks, fmtDur as fmtDurMs, aggregateUsage, fmtTokens, fmtCost, fmtChipCost, sumCostUsd, criticalPathSet } from './insights.js';
 import { diffAlerts, mergeAlerts, fmtAgo, filterAlerts, parseAcks, pruneAcks, ackKey, isAcked, ACKS_KEY } from './alerts.js';
@@ -50,6 +52,8 @@ import { parseSearch, matchSearch, searchSummary, searchSuggest } from './search
 import { auditSummary, auditRow, auditCsv, auditCsvName } from './audit.js';
 import { parseHits, appendHits, hitRuleLabel, repushText, HITS_KEY } from './rulehist.js';
 import { BRIEF_HIST_KEY, BRIEF_HIST_MAX, BRIEF_TEXT_MAX, weekCompare, parseBriefHist, pushBriefHist, briefHistText } from './weekcmp.js';
+import { PAGE_IDS, PAGE_LABELS, normalizePage, pageForKey, initialSidebarCollapsed, pageTitle, normalizeSettingsTab } from './shell.js';
+import { buildDashboard, portfolioSummary, DASH_LABELS } from './dashboard.js';
 
 /* ---------- tiny dom helpers ---------- */
 const $ = (s, r) => (r || document).querySelector(s);
@@ -82,12 +86,20 @@ let DIAG = { taskId: '', busy: false, text: '', err: '' }; /* 单卡 AI 诊断�
 let GITC = { key: '', list: null, loading: false }; /* 关联提交缓存：key = 任务号 + 工作区 */
 let boards = [], projects = [];
 let rev = null, lastSyncAt = 0;
+/* ---------- 外壳页面状态（阶段 1）：侧栏 6+1 页面、指挥中心范围、关注虚拟视图 ---------- */
+let currentPage = 'command';
+let returnPage = 'tasks';
+let cmdScope = 'project';
+let cmdPortTimer = 0;
+let cmdPortSeq = 0;
+let cmdPortCache = { key: '', data: null, at: 0 };
 const st = {
   board: null, project: null, hidden: new Set(['archived']), q: '', selected: null, collapseDone: true, expandedRuns: new Set(),
   tab: 'overview', k: 1, tx: 0, ty: 0, theme: 'light', mode: 'window', view: 'flow', layout: 'chain',
   crit: true /* 画布常显关键路径高亮，默认开，存本机 fl.crit */,
   filter: normalizeFilter({}) /* 条件筛选：负责人 / 优先级 / 创建时间 / 失败次数，存本机 fl.v1 */,
-  pollMs: DEFAULT_POLL_MS /* 自动刷新间隔（1500/5000/15000/30000，0=暂停），存本机 fl.poll */
+  pollMs: DEFAULT_POLL_MS, /* 自动刷新间隔（1500/5000/15000/30000，0=暂停），存本机 fl.poll */
+  watchOnly: false /* 任务页「★ 关注」虚拟视图：只看当前项目已关注任务，不写入 fl.v1 */
 };
 let LIVE = null, liveSig = '', livePolling = false;
 let gitTok = 0; /* 工作区 git 现场请求序号：丢弃过期返回 */
@@ -226,8 +238,7 @@ function renderAlerts() {
   }).join('');
   $$('#alertBody .arow').forEach(b => b.addEventListener('click', () => {
     const a = ALERTS[+b.dataset.i]; if (!a) return;
-    closeAlerts();
-    if (a.id && NM.has(a.id)) jumpToNode(a.id); else toast('该任务不在当前项目中');
+    if (a.id && NM.has(a.id)) gotoTaskNode(a.id); else { closeAlerts(); toast('该任务不在当前项目中'); }
   }));
   $$('#alertBody .aack').forEach(b => b.addEventListener('click', ev => {
     ev.stopPropagation();
@@ -274,18 +285,19 @@ function openAlerts() {
   renderRules();
   renderHits();
   $('#alertMask').hidden = false;
+  showPage('activity');
   const rw = $('#ruleWho'); if (rw) setTimeout(() => rw.focus(), 0);
 }
-function closeAlerts() { const m = $('#alertMask'); if (m) m.hidden = true; }
+function closeAlerts(stay) { const m = $('#alertMask'); if (m) m.hidden = true; if (!stay) backFromPage('activity'); }
 
-/* ---------- 项目总览（跨项目） ---------- */
+/* ---------- 项目总览（跨项目，已并入指挥中心「项目总览」范围；弹窗保留兼容） ---------- */
 let portLoading = false;
 function closePortfolio() { const m = $('#portMask'); if (m) m.hidden = true; }
 async function openPortfolio() {
   closeMenu();
-  $('#portSub').textContent = '看板 ' + st.board + ' · ' + projects.length + ' 个项目';
-  $('#portMask').hidden = false;
-  await loadPortfolio();
+  cmdScope = 'portfolio';
+  if (currentPage === 'command') renderCommandCenter();
+  else navigate('command', { scope: 'portfolio' });
 }
 async function loadPortfolio() {
   if (portLoading) return;
@@ -575,10 +587,14 @@ function buildChips() {
 // PNG / SVG 导出反映当前画布（L.vis）。
 function filteredNodes() {
   if (!D) return [];
-  return applyFilters(D.nodes, st.filter, Date.now()).filter(n => !st.hidden.has(n.status));
+  return applyFilters(D.nodes, st.filter, Date.now())
+    .filter(n => !st.hidden.has(n.status))
+    .filter(n => !st.watchOnly || isWatched(st.board, st.project, n.id));
 }
 function nodeHiddenByFilter(n) {
-  return !!n && !st.hidden.has(n.status) && isFilterActive(st.filter) && !matchFilter(n, st.filter, Date.now());
+  if (!n) return false;
+  if (st.watchOnly && !isWatched(st.board, st.project, n.id)) return true;
+  return !st.hidden.has(n.status) && isFilterActive(st.filter) && !matchFilter(n, st.filter, Date.now());
 }
 let filterAssigneesSig = '';
 function fillFilterOptions() {
@@ -2009,14 +2025,41 @@ function updateWatchBtn() {
   const c = $('#watchCnt');
   if (c) { c.textContent = String(WATCH.length); c.hidden = !WATCH.length; }
   const b = $('#watchBtn');
-  if (b) b.classList.toggle('has-watch', WATCH.length > 0);
+  if (b) {
+    b.classList.toggle('has-watch', WATCH.length > 0);
+    b.classList.toggle('on', !!st.watchOnly);
+    b.setAttribute('aria-pressed', st.watchOnly ? 'true' : 'false');
+    b.title = st.watchOnly ? '关注视图：只显示已关注任务（点击退出，W）' : '关注任务：只看当前项目里已关注的任务（W）';
+  }
   const dw = $('#dWatch');
   if (dw && D && st.selected) {
     const on = isWatched(st.board, st.project, st.selected);
     dw.textContent = on ? '★ 已关注' : '☆ 关注';
     dw.classList.toggle('on', on);
-    dw.title = on ? '取消关注这个任务' : '关注这个任务（在关注列表里跨项目查看）';
+    dw.title = on ? '取消关注这个任务' : '关注这个任务（在关注视图里只看已关注任务）';
   }
+}
+/* 关注虚拟视图（FlowLens-62）：任务页只看当前项目已关注节点；不写库、不改 fl.v1 */
+function setWatchOnly(on) {
+  const next = !!on;
+  if (st.watchOnly === next) { updateWatchBtn(); return; }
+  st.watchOnly = next;
+  updateWatchBtn();
+  if (D) {
+    closeFocusIfWatchedGone();
+    buildNodes();
+    relayout(true);
+    buildLegend();
+    applySearch();
+    if (st.view === 'timeline') renderTimeline();
+    if (st.view === 'table') renderTableView();
+  }
+  toast(next ? (WATCH.length ? '关注视图：只显示已关注任务' : '关注视图：还没有关注任务，先在任务抽屉点「☆ 关注」') : '已退出关注视图');
+}
+function closeFocusIfWatchedGone() {
+  if (!FOCUS) return;
+  const any = D && D.nodes.some(n => FOCUS.ids.has(n.id) && !st.watchOnly || FOCUS.ids.has(n.id) && isWatched(st.board, st.project, n.id));
+  if (!any) clearFocus();
 }
 function refreshWatchFromFlow() {
   if (!D || !st.board || !st.project) return;
@@ -2052,9 +2095,11 @@ function watchStatusText(w) {
   return { s: s, t: STATUS[s][0] };
 }
 function openWatch() {
+  /* 关注改为任务页虚拟视图（阶段 1）：只显示当前项目已关注任务，不再弹跨项目弹窗 */
   closeMenu();
-  renderWatch();
-  $('#watchMask').hidden = false;
+  if (currentPage !== 'tasks') navigate('tasks');
+  setWatchOnly(true);
+  updateWatchBtn();
 }
 function closeWatch() { const m = $('#watchMask'); if (m) m.hidden = true; }
 function renderWatch() {
@@ -2155,6 +2200,7 @@ function paletteCommands() {
     { id: 'view:flow', label: '切到流程图视图', hint: '流程图（节点依赖）', keywords: ['流程图', '视图', 'flow', 'view'], run: () => setView('flow') },
     { id: 'view:timeline', label: '切到时间线视图', hint: '时间线（甘特图）：按开始时间排布', keywords: ['时间线', '甘特', '视图', 'timeline', 'gantt', 'view'], run: () => setView('timeline') },
     { id: 'view:table', label: '切到表格视图', hint: '表格：状态 / 编号 / 标题 / 责任人 / 优先级 / 次数 / 耗时 / 创建时间', keywords: ['表格', '视图', 'table', 'list', 'view'], run: () => setView('table') },
+    { id: 'agents', label: '打开 Agent 架构', hint: '所有 Agent 的团队架构 · 谁在工作 · 正在执行的任务与命令', keywords: ['agent', '架构', '团队', '命令', 'architecture', 'agents', '实时'], run: () => openAgents() },
     { id: 'insight', label: '打开项目体检', hint: '当前项目的进度 / 瓶颈 / 趋势 / 用量', keywords: ['体检', 'insights', '健康', '报告'], run: () => openInsights() },
     { id: 'allboards', label: '跨看板总览', hint: '一屏查看所有看板的项目数与状态分布', keywords: ['看板', '总览', 'boards', 'overview'], run: () => openAllBoards() },
     { id: 'alerts', label: '打开告警中心', hint: '动态与提醒：任务状态变化、提醒规则', keywords: ['告警', '提醒', '动态', 'alerts', '通知'], run: () => openAlerts() },
@@ -2338,8 +2384,8 @@ function bind() {
       if (b) stallModalAct(b.dataset.sact, b.dataset.id);
     });
   }
-  $('#alertX').addEventListener('click', closeAlerts);
-  $('#alertMask').addEventListener('pointerdown', e => { if (e.target === $('#alertMask')) closeAlerts(); });
+  $('#alertX').addEventListener('click', () => closeAlerts());
+  $('#alertMask').addEventListener('pointerdown', e => { if (e.target === $('#alertMask') && !e.target.classList.contains('page-shell')) closeAlerts(); });
   $('#alertSys').addEventListener('change', e => { alertsEnabled = !!e.target.checked; saveAlerts(); });
   $('#alertStale').addEventListener('change', e => { alertStaleMin = +e.target.value || 60; saveAlerts(); });
   $('#alertClear').addEventListener('click', () => { ALERTS = []; alertUnread = 0; ALERT_ACKS = {}; saveAcks(); saveAlerts(); updateBell(); renderAlerts(); toast('动态记录与确认状态已清空'); });
@@ -2356,8 +2402,8 @@ function bind() {
     const lc = e.target.closest('[data-hloc]');
     if (lc) {
       const h = HITS[+lc.dataset.hloc]; if (!h) return;
-      closeAlerts();
-      if (h.taskId && NM.has(h.taskId)) jumpToNode(h.taskId); else toast(h.taskId ? '该任务不在当前项目里' : '这条记录没有任务号');
+      if (h.taskId && NM.has(h.taskId)) gotoTaskNode(h.taskId);
+      else { closeAlerts(); toast(h.taskId ? '该任务不在当前项目里' : '这条记录没有任务号'); }
     }
   });
   $('#hitClear').addEventListener('click', () => { HITS = []; saveHits(); renderHits(); toast('规则命中历史已清空'); });
@@ -2392,6 +2438,23 @@ function bind() {
   if (uiV) uiV.addEventListener('change', onUiPref);
   const uiDone = $('#uiDone'); if (uiDone) uiDone.addEventListener('click', closeConn);
   $('#connBtn').addEventListener('click', () => openConn());
+  /* 外壳导航（阶段 1） */
+  const sbT = $('#sbToggle'); if (sbT) sbT.addEventListener('click', () => applySidebar(!document.body.classList.contains('sb-collapsed'), true));
+  for (const id of ['navCommand', 'navTasks', 'navInbox', 'navInsights']) {
+    const b = $('#' + id);
+    if (b) b.addEventListener('click', () => { closeMenu(); navigate(b.dataset.page); });
+  }
+  const tabArch = $('#agentTabArch'); if (tabArch) tabArch.addEventListener('click', () => setAgentTab('arch'));
+  const tabLive = $('#agentTabLive'); if (tabLive) tabLive.addEventListener('click', () => setAgentTab('live'));
+  const asp = $('#agentSessionBody'); if (asp) asp.addEventListener('click', e => {
+    const c = e.target.closest('.lv-card[data-task]');
+    if (c) openLiveTask(c.dataset.task);
+  });
+  const cmdP = $('#pageCommand'); if (cmdP) cmdP.addEventListener('click', cmdClick);
+  const inbP = $('#pageInbox'); if (inbP) inbP.addEventListener('click', inboxClick);
+  const gst = $('#globalSearchTop'); if (gst) gst.addEventListener('click', openGlobalSearch);
+  const ntt = $('#newTaskTop'); if (ntt) ntt.addEventListener('click', openNewTask);
+  const adn = $('#advancedDone'); if (adn) adn.addEventListener('click', closeConn);
   const ntb = $('#newTaskBtn'); if (ntb) ntb.addEventListener('click', openNewTask);
   $('#newX').addEventListener('click', closeNewTask);
   $('#newTaskCancel').addEventListener('click', closeNewTask);
@@ -2436,7 +2499,7 @@ function bind() {
   bindAuditUi();
   bindLocate();
   $('#connCancel').addEventListener('click', closeConn);
-  $('#connMask').addEventListener('pointerdown', e => { if (e.target === $('#connMask')) closeConn(); });
+  $('#connMask').addEventListener('pointerdown', e => { if (e.target === $('#connMask') && !e.target.classList.contains('page-shell')) closeConn(); });
   document.querySelectorAll('#connModal .mode').forEach(b => b.addEventListener('click', () => { connMode = b.dataset.mode === 'remote' ? 'remote' : 'local'; syncConnMode(); }));
   $('#connTestBtn').addEventListener('click', testConn);
   $('#connSave').addEventListener('click', saveConn);
@@ -2462,7 +2525,22 @@ function bind() {
   $('#connUrl').addEventListener('keydown', e => { if (e.key === 'Enter') $('#connToken').focus(); });
   $('#connToken').addEventListener('keydown', e => { if (e.key === 'Enter') testConn(); });
   $('#liveBtn').addEventListener('click', () => toggleLive());
+  $('#agentBtn').addEventListener('click', () => openAgents('arch'));
+  updateShellBadges();
+  if (AG.open) {
+    const page = $('#agentPage');
+    if (page && !page.hidden) page.hidden = false;
+  }
+  $('#agentX').addEventListener('click', () => closeAgents());
+  $('#agentFeed').addEventListener('click', e => {
+    const row = e.target.closest('.ag-fl'); if (!row) return;
+    const node = $('#agentStageInner').querySelector('.ag-node[data-agent="' + CSS.escape(row.dataset.agent) + '"]');
+    if (!node) return;
+    node.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    node.classList.remove('ag-flash'); void node.offsetWidth; node.classList.add('ag-flash');
+  });
   $('#liveClose').addEventListener('click', () => toggleLive(false));
+  const lvt = $('#liveToggle'); if (lvt) lvt.addEventListener('click', () => toggleLive());
   $('#islandBtn').addEventListener('click', enterIsland);
   $('#liveBody').addEventListener('click', e => {
     const c = e.target.closest('.lv-card[data-task]');
@@ -2478,7 +2556,7 @@ function bind() {
   bindMinimap();
   $('#overview').addEventListener('click', openInsights);
   $('#overview').addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openInsights(); } });
-  $('#insightX').addEventListener('click', closeInsights);
+  $('#insightX').addEventListener('click', () => closeInsights());
   $('#helpBtn').addEventListener('click', openHelp);
   $('#helpX').addEventListener('click', closeHelp);
   $('#helpMask').addEventListener('pointerdown', e => { if (e.target === $('#helpMask')) closeHelp(); });
@@ -2523,7 +2601,7 @@ function bind() {
     if (e.key === 'Enter') { e.preventDefault(); confirmSaveView(); }
     else if (e.key === 'Escape') { e.stopPropagation(); closeSaveView(); }
   });
-  $('#watchBtn').addEventListener('click', openWatch);
+  $('#watchBtn').addEventListener('click', () => { if (st.watchOnly) setWatchOnly(false); else openWatch(); });
   $('#watchX').addEventListener('click', closeWatch);
   $('#watchMask').addEventListener('pointerdown', e => { if (e.target === $('#watchMask')) closeWatch(); });
   $('#watchBody').addEventListener('click', e => {
@@ -2578,7 +2656,7 @@ function bind() {
     if (!lastInsights) return;
     copyText(insightsSummaryText(lastInsights)).then(() => toast('摘要已复制到剪贴板')).catch(e => toast('复制失败：' + msgOf(e)));
   });
-  $('#insightMask').addEventListener('pointerdown', e => { if (e.target === $('#insightMask')) closeInsights(); });
+  $('#insightMask').addEventListener('pointerdown', e => { if (e.target === $('#insightMask') && !e.target.classList.contains('page-shell')) closeInsights(); });
   bindSearchTip();
   $('#q').addEventListener('input', e => {
     st.q = e.target.value.trim();
@@ -2608,29 +2686,61 @@ function bind() {
       else if (e.key === 'Enter') { e.preventDefault(); palRun(); }
       return;
     }
-    if (e.key === 'Escape') { if (LKC) closeLkPop(); else if (!$('#palMask').hidden) closePalette(); else if (!$('#allBoardsMask').hidden) closeAllBoards(); else if (!$('#newBoardMask').hidden) closeNewBoard(); else if (!$('#newProjectMask').hidden) closeNewProject(); else if (!$('#newMask').hidden) closeNewTask(); else if (!$('#stallMask').hidden) closeStall(); else if (!$('#insightMask').hidden) closeInsights(); else if (!$('#alertMask').hidden) closeAlerts(); else if (!$('#portMask').hidden) closePortfolio(); else if (!$('#gsMask').hidden) closeGlobalSearch(); else if (!$('#watchMask').hidden) closeWatch(); else if (!$('#viewMask').hidden) closeSaveView(); else if (!$('#queryMask').hidden) closeQuery(); else if (!$('#helpMask').hidden) closeHelp(); else if (!$('#connMask').hidden) closeConn(); else if ($('#filterPop') && !$('#filterPop').hidden) closeFilterPop(); else if (menuEl) closeMenu(); else if (RP.on) exitReplay(); else if (!clearFocus()) closeDrawer(); }
-    else if (RP.on && e.key === ' ' && tag !== 'button') { e.preventDefault(); replayToggle(); }
+    if (AG.open) { if (e.key === 'Escape') closeAgents(); return; }
+    if (e.key === 'Escape') {
+      if (LKC) closeLkPop();
+      else if (!$('#palMask').hidden) closePalette();
+      else if (!$('#allBoardsMask').hidden) closeAllBoards();
+      else if (!$('#newBoardMask').hidden) closeNewBoard();
+      else if (!$('#newProjectMask').hidden) closeNewProject();
+      else if (!$('#newMask').hidden) closeNewTask();
+      else if (!$('#stallMask').hidden) closeStall();
+      else if (!$('#viewMask').hidden) closeSaveView();
+      else if (!$('#queryMask').hidden) closeQuery();
+      else if (!$('#helpMask').hidden) closeHelp();
+      else if (!$('#insightMask').hidden && currentPage === 'insights') closeInsights();
+      else if (!$('#alertMask').hidden && currentPage === 'activity') closeAlerts();
+      else if (!$('#connMask').hidden && currentPage === 'settings') closeConn();
+      else if (!$('#gsMask').hidden) closeGlobalSearch();
+      else if (!$('#watchMask').hidden) closeWatch();
+      else if (!$('#portMask').hidden) closePortfolio();
+      else if ($('#filterPop') && !$('#filterPop').hidden) closeFilterPop();
+      else if (menuEl) closeMenu();
+      else if (RP.on && currentPage === 'tasks') exitReplay();
+      else if (!clearFocus()) closeDrawer();
+    }
+    else if (currentPage === 'tasks' && RP.on && e.key === ' ' && tag !== 'button') { e.preventDefault(); replayToggle(); }
     else if (e.key === '?') { openHelp(); }
     else if (e.key === 'g' || e.key === 'G') { openGlobalSearch(); }
-    else if (e.key === 'w' || e.key === 'W') { openWatch(); }
+    else if (e.key === 'w' || e.key === 'W') { if (currentPage === 'tasks' && st.watchOnly) setWatchOnly(false); else openWatch(); }
     else if (e.key === 'o' || e.key === 'O') { openPortfolio(); }
     else if (e.key === 'n' || e.key === 'N') { openAlerts(); }
-    else if (e.key === 'f' || e.key === 'F') { fit(); }
-    else if (e.key === 'r' || e.key === 'R') { focusRunning(); }
-    else if (e.key === 'l' || e.key === 'L') { toggleLive(); }
-    else if (e.key === '+' || e.key === '=') { const c = canvas.getBoundingClientRect(); zoomAt(c.width / 2, c.height / 2, 1.18); }
-    else if (e.key === '-' || e.key === '_') { const c = canvas.getBoundingClientRect(); zoomAt(c.width / 2, c.height / 2, 1 / 1.18); }
-    else if (e.key === '/') { e.preventDefault(); $('#q').focus(); }
-    else if (e.key === 'e' || e.key === 'E') { if (e.shiftKey) exportSvgDiagram(); else exportPng(); }
-    else if (e.key === 'm' || e.key === 'M') { if (e.shiftKey) exportMarkdownReport(); else setMinimap(!mmOn); }
+    else if (e.key === 'f' || e.key === 'F') { if (currentPage === 'tasks') { fit(); } }
+    else if (e.key === 'r' || e.key === 'R') { if (currentPage !== 'tasks') navigate('tasks'); requestAnimationFrame(focusRunning); }
+    else if (e.key === 'l' || e.key === 'L') { toggleAgentLive(); }
+    else if (e.key === 'a' || e.key === 'A') { toggleAgents(); }
+    else if (e.key === '+' || e.key === '=') { if (currentPage === 'tasks') { const c = canvas.getBoundingClientRect(); zoomAt(c.width / 2, c.height / 2, 1.18); } }
+    else if (e.key === '-' || e.key === '_') { if (currentPage === 'tasks') { const c = canvas.getBoundingClientRect(); zoomAt(c.width / 2, c.height / 2, 1 / 1.18); } }
+    else if (e.key === '/') { e.preventDefault(); if (currentPage !== 'tasks') navigate('tasks'); requestAnimationFrame(() => $('#q').focus()); }
+    else if (e.key === 'e' || e.key === 'E') { if (currentPage === 'tasks') { if (e.shiftKey) exportSvgDiagram(); else exportPng(); } }
+    else if (e.key === 'm' || e.key === 'M') { if (currentPage === 'tasks') { if (e.shiftKey) exportMarkdownReport(); else setMinimap(!mmOn); } }
     else if (e.key === 'i' || e.key === 'I') { openInsights(); }
     else if (e.key === 'c' || e.key === 'C') { openNewTask(); }
-    else if (e.key.indexOf('Arrow') === 0 && tag !== 'button' && tag !== 'select' && tag !== 'a') { e.preventDefault(); moveSelection(e.key); }
+    else if (currentPage === 'tasks' && e.key.indexOf('Arrow') === 0 && tag !== 'button' && tag !== 'select' && tag !== 'a') { e.preventDefault(); moveSelection(e.key); }
   });
-  window.addEventListener('resize', () => { applyView(); });
-  /* 回到窗口时补一帧；暂停自动刷新期间不抢跑（仍可点 ⟳ 立即刷新） */
+  window.addEventListener('resize', () => {
+    applyView();
+    if (AG.open) scheduleAgentLinks();
+    if (currentPage === 'agents' && AG.open) scheduleAgentLinks();
+  });
+  /* 回到窗口时补一帧；只轮询当前页面需要的数据；暂停期间不抢跑（仍可点 ⟳ 立即刷新） */
   const fbtn = $('#focusBtn'); if (fbtn) fbtn.addEventListener('click', () => clearFocus());
-  window.addEventListener('focus', () => { if (!isPollPaused(st.pollMs)) { poll(true); pollLive(); pollStall(true); pollLogs(); } });
+  window.addEventListener('focus', () => {
+    if (isPollPaused(st.pollMs)) return;
+    if (currentPage === 'tasks') { poll(true); pollLive(); pollStall(true); pollLogs(); }
+    else if (currentPage === 'command') { poll(true); pollLive(); }
+    else if (currentPage === 'agents') pollLive();
+  });
 }
 /* 搜索匹配（FlowLens-49）：带操作符时按 parseSearch/matchSearch 判定，纯文本照旧看标题 / 编号 / 负责人；
    同一搜索串只解析一次（节点多、applySearch 每节点都调）。 */
@@ -2673,8 +2783,9 @@ function applySearch() {
     if (!n) continue;
     if (n.agg) { el.classList.remove('dim'); continue; }
     const hit = matchNode(n, st.q);
-    el.classList.toggle('dim', !hit || (!!FOCUS && !FOCUS.ids.has(id)));
-    if (st.q && hit) hits++;
+    const watchHit = !st.watchOnly || isWatched(st.board, st.project, id);
+    el.classList.toggle('dim', !hit || !watchHit || (!!FOCUS && !FOCUS.ids.has(id)));
+    if (st.q && hit && watchHit) hits++;
   }
   const qc = $('#qCount');
   if (qc) { qc.textContent = st.q ? String(hits) : ''; qc.classList.toggle('none', !!st.q && !hits); qc.title = st.q ? searchSummary(searchParsed(st.q)) : ''; }
@@ -2689,7 +2800,7 @@ function focusFailGroup(sig, taskIds, label) {
   if (b) { b.hidden = !FOCUS; if (FOCUS) { b.textContent = '聚焦 ' + (sig || '') + ' ×' + FOCUS.ids.size + ' ✕'; b.title = label || ''; } }
   applySearch();
   const n = D && D.nodes.find(x => FOCUS.ids.has(x.id) && !nodeHiddenByFilter(x));
-  if (n) { closeInsights(); jumpToNode(n.id); return true; }
+  if (n) { gotoTaskNode(n.id); return true; }
   return false;
 }
 function clearFocus() {
@@ -2804,6 +2915,7 @@ function apply(d, refit) {
     processAlerts(prev.nodes, d.nodes, prevAt * 1000, lastSyncAt * 1000);
   }
   syncTrayTitle();
+  renderShellData();
 }
 async function loadFlow(refit) {
   if (!st.board || !st.project) return;
@@ -2840,15 +2952,262 @@ async function poll(force) {
   }
 }
 
+/* ---------- Agent 架构视图（FlowLens-61）：所有 Agent 的团队架构 / 谁在工作 / 在跑什么命令 ---------- */
+const AG = { open: false, tab: 'arch', data: null, cmds: [], ids: new Set(), sig: '', timer: null, clock: null, loading: false, err: '', linkTimers: [] };
+
+function agentsError(msg) {
+  AG.err = msg || '';
+  const err = $('#agentErr'), stage = $('#agentStage'), feed = $('.ag-feed');
+  if (err) { err.hidden = !AG.err; err.innerHTML = AG.err ? '<div><b>Agent 架构视图暂不可用</b>' + esc(AG.err) + '</div>' : ''; }
+  if (stage) stage.style.visibility = AG.err ? 'hidden' : '';
+  if (feed) feed.style.visibility = AG.err ? 'hidden' : '';
+}
+
+function agentStatsHtml(arch) {
+  return '<span class="ag-pill work"><b>' + arch.working + '</b> 工作中</span>' +
+    '<span class="ag-pill">共 <b>' + arch.total + '</b> 个 Agent</span>' +
+    '<span class="ag-pill">团队 <b>' + arch.teams.length + '</b></span>' +
+    '<span class="ag-pill">命令 <b>' + (AG.cmds || []).length + '</b></span>' +
+    '<span class="ag-pill"><span class="ag-clock" id="agentClock">' + fmtAgentClock(Math.floor(Date.now() / 1000)) + '</span></span>';
+}
+
+function agentColorOf(agents, name) {
+  return agentColor((agents || []).find(x => x.name === name));
+}
+
+/* 结构签名：只有「谁在工作 / 任务 / 活跃描述 / 最近一条命令」变了才重绘架构图，避免每 1.5s 重启动画 */
+function agentStageSig(data) {
+  return (data.agents || []).map(a => [
+    a.name, a.working ? '1' : '0', a.sessionTitle || '', a.activityDesc || '', a.startedAt || 0,
+    a.recent && a.recent.length ? a.recent[a.recent.length - 1].id : ''
+  ].join('~')).join('|');
+}
+
+function renderAgentStage(data) {
+  const inner = $('#agentStageInner');
+  if (!inner) return;
+  const arch = buildArchitecture(data);
+  const now = Math.floor(Date.now() / 1000);
+  inner.innerHTML = rootHtml(arch.root, now) + '<div class="ag-teams">' + arch.teams.map(t => teamHtml(t, now)).join('') + '</div>';
+  AG.sig = agentStageSig(data);
+  scheduleAgentLinks();
+}
+
+function scheduleAgentLinks() {
+  (AG.linkTimers || []).forEach(t => clearTimeout(t));
+  AG.linkTimers = [];
+  requestAnimationFrame(drawAgentLinks);
+  AG.linkTimers.push(setTimeout(drawAgentLinks, 90), setTimeout(drawAgentLinks, 420));
+}
+
+/* 架构连线：根节点底部 → 各团队面板顶部，曲线；有团队在工作时线变亮加流动光点 */
+function drawAgentLinks() {
+  if (!AG.open) return;
+  const stage = $('#agentStage'), svg = $('#agLinks'), inner = $('#agentStageInner');
+  if (!stage || !svg || !inner) return;
+  const root = inner.querySelector('.ag-rootwrap');
+  const teams = $$('.ag-team', inner);
+  if (!root || !teams.length) { svg.innerHTML = ''; return; }
+  const sr = stage.getBoundingClientRect();
+  /* 先缩回 0 再量：SVG 自身是绝对定位子元素，旧的大尺寸会把滚动容器撑开造成反馈 */
+  svg.setAttribute('width', '0'); svg.setAttribute('height', '0');
+  const w = inner.offsetWidth + 44;
+  const h = inner.offsetTop + inner.offsetHeight + 34;
+  svg.setAttribute('width', w); svg.setAttribute('height', h);
+  svg.setAttribute('viewBox', '0 0 ' + w + ' ' + h);
+  svg.innerHTML = '';
+  const NS = 'http://www.w3.org/2000/svg';
+  const rr = root.getBoundingClientRect();
+  const rx = rr.left - sr.left + stage.scrollLeft + rr.width / 2;
+  const ry = rr.bottom - sr.top + stage.scrollTop + 2;
+  teams.forEach(t => {
+    const tr = t.getBoundingClientRect();
+    const tx = tr.left - sr.left + stage.scrollLeft + tr.width / 2;
+    const ty = tr.top - sr.top + stage.scrollTop - 2;
+    const hot = t.classList.contains('hot');
+    const dy = Math.max(28, Math.abs(ty - ry) * 0.45);
+    const d = 'M ' + rx + ' ' + ry + ' C ' + rx + ' ' + (ry + dy) + ', ' + tx + ' ' + (ty - dy) + ', ' + tx + ' ' + ty;
+    const col = (t.style.getPropertyValue('--tc') || '#4F86C6').trim();
+    const p = document.createElementNS(NS, 'path');
+    p.setAttribute('d', d);
+    p.setAttribute('class', 'ag-link' + (hot ? ' hot' : ''));
+    if (hot) p.setAttribute('style', '--tc:' + col);
+    svg.appendChild(p);
+    if (hot) {
+      const c = document.createElementNS(NS, 'circle');
+      c.setAttribute('r', '2.6');
+      c.setAttribute('class', 'ag-spark');
+      c.setAttribute('fill', col);
+      c.setAttribute('color', col);
+      const m = document.createElementNS(NS, 'animateMotion');
+      m.setAttribute('dur', '2.4s'); m.setAttribute('repeatCount', 'indefinite'); m.setAttribute('path', d);
+      c.appendChild(m); svg.appendChild(c);
+    }
+  });
+}
+
+function removeAgentNewChip() { const c = $('#agentNewChip'); if (c) c.remove(); }
+
+function showAgentNewChip(n) {
+  const feed = $('.ag-feed');
+  if (!feed) return;
+  let c = $('#agentNewChip');
+  if (!c) {
+    c = document.createElement('button');
+    c.type = 'button'; c.id = 'agentNewChip'; c.className = 'ag-newchip';
+    c.addEventListener('click', () => {
+      const list = $('#agentFeed');
+      if (list) list.scrollTop = list.scrollHeight;
+      removeAgentNewChip();
+    });
+    feed.appendChild(c);
+  }
+  c.textContent = '↓ ' + n + ' 条新命令';
+}
+
+function renderAgentFeedFull(agents) {
+  const list = $('#agentFeed');
+  if (!list) return;
+  removeAgentNewChip();
+  if (!AG.cmds.length) { list.innerHTML = feedEmptyHtml(); return; }
+  list.innerHTML = AG.cmds.map(c => feedLineHtml(c, agentColorOf(agents, c.agent), false)).join('');
+  list.scrollTop = list.scrollHeight;
+}
+
+function appendAgentFeed(added, agents) {
+  const list = $('#agentFeed');
+  if (!list || !added.length) return;
+  const near = list.scrollHeight - list.scrollTop - list.clientHeight < 56;
+  const empty = list.querySelector('.ag-fempty');
+  if (empty) empty.remove();
+  list.insertAdjacentHTML('beforeend', added.map(c => feedLineHtml(c, agentColorOf(agents, c.agent), true)).join(''));
+  while (list.children.length > 300) list.removeChild(list.firstElementChild);
+  if (near) { list.scrollTop = list.scrollHeight; removeAgentNewChip(); }
+  else showAgentNewChip(added.length);
+}
+
+async function pullAgents(first) {
+  if (AG.loading) return;
+  AG.loading = true;
+  try {
+    const data = await invoke('agents_overview');
+    const agents = data.agents || [];
+    const incoming = data.commands || [];
+    AG.cmds = mergeCommands(AG.cmds, incoming, 300);
+    const added = first ? [] : diffCommands(AG.ids, AG.cmds);
+    AG.ids = new Set(AG.cmds.map(c => c.id));
+    AG.data = data;
+    agentsError('');
+    const sig = agentStageSig(data);
+    if (first || sig !== AG.sig || !$('#agentStageInner').children.length) renderAgentStage(data);
+    if (first) renderAgentFeedFull(agents);
+    else if (added.length) appendAgentFeed(added, agents);
+    const stats = $('#agentStats');
+    if (stats) stats.innerHTML = agentStatsHtml(buildArchitecture(data));
+  } catch (e) {
+    if (AG.open) agentsError(msgOf(e));
+  } finally {
+    AG.loading = false;
+  }
+}
+
+function agentClockTick() {
+  const c = $('#agentClock');
+  if (c) c.textContent = fmtAgentClock(Math.floor(Date.now() / 1000));
+}
+
+function openAgents(tab) {
+  const page = $('#agentPage');
+  if (!page) return;
+  if (AG.open) {
+    setAgentTab(tab || AG.tab || 'arch');
+    pullAgents(false);
+    showPage('agents');
+    return;
+  }
+  AG.open = true;
+  AG.cmds = []; AG.ids = new Set(); AG.sig = ''; AG.data = null;
+  page.hidden = false;
+  document.documentElement.classList.add('ag-lock');
+  document.body.classList.add('ag-lock');
+  setAgentTab(tab || 'arch');
+  showPage('agents');
+  agentsError('');
+  const inner = $('#agentStageInner');
+  if (inner) inner.innerHTML = '<div class="ag-fempty" style="color:var(--text-3);padding:60px 20px">正在读取 Agent 态势…</div>';
+  const svg = $('#agLinks'); if (svg) svg.innerHTML = '';
+  const stats = $('#agentStats'); if (stats) stats.innerHTML = '';
+  const feed = $('#agentFeed'); if (feed) feed.innerHTML = '';
+  removeAgentNewChip();
+  pullAgents(true);
+  if (st.pollMs > 0) pollLive();
+  AG.timer = setInterval(() => { if (!document.hidden && currentPage === 'agents' && st.pollMs > 0) pullAgents(false); }, 1500);
+  AG.clock = setInterval(agentClockTick, 1000);
+}
+
+function setAgentTab(tab) {
+  const t = tab === 'live' ? 'live' : 'arch';
+  AG.tab = t;
+  const page = $('#agentPage');
+  if (page) {
+    page.classList.toggle('tab-arch', t === 'arch');
+    page.classList.toggle('tab-live', t === 'live');
+  }
+  const sp = $('#agentSessionsPane'); if (sp) sp.hidden = t !== 'live';
+  const a = $('#agentTabArch'), l = $('#agentTabLive');
+  if (a) { a.classList.toggle('on', t === 'arch'); a.setAttribute('aria-selected', t === 'arch' ? 'true' : 'false'); }
+  if (l) { l.classList.toggle('on', t === 'live'); l.setAttribute('aria-selected', t === 'live' ? 'true' : 'false'); }
+  if (t === 'live') { renderAgentSessions(); if (st.pollMs > 0) pollLive(); }
+  else scheduleAgentLinks();
+}
+
+function renderAgentSessions() {
+  const el = $('#agentSessionBody');
+  if (!el) return;
+  const note = CUR_MODE === 'remote' ? '远程模式下不显示本机会话明细' : '';
+  el.innerHTML = liveGroupsHtml(isTauri ? (LIVE || { running: [], errors: [] }) : { running: [], errors: [] }, { showEmptyErr: true, remoteNote: note });
+  updateShellBadges();
+}
+
+function closeAgentsCore() {
+  const page = $('#agentPage');
+  if (page) page.hidden = true;
+  document.documentElement.classList.remove('ag-lock');
+  document.body.classList.remove('ag-lock');
+  if (!AG.open) return;
+  AG.open = false;
+  if (AG.timer) clearInterval(AG.timer);
+  if (AG.clock) clearInterval(AG.clock);
+  AG.timer = null; AG.clock = null;
+  removeAgentNewChip();
+  (AG.linkTimers || []).forEach(t => clearTimeout(t));
+  AG.linkTimers = [];
+}
+
+function closeAgents(stay) {
+  closeAgentsCore();
+  if (!stay) backFromPage('agents');
+}
+
+function toggleAgents() { if (currentPage === 'agents' && AG.tab === 'arch') closeAgents(); else openAgents('arch'); }
+function toggleAgentLive() { if (currentPage === 'agents' && AG.tab === 'live') closeAgents(); else openAgents('live'); }
+
 /* ---------- 刷新频率：flow 轮询（flow_rev/get_flow）与活动会话（list_live）统一走一个调度器 ----------
    间隔 st.pollMs 存本机 fl.poll，合法值 1500/5000/15000/30000，0 = 暂停。
    本地时钟 tick（执行中耗时 / 「N 秒前」同步字样）仍走 1s 定时器：暂停后能看出数据是哪一刻的。 */
 const poller = createPoller({
   run: async () => {
-    await poll(false);
-    await pollLive();
-    await pollStall(false);
-    await pollLogs();
+    /* 阶段 1：只轮询当前页面需要的数据；不可见页面不抢资源 */
+    if (currentPage === 'tasks' || currentPage === 'command') {
+      await poll(false);
+      await pollLive();
+    } else if (currentPage === 'agents') {
+      await pollLive();
+    }
+    if (currentPage === 'tasks') {
+      await pollStall(false);
+      await pollLogs();
+    }
   }
 });
 function applyPollUi() {
@@ -2932,18 +3291,23 @@ function toggleLive(force) {
   const want = force == null ? !el.classList.contains('open') : !!force;
   el.classList.toggle('open', want);
   const btn = $('#liveBtn'); if (btn) btn.classList.toggle('active', want);
+  const lt = $('#liveToggle'); if (lt) { lt.classList.toggle('on', want); lt.setAttribute('aria-pressed', want ? 'true' : 'false'); }
   try { localStorage.setItem('fl.liveOn', want ? '1' : '0'); } catch (e) { /* ignore */ }
   if (D && L.w) fit();
 }
 function renderLive() {
-  const el = $('#liveBody'); if (!el) return;
-  el.innerHTML = liveGroupsHtml(LIVE || { running: [], errors: [] }, { showEmptyErr: true });
+  const el = $('#liveBody');
+  if (el) el.innerHTML = liveGroupsHtml(LIVE || { running: [], errors: [] }, { showEmptyErr: true });
   const c = liveCounts(LIVE);
   const r = $('#lvRun'), e = $('#lvErr');
   if (r) r.textContent = c.run;
   if (e) e.textContent = c.err;
   const b = $('#liveBtn');
   if (b) { b.classList.toggle('has-run', c.run > 0); b.classList.toggle('has-err', c.err > 0); }
+  const cnt = $('#agentLiveCnt'); if (cnt) cnt.textContent = String(c.run + c.err);
+  if (AG.open && AG.tab === 'live') renderAgentSessions();
+  if (currentPage === 'command' && cmdScope === 'project' && D) renderCommandCenter();
+  updateShellBadges();
 }
 async function pollLive() {
   if (!isTauri || st.mode !== 'window' || livePolling) return;
@@ -2958,9 +3322,15 @@ async function pollLive() {
 function openLiveTask(id) {
   const n = NM.get(id);
   if (!n) { toast('这个任务不在当前项目流程图中'); return; }
-  if (st.hidden.has(n.status)) { st.hidden.delete(n.status); buildChips(); relayout(false); }
-  centerOn(n, Math.max(st.k, 0.95));
-  selectNode(id);
+  const run = () => {
+    try {
+      if (st.hidden.has(n.status)) { st.hidden.delete(n.status); buildChips(); relayout(false); }
+      centerOn(n, Math.max(st.k, 0.95));
+      selectNode(id);
+    } catch (e) { /* 页面切换期间画布还没铺开，下一次点击再试 */ }
+  };
+  if (currentPage !== 'tasks') { navigate('tasks'); requestAnimationFrame(() => requestAnimationFrame(run)); }
+  else run();
 }
 async function enterIsland() {
   if (!isTauri) return;
@@ -3315,11 +3685,12 @@ function openConn(tab) {
     $('#connTest').className = 'testres';
     $('#connSave').disabled = false;
     syncConnMode();
-    setSettingsTab(tab === 'ui' ? 'ui' : 'conn'); /* 非字符串（如 click 事件对象）回落到连接页 */
+    setSettingsTab(normalizeSettingsTab(typeof tab === 'string' ? tab : 'conn'));
     loadHarness();
     loadNotifyForm();
     loadBriefForm();
     $('#connMask').hidden = false;
+    showPage('settings');
     setTimeout(() => { if (connMode === 'remote') $('#connUrl').focus(); }, 40);
   }).catch(e => toast('读取连接设置失败：' + msgOf(e)));
 }
@@ -3329,6 +3700,7 @@ function closeConn() {
   const nu = $('#ntUrl'); if (nu) nu.value = '';
   ntMsg('', null);
   bfMsg('', null);
+  backFromPage('settings');
 }
 function syncConnMode() {
   document.querySelectorAll('#connModal .mode').forEach(b => b.classList.toggle('on', b.dataset.mode === connMode));
@@ -3407,7 +3779,7 @@ function bindLocate() {
     const p = listen('fl:locate', ev => {
       const id = ev && ev.payload != null ? String(ev.payload) : '';
       if (!id) return;
-      if (NM.has(id)) { closeAlerts(); jumpToNode(id); toast('已定位到 ' + id); }
+      if (NM.has(id)) { gotoTaskNode(id); toast('已定位到 ' + id); }
       else toast('任务 ' + id + ' 不在当前项目里');
     });
     if (p && p.catch) p.catch(() => {});
@@ -3504,10 +3876,11 @@ async function testNotify() {
   finally { btn.disabled = false; }
 }
 function setSettingsTab(tab) {
-  if (tab !== 'conn' && tab !== 'harness' && tab !== 'notify' && tab !== 'brief' && tab !== 'ui' && tab !== 'audit') tab = 'conn';
+  tab = normalizeSettingsTab(tab);
   if (tab === 'notify' && !notifySectionAllowed()) tab = 'conn';
   if (tab === 'brief' && !briefSectionAllowed()) tab = 'conn';
   if (tab === 'audit' && !notifySectionAllowed()) tab = 'conn';
+  if (tab === 'advanced' && (CUR_MODE === 'remote' || connMode === 'remote')) tab = 'conn';
   settingsTab = tab;
   document.querySelectorAll('#connModal .stab').forEach(b => {
     const on = b.dataset.stab === tab;
@@ -3520,12 +3893,14 @@ function setSettingsTab(tab) {
   $('#paneBrief').hidden = tab !== 'brief';
   $('#paneUi').hidden = tab !== 'ui';
   $('#paneAudit').hidden = tab !== 'audit';
+  const pa = $('#paneAdvanced'); if (pa) pa.hidden = tab !== 'advanced';
   $('#footConn').hidden = tab !== 'conn';
   $('#footHarness').hidden = tab !== 'harness';
   $('#footNotify').hidden = tab !== 'notify';
   $('#footBrief').hidden = tab !== 'brief';
   $('#footUi').hidden = tab !== 'ui';
   $('#footAudit').hidden = tab !== 'audit';
+  const fa = $('#footAdvanced'); if (fa) fa.hidden = tab !== 'advanced';
   if (tab === 'ui') fillUiForm();
   if (tab === 'audit') loadAudit();
 }
@@ -3830,8 +4205,9 @@ function renderConnBadge(mode) {
     btn.classList.toggle('remote', remote);
     btn.title = (remote ? '设置 · 当前：远程 Hermes（HTTP API）' : '设置 · 当前：本地 Hermes（只读直读）') + ' · Harness 接入（Codex / DeepSeek）';
   }
-  if (src) src.textContent = remote ? '远程 API · 只读' : '本地只读';
-  const qb = $('#queryBtn'); if (qb) { qb.hidden = remote; if (!remote && !qb.title.includes('只读查询台')) qb.title = '只读查询台'; }
+  if (src) src.textContent = remote ? '远程 API · 只读' : '本地 · 可操作';
+  const qb = $('#advancedQueryBtn'); if (qb) { qb.hidden = remote; if (!remote && !qb.title.includes('只读查询台')) qb.title = '打开只读查询台（弹窗）'; }
+  const at = $('#stabAdvanced'); if (at) at.hidden = remote;
 }
 
 /* 切换连接 / 首次加载数据：boards → projects → flow */
@@ -3885,6 +4261,373 @@ async function reconnect() {
   return ok;
 }
 
+/* ---------- 外壳路由：侧栏 6+1 页面（阶段 1，纯信息架构，无新增写操作） ---------- */
+const BASE_PANES = { command: 'pageCommand', tasks: 'pageTasks', inbox: 'pageInbox' };
+
+function syncSidebarState() {
+  const collapsed = document.body.classList.contains('sb-collapsed');
+  const t = $('#sbToggle'); if (t) { t.textContent = collapsed ? '»' : '«'; t.title = collapsed ? '展开侧栏' : '收起侧栏'; }
+}
+
+function applySidebar(collapsed, persist) {
+  document.body.classList.toggle('sb-collapsed', !!collapsed);
+  if (persist !== false && !DET.detached) { try { localStorage.setItem('fl.sidebar', collapsed ? '1' : '0'); } catch (_) {} }
+  syncSidebarState();
+  requestAnimationFrame(() => {
+    if (currentPage === 'tasks') { if (D) { applyView(); if (L && L.w) relayout(true); } }
+    else if (currentPage === 'agents' && AG.open) scheduleAgentLinks();
+  });
+}
+
+function initSidebar() {
+  let saved = null;
+  try { saved = localStorage.getItem('fl.sidebar'); } catch (_) {}
+  applySidebar(initialSidebarCollapsed(saved, window.innerWidth), false);
+}
+
+function showPage(page, opts = {}) {
+  page = normalizePage(page, { detached: DET.detached });
+  const prev = currentPage;
+  if (page !== prev && ['command', 'tasks', 'inbox'].includes(prev)) returnPage = prev;
+  currentPage = page;
+  /* 离开的页面收起浮层 / 定时器（不动画，不递归） */
+  if (page !== 'agents') closeAgentsCore();
+  if (page !== 'insights') { const m = $('#insightMask'); if (m) m.hidden = true; }
+  if (page !== 'activity') { const m = $('#alertMask'); if (m) m.hidden = true; }
+  if (page !== 'settings') { const m = $('#connMask'); if (m) m.hidden = true; }
+  for (const [id, paneId] of Object.entries(BASE_PANES)) {
+    const el = $('#' + paneId);
+    if (el) el.hidden = page !== id;
+  }
+  document.body.dataset.page = page;
+  if (!DET.detached && !opts.skipPersist) { try { localStorage.setItem('fl.page', page); } catch (_) {} }
+  $$('#sidebar .navitem').forEach(b => {
+    const on = b.dataset.page === page;
+    b.classList.toggle('on', on);
+    if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+  });
+  const pname = D && D.project && D.project.name ? D.project.name : '';
+  document.title = DET.detached ? detachedTitle(D && D.board, pname) : pageTitle(page, pname);
+  if (page === 'command') renderCommandCenter();
+  else if (page === 'inbox') renderInbox();
+  else if (page === 'tasks') {
+    requestAnimationFrame(() => {
+      if (currentPage !== 'tasks') return;
+      if (D) { applyView(); if (L && L.w) relayout(true); }
+    });
+  }
+  updateShellBadges();
+}
+
+function navigate(page, opts = {}) {
+  page = normalizePage(page, { detached: DET.detached });
+  if (page === 'tasks') {
+    showPage('tasks', opts);
+    if (st.pollMs > 0) { poll(true); pollLive(); }
+  } else if (page === 'command') {
+    if (opts.scope) cmdScope = ['project', 'portfolio'].includes(opts.scope) ? opts.scope : 'project';
+    showPage('command', opts);
+    if (st.pollMs > 0) { poll(true); pollLive(); }
+  } else if (page === 'inbox') {
+    showPage('inbox', opts);
+  } else if (page === 'agents') {
+    openAgents(opts.tab || 'arch');
+  } else if (page === 'insights') {
+    openInsights();
+  } else if (page === 'activity') {
+    openAlerts();
+  } else if (page === 'settings') {
+    openConn(opts.tab);
+  }
+}
+
+/* 从壳内页面返回上一页面（关闭按钮 / Esc） */
+function backFromPage(page) {
+  const to = normalizePage(returnPage && returnPage !== page ? returnPage : 'tasks', { detached: DET.detached });
+  showPage(to);
+  if (to === 'tasks') requestAnimationFrame(() => { if (D && L && L.w) relayout(true); });
+  return to;
+}
+
+/* 通知图标 / 角标同步：待我处理 = 待审 + 阻塞（含僵尸运行），动态 = 未读提醒 */
+function updateShellBadges() {
+  let pending = 0;
+  if (D && Array.isArray(D.nodes)) {
+    for (const n of D.nodes) {
+      if (!n || n.boundary || n.status === 'archived') continue;
+      if (n.status === 'review' || n.status === 'blocked' || (n.status === 'running' && n.orphan)) pending++;
+    }
+  }
+  const ib = $('#navInboxBadge');
+  if (ib) { ib.textContent = pending > 99 ? '99+' : String(pending); ib.hidden = pending <= 0; }
+  const ab = $('#alertCnt');
+  if (ab) {
+    ab.textContent = alertUnread > 99 ? '99+' : String(alertUnread);
+    ab.hidden = alertUnread <= 0;
+    const btn = $('#alertBtn');
+    if (btn) btn.classList.toggle('hasunread', alertUnread > 0);
+  }
+  const lb = $('#agentLiveCnt');
+  if (lb) { const c = liveCounts(LIVE); lb.textContent = String(c.run + c.err); }
+}
+
+function renderShellData() {
+  updateShellBadges();
+  if (currentPage === 'command') renderCommandCenter();
+  else if (currentPage === 'inbox') renderInbox();
+}
+
+/* 指挥中心（只读）：一屏回答「怎么样 / 谁在跑 / 什么等我处理 / 最近动态」 */
+function cmdTile(label, value, small, cls, attrs, dotVar) {
+  const a = attrs || '';
+  const dot = dotVar ? '<i class="cmd-dot" style="--c:' + dotVar + '"></i>' : '';
+  return '<button type="button" class="cmd-tile ' + (cls || '') + (a ? '' : ' static') + '" ' + a + '>' +
+    '<label>' + dot + esc(label) + '</label><b>' + esc(value) + '</b><small>' + esc(small || '') + '</small></button>';
+}
+
+function cmdProjectHtml(m) {
+  const I = m;
+  const evTone = e => e.tone || (e.kind === 'blocked' ? 'bad' : (e.kind === 'done' ? 'ok' : ''));
+  const mix = m.statusMix.map(x => '<i style="width:' + x.pct + '%;background:var(--st-' + x.status + ')" title="' + esc(x.label + ' ' + x.count + ' · ' + x.pct + '%') + '"></i>').join('');
+  const mixList = m.statusMix.map(x => '<button type="button" data-cmd="status" data-status="' + x.status + '"><i style="--c:var(--st-' + x.status + ')"></i>' + esc(x.label) + ' ' + x.count + '</button>').join('');
+  const runRows = m.live.running.slice(0, 5).map(r => {
+    const since = r.startedAt ? Math.max(0, Date.now() - r.startedAt) : 0;
+    return '<button type="button" class="cmd-run" data-cmd="live" data-task="' + esc(r.taskId || '') + '" title="' + esc((r.profile || '') + ' · ' + (r.detail || '')) + '">' +
+      '<i class="cmd-rdot"></i><span class="cmd-rmain"><span class="cmd-rt">' + esc(r.title || r.profile || '会话') + '</span>' +
+      '<span class="cmd-rs">' + esc((r.profile || '') + (r.detail ? ' · ' + r.detail : '')) + '</span></span>' +
+      '<span class="cmd-rtime" data-live-since="' + (r.startedAt || '') + '">' + (r.startedAt ? fsDur(since) : '') + '</span></button>';
+  }).join('');
+  const runNodes = m.running.slice(0, 5).map(n => '<button type="button" class="cmd-run" data-cmd="task" data-id="' + esc(n.id) + '"><i class="cmd-rdot"></i>' +
+    '<span class="cmd-rmain"><span class="cmd-rt">' + esc(n.title || n.id) + '</span><span class="cmd-rs">' + esc((n.assignee || '未指派') + ' · ' + n.id) + '</span></span>' +
+    '<span class="cmd-rtime" data-since="' + (n.startedAt || '') + '">' + (n.elapsedMs != null ? fsDur(n.elapsedMs) : '') + '</span></button>').join('');
+  const runHtml = runRows || runNodes || '<div class="cmd-empty">当前没有运行中的会话或任务</div>';
+  const pendingHtml = m.pending.slice(0, 5).map(p => {
+    const label = p.kind === 'review' ? '待审' : (p.kind === 'zombie' ? '僵尸认领' : '阻塞');
+    const age = p.since ? fsDur(Math.max(0, Date.now() - (Number(p.since) > 1e11 ? Number(p.since) : Number(p.since) * 1000))) : '';
+    return '<button type="button" class="cmd-pitem" data-cmd="task" data-id="' + esc(p.id) + '"><span class="cmd-pk ' + p.kind + '">' + label + '</span>' +
+      '<span class="cmd-pt" title="' + esc(p.title) + '">' + esc(p.id + ' · ' + p.title) + '</span><span class="cmd-pm">' + esc((p.assignee ? p.assignee + ' · ' : '') + age) + '</span></button>';
+  }).join('');
+  const days = m.daily.map(d => '<div class="cmd-day" title="' + d.label + '：新建 ' + d.created + ' · 完成 ' + d.done + '"><div class="cmd-bars">' +
+    '<i class="made" style="height:' + Math.max(2, Math.round(d.created / m.dailyMax * 100)) + '%"></i>' +
+    '<i class="fin" style="height:' + Math.max(2, Math.round(d.done / m.dailyMax * 100)) + '%"></i></div><span class="cmd-dl">' + esc(d.label) + '</span></div>').join('');
+  const events = m.recentEvents.length ? m.recentEvents.map(e => {
+    const when = e.ts ? new Date(e.ts).toTimeString().slice(0, 5) : '';
+    return '<button type="button" class="cmd-ev" data-tone="' + esc(evTone(e)) + '" data-cmd="' + (e.nodeId ? 'task' : 'page') + '" data-id="' + esc(e.nodeId || '') + '" data-page="activity">' +
+      '<i class="cmd-evd"></i><span class="cmd-et">' + esc((e.nodeId ? e.nodeId + ' ' : '') + (e.label || e.kind) + (e.detail ? '：' + e.detail : '')) + '</span><span class="cmd-em">' + esc(when) + '</span></button>';
+  }).join('') : '<div class="cmd-empty">当前项目还没有事件</div>';
+  const alertsLine = m.alerts.unread ? ' · 未读提醒 ' + m.alerts.unread : '';
+  const cost = m.hasCost ? '¥' + Number(m.costUsd).toFixed(2) : '—';
+
+  return '' +
+    '<div class="cmd-grid">' +
+      '<section class="cmd-card"><div class="cmd-card-h"><h3>当前运行</h3><span><em>' + (m.live.count ? m.live.count + ' 个会话' : m.runningCount + ' 个任务') + '</em> <button class="cmd-link" data-cmd="page" data-page="agents" data-tab="live">全部会话 →</button></span></div>' +
+        '<div>' + runHtml + '</div>' +
+        (m.live.errors ? '<div class="cmd-empty" style="text-align:left;padding:4px 8px">有 ' + m.live.errors + ' 个报错会话，去「Agent · 会话」查看</div>' : '') +
+      '</section>' +
+      '<section class="cmd-card"><div class="cmd-card-h"><h3>待我处理</h3><span><em>' + m.pendingCount + ' 项' + alertsLine + '</em> <button class="cmd-link" data-cmd="page" data-page="inbox">收件箱 →</button></span></div>' +
+        '<div class="cmd-pending">' + (pendingHtml || '<div class="cmd-empty">现在没有待审或阻塞任务' + (m.alerts.unread ? '；有 ' + m.alerts.unread + ' 条未读动态' : '') + '</div>') + '</div>' +
+        '<div class="cmd-qa"><button class="btn" data-cmd="page" data-page="inbox">查看全部 ' + m.pendingCount + ' 项</button>' +
+        '<button class="btn" data-cmd="page" data-page="activity">动态' + (m.alerts.unread ? ' (' + m.alerts.unread + ')' : '') + '</button></div>' +
+      '</section>' +
+    '</div>' +
+    '<div class="cmd-grid">' +
+      '<section class="cmd-card"><div class="cmd-card-h"><h3>状态分布</h3><em>' + m.total + ' 个任务（不含归档）</em></div>' +
+        '<div class="cmd-mixbar" title="任务状态分布">' + (mix || '<i style="width:100%;background:var(--subtle-2)"></i>') + '</div>' +
+        '<div class="cmd-mix">' + (mixList || '<span>暂无任务</span>') + '</div>' +
+      '</section>' +
+      '<section class="cmd-card"><div class="cmd-card-h"><h3>近 7 天活动</h3><span class="cmd-legend"><span><i style="background:var(--brand-2)"></i>新建</span><span><i style="background:var(--st-done)"></i>完成</span></span></div>' +
+        '<div class="cmd-days">' + days + '</div>' +
+      '</section>' +
+    '</div>' +
+    '<div class="cmd-grid">' +
+      '<section class="cmd-card"><div class="cmd-card-h"><h3>最近动态</h3><button class="cmd-link" data-cmd="page" data-page="activity">全部动态 →</button></div>' +
+        '<div class="cmd-events">' + events + '</div>' +
+      '</section>' +
+      '<section class="cmd-card"><div class="cmd-card-h"><h3>成本与用量</h3><button class="cmd-link" data-cmd="page" data-page="insights">洞察 →</button></div>' +
+        '<div class="cmd-tiles" style="grid-template-columns:repeat(2,minmax(0,1fr))">' +
+          cmdTile('累计成本', cost, m.hasCost ? (m.usageTasks + ' 个任务有用量') : '当前数据没有 usage', 'static') +
+          cmdTile('平均交付耗时', m.avgDurMs != null ? fsDur(m.avgDurMs) : '—', I.done ? '已完成且含起止时间' : '暂无完成样本', 'static') +
+        '</div>' +
+        '<div class="cmd-qa"><button class="btn" data-cmd="page" data-page="insights">体检与费用归因</button><button class="btn" data-cmd="newtask">＋ 新建任务</button></div>' +
+      '</section>' +
+    '</div>';
+}
+
+function cmdPortfolioHtml(pf) {
+  if (!pf || !pf.items || !pf.items.length) return '<div class="cmd-card"><div class="cmd-empty">这个看板下没有注册项目</div></div>';
+  const rows = pf.items.map(it => {
+    if (it.error) return '<div class="cmd-port-row" style="cursor:default"><span class="cpn"><b>' + esc((it.project && it.project.name) || '项目') + '</b><span>' + esc((it.project && (it.project.slug || it.project.id)) || '') + '</span></span><span class="cpp" style="color:var(--st-blocked-ink)">读取失败：' + esc(it.error) + '</span></div>';
+    const c = it.counts || {};
+    const pct = v => it.total ? (v / it.total * 100).toFixed(1) + '%' : '0%';
+    const segs = ['done', 'running', 'blocked', 'review', 'ready', 'todo', 'scheduled', 'triage'].filter(k => c[k]).map(k => '<i class="' + k + '" style="width:' + pct(c[k]) + ';background:var(--st-' + k + ')"></i>').join('');
+    return '<button type="button" class="cmd-port-row" data-cmd="project" data-id="' + esc(it.project.id) + '"><span class="cpn"><b>' + esc(it.project.name || it.project.slug || it.project.id) + '</b><span>' + esc(it.project.slug || it.project.id) + (it.project.id === st.project ? ' · 当前' : '') + '</span></span>' +
+      '<span class="cpb">' + segs + '</span><span class="cpp">' + (c.done || 0) + '/' + it.total + ' · ' + it.pct + '%' + ((c.running ? ' · 跑 ' + c.running : '') + (c.review ? ' · 审 ' + c.review : '') + (c.blocked ? ' · 阻 ' + c.blocked : '')) + '</span></button>';
+  }).join('');
+  return '<div class="cmd-tiles">' +
+    cmdTile('完成进度', pf.pct + '%', pf.done + ' / ' + pf.total + ' 已完成', 'done') +
+    cmdTile('执行中', String(pf.running), (pf.failed ? pf.failed + ' 个项目读取失败' : '跨项目当前'), 'run') +
+    cmdTile('待审', String(pf.review), '等待验收', 'rev') +
+    cmdTile('阻塞', String(pf.blocked), '需要处理', 'blk') +
+    '</div><div class="cmd-card"><div class="cmd-card-h"><h3>项目总览</h3><span><em>看板 ' + esc(st.board || '') + ' · ' + pf.items.length + ' 个项目</em> <button class="cmd-link" data-cmd="allboards">所有看板 →</button></span></div>' + rows + '</div>' +
+    '<div class="cmd-card"><div class="cmd-card-h"><h3>跨看板</h3><button class="cmd-link" data-cmd="allboards">打开看板总览 →</button></div><div class="cmd-empty" style="text-align:left">看板总览弹窗仍保留（所有看板一屏）；跨项目进度在上方直接展示。</div></div>';
+}
+
+function renderCommandCenter(forcePort) {
+  const el = $('#pageCommand');
+  if (!el) return;
+  if (!D) {
+    el.innerHTML = '<div class="cmd-wrap"><div class="cmd-head"><div><h2>指挥中心</h2><div class="cmd-sub">正在读取看板数据…</div></div></div>' +
+      '<div class="cmd-card"><div class="cmd-empty">数据加载后这里会显示当前项目的进度、运行中任务、待处理与最近动态。</div></div></div>';
+    return;
+  }
+  const now = Date.now();
+  const I = computeInsights(D, now);
+  const U = aggregateUsage(D.nodes || []);
+  const cost = sumCostUsd(D.nodes || []);
+  const m = buildDashboard(D, LIVE, ALERTS, now, { avgDurMs: I.avgDur, costUsd: cost.total, hasCost: cost.has, usageTasks: U.total.tasks, unread: alertUnread });
+  const header = '<div class="cmd-head"><div><h2>指挥中心</h2><div class="cmd-sub">' + esc((st.board || '') + ' / ' + m.project) + ' · ' + esc(m.total + ' 个任务 · 完成 ' + m.pct + '%') + ' · 刷新间隔 ' + esc(pollLabel(st.pollMs)) + (lastSyncAt ? ' · 更新于 ' + esc(rel(lastSyncAt)) : '') + '</div></div>' +
+    '<div class="cmd-actions"><div class="cmd-seg" role="group" aria-label="指挥中心范围">' +
+      '<button type="button" class="' + (cmdScope === 'project' ? 'on' : '') + '" data-cmd="scope" data-scope="project">当前项目</button>' +
+      '<button type="button" class="' + (cmdScope === 'portfolio' ? 'on' : '') + '" data-cmd="scope" data-scope="portfolio">项目总览</button></div>' +
+      '<button class="btn" data-cmd="refresh" title="立即刷新当前看板与活动会话">⟳ 刷新</button>' +
+      '<button class="btn primary" data-cmd="newtask">＋ 新建任务</button></div></div>';
+  let body = '';
+  if (cmdScope === 'portfolio') {
+    body = '<div id="cmdPortfolio"><div class="cmd-card"><div class="cmd-empty">正在读取本看板所有项目…</div></div></div>';
+  } else {
+    body = cmdProjectHtml(m);
+  }
+  el.innerHTML = '<div class="cmd-wrap">' + header + body + '</div>';
+  if (cmdScope === 'portfolio') renderCmdPortfolio(forcePort);
+}
+
+async function renderCmdPortfolio(force) {
+  const box = $('#cmdPortfolio');
+  if (!box) return;
+  const key = (st.board || '') + '|' + (projects || []).map(p => p.id).join(',');
+  if (!force && cmdPortCache.data && cmdPortCache.key === key && Date.now() - cmdPortCache.at < 3000) {
+    box.innerHTML = cmdPortfolioHtml(cmdPortCache.data);
+    return;
+  }
+  const seq = ++cmdPortSeq;
+  box.innerHTML = '<div class="cmd-card"><div class="cmd-empty">正在读取 ' + (projects || []).length + ' 个项目…</div></div>';
+  try {
+    const rows = await Promise.all((projects || []).map(async p => {
+      try { return { project: p, flow: await invoke('get_flow', { board: st.board, project: p.id }) }; }
+      catch (e) { return { project: p, error: msgOf(e) }; }
+    }));
+    if (seq !== cmdPortSeq) return;
+    const pf = portfolioSummary(rows);
+    cmdPortCache = { key, data: pf, at: Date.now() };
+    const live = $('#cmdPortfolio');
+    if (live) live.innerHTML = cmdPortfolioHtml(pf);
+  } catch (e) {
+    if (seq !== cmdPortSeq) return;
+    const live = $('#cmdPortfolio');
+    if (live) live.innerHTML = '<div class="cmd-card"><div class="cmd-empty">读取项目总览失败：' + esc(msgOf(e)) + '</div></div>';
+  }
+}
+
+/* 待我处理：阶段 1 只读预览（当前项目待审 / 阻塞），写操作在阶段 2 接入 */
+function renderInbox() {
+  const el = $('#pageInbox');
+  if (!el) return;
+  if (!D) {
+    el.innerHTML = '<div class="inbox-wrap"><h2>待我处理</h2><div class="inbox-note">正在读取看板数据…</div></div>';
+    return;
+  }
+  const m = buildDashboard(D, LIVE, ALERTS, Date.now(), { unread: alertUnread });
+  const items = m.pending.map(p => {
+    const label = p.kind === 'review' ? '待审' : (p.kind === 'zombie' ? '僵尸认领' : '阻塞');
+    const age = p.since ? fsDur(Math.max(0, Date.now() - (Number(p.since) > 1e11 ? Number(p.since) : Number(p.since) * 1000))) : '';
+    return '<button type="button" class="inbox-item" data-inbox="' + esc(p.id) + '"><span class="ibk ' + p.kind + '">' + label + '</span>' +
+      '<span class="ibm"><span class="ibt">' + esc(p.title || p.id) + '</span><span class="ibs">' + esc(p.id + (p.assignee ? ' · 负责人 ' + p.assignee : '') + (age ? ' · 已等待 ' + age : '')) + '</span></span>' +
+      '<span class="ibact">查看任务 →</span></button>';
+  }).join('');
+  el.innerHTML = '<div class="inbox-wrap"><h2>待我处理</h2>' +
+    '<div class="inbox-note">当前项目 ' + m.pendingCount + ' 项需要关注（待审 ' + m.reviewCount + ' · 阻塞/僵尸 ' + m.blockedCount + '）' + (m.alerts.unread ? ' · 未读动态 ' + m.alerts.unread : '') + '<br>阶段 1 仅只读预览：验收通过 / 打回 / 解阻塞 / 改派等写操作与全部看板聚合在阶段 2 开放，入口仍走抽屉与官方 CLI。</div>' +
+    '<div class="inbox-list">' + (items || '<div class="cmd-card"><div class="cmd-empty">当前项目现在没有待审或阻塞任务</div></div>') + '</div>' +
+    (m.alerts.unread ? '<div class="cmd-card"><div class="cmd-card-h"><h3>未读动态</h3><button class="cmd-link" data-inbox="__activity">查看动态 →</button></div><div class="cmd-empty" style="text-align:left">有 ' + m.alerts.unread + ' 条未读提醒，动态页查看历史与规则。</div></div>' : '') +
+    '</div>';
+}
+
+function cmdClick(e) {
+  const t = e.target.closest('[data-cmd]');
+  if (!t) return;
+  const cmd = t.dataset.cmd;
+  if (cmd === 'scope') {
+    cmdScope = t.dataset.scope === 'portfolio' ? 'portfolio' : 'project';
+    renderCommandCenter();
+    return;
+  }
+  if (cmd === 'page') {
+    const p = t.dataset.page;
+    if (t.dataset.tab) openAgents(t.dataset.tab);
+    else navigate(p);
+    return;
+  }
+  if (cmd === 'task') { navigateToTask(t.dataset.id); return; }
+  if (cmd === 'status') {
+    const s = t.dataset.status;
+    if (!s) return;
+    const all = ['triage', 'todo', 'scheduled', 'ready', 'running', 'blocked', 'review', 'done'];
+    st.hidden = new Set(all.filter(k => k !== s));
+    st.hidden.add('archived');
+    saveState();
+    navigate('tasks');
+    if (D) { buildChips(); relayout(true); }
+    toast('已按状态筛选：' + (DASH_LABELS[s] || s));
+    return;
+  }
+  if (cmd === 'live') {
+    const id = t.dataset.task || '';
+    if (id && NM.has(id)) navigateToTask(id);
+    else navigate('agents', { tab: 'live' });
+    return;
+  }
+  if (cmd === 'project') {
+    const id = t.dataset.id || '';
+    if (!id) return;
+    cmdScope = 'project';
+    if (id !== st.project) switchProject(id).then(() => { if (currentPage === 'command') renderCommandCenter(); });
+    else { showPage('command'); }
+    return;
+  }
+  if (cmd === 'allboards') { openAllBoards(); return; }
+  if (cmd === 'refresh') { refreshNow(); if (cmdScope === 'portfolio') renderCmdPortfolio(true); return; }
+  if (cmd === 'newtask') { openNewTask(); return; }
+}
+
+/* 待我处理：条目点击（阶段 1 只读）→ 定位当前项目任务 / 动态页 */
+function inboxClick(e) {
+  const t = e.target.closest('[data-inbox]');
+  if (!t) return;
+  if (t.dataset.inbox === '__activity') { navigate('activity'); return; }
+  navigateToTask(t.dataset.inbox);
+}
+
+/* 从任意页面跳到任务页并定位节点：先切页、收起其他页面，等画布铺开后再定位 */
+function gotoTaskNode(id) {
+  if (!id) return;
+  if (currentPage !== 'tasks') navigate('tasks');
+  closeInsights(false);
+  closeAlerts(false);
+  const go = () => { if (NM.has(id)) { jumpToNode(id); const el = els.get(id); if (el && el.focus) el.focus({ preventScroll: true }); } };
+  requestAnimationFrame(() => requestAnimationFrame(go));
+}
+
+function navigateToTask(id) {
+  if (!id) return;
+  if (!D || !NM.has(id)) { toast('任务 ' + id + ' 不在当前项目，先切到对应项目'); return; }
+  navigate('tasks');
+  if (st.watchOnly && !isWatched(st.board, st.project, id)) {
+    st.watchOnly = false; updateWatchBtn();
+    buildNodes(); relayout(true);
+  }
+  if (st.hidden.has(NM.get(id).status)) { st.hidden.delete(NM.get(id).status); buildChips(); relayout(false); }
+  requestAnimationFrame(() => { if (NM.has(id)) jumpToNode(id); });
+}
+
 /* ---------- boot ---------- */
 async function boot() {
   if (isTauri) document.body.classList.add('tauri');
@@ -3908,6 +4651,8 @@ async function boot() {
   bind();
   bindReplayUi();
   bindQueryUi();
+  initSidebar();
+  showPage('command', { skipPersist: true });
   applyCritChip();
   updateFilterUi();
   UI = applyUiPrefs(UI);
@@ -3972,6 +4717,10 @@ async function boot() {
   }
   await loadNotifyCfg(); /* 通知配置（本机 settings.json）就位后再起轮询，避免首轮告警漏推 / 误推 */
   await initData(true);
+  /* 阶段 1：默认落地指挥中心；记住上次页面；独立窗口固定落任务页 */
+  const bootPage = normalizePage(DET.detached ? 'tasks' : (localStorage.getItem('fl.page') || 'command'), { detached: DET.detached });
+  if (bootPage === 'command') showPage('command');
+  else navigate(bootPage);
 }
 
 /* ---------- 导出整张流程图 PNG ---------- */
@@ -4257,7 +5006,7 @@ function closeHelp() { const m = $('#helpMask'); if (m) m.hidden = true; }
 
 /* ---------- 项目体检 ---------- */
 let lastInsights = null;
-function closeInsights() { const m = $('#insightMask'); if (m) m.hidden = true; }
+function closeInsights(stay) { const m = $('#insightMask'); if (m) m.hidden = true; if (!stay) backFromPage('insights'); }
 function fsDur(ms) { return fmtDurMs(ms) || '0s'; }
 /* 体检 · 模型与用量：按模型聚合 token 费用（aggregateUsage 纯函数，只读；无 usage 数据时显示空态说明） */
 function usageSectionHtml() {
@@ -4565,7 +5314,7 @@ function paintCostTrend() {
       ev.stopPropagation();
       const id = x.dataset.costjump;
       if (!id) return;
-      if (NM.has(id)) { closeInsights(); jumpToNode(id); }
+      if (NM.has(id)) gotoTaskNode(id);
       else toast('这张卡（' + id + '）已不在当前项目里，看板里没有可定位的节点');
     }));
   }
@@ -4690,7 +5439,7 @@ function stallChipPaint() {
   b.title = '卡死雷达：' + txt + '（点击看清单）';
 }
 function bindStallBox() {
-  $$('#stallBox [data-jump]').forEach(x => x.addEventListener('click', (ev) => { ev.stopPropagation(); closeInsights(); jumpToNode(x.dataset.jump); }));
+  $$('#stallBox [data-jump]').forEach(x => x.addEventListener('click', (ev) => { ev.stopPropagation(); gotoTaskNode(x.dataset.jump); }));
   const more = $('#stallMore'); if (more) more.addEventListener('click', (ev) => { ev.stopPropagation(); openStall(); });
 }
 function paintStall() {
@@ -4772,7 +5521,7 @@ function failsigSectionHtml() {
     '<div id="fsBox">' + failsigInnerHtml() + '</div></div>';
 }
 function bindFailsigBox() {
-  $$('#fsBox [data-fjump]').forEach(x => x.addEventListener('click', (ev) => { ev.stopPropagation(); const id = x.dataset.fjump; closeInsights(); jumpToNode(id); }));
+  $$('#fsBox [data-fjump]').forEach(x => x.addEventListener('click', (ev) => { ev.stopPropagation(); gotoTaskNode(x.dataset.fjump); }));
   $$('#fsBox [data-fcopy]').forEach(x => x.addEventListener('click', (ev) => {
     ev.stopPropagation();
     const g = ((FAILSIG && FAILSIG.groups) || []).find(z => z.sig === x.dataset.fcopy);
@@ -5055,8 +5804,9 @@ function openInsights() {
     saveSnaps(); toast('已清空这个项目的快照历史');
     openInsights();
   });
-  $$('#insightBody [data-jump]').forEach(b => b.addEventListener('click', () => { closeInsights(); jumpToNode(b.dataset.jump); }));
+  $$('#insightBody [data-jump]').forEach(b => b.addEventListener('click', () => { navigate('tasks'); closeInsights(false); requestAnimationFrame(() => jumpToNode(b.dataset.jump)); }));
   $('#insightMask').hidden = false;
+  showPage('insights');
 }
 function insightsSummaryText(I) {
   const lines = [];
@@ -5323,7 +6073,7 @@ async function exportQueryCsv() {
 }
 
 function bindQueryUi() {
-  const qb = $('#queryBtn'); if (qb) qb.addEventListener('click', e => { e.stopPropagation(); openQuery(); });
+  const qb = $('#advancedQueryBtn'); if (qb) qb.addEventListener('click', e => { e.stopPropagation(); openQuery(); });
   const qm = $('#queryMask'); if (qm) qm.addEventListener('pointerdown', e => { if (e.target === qm) closeQuery(); });
   const x = $('#queryX'); if (x) x.addEventListener('click', closeQuery);
   const run = $('#queryRunBtn'); if (run) run.addEventListener('click', runQueryNow);
