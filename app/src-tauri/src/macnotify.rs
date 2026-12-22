@@ -5,11 +5,16 @@
 //! 取 userInfo.id → `show_main_window` + emit `fl:locate`。不联网、不写业务数据。
 //! 只记一条本地日志（`notify.log`）方便排查授权结果，不含通知正文。
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+#[cfg(target_os = "macos")]
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(target_os = "macos")]
 use std::sync::OnceLock;
 
 static AUTH: AtomicBool = AtomicBool::new(false);
+#[cfg(target_os = "macos")]
 static SEQ: AtomicU64 = AtomicU64::new(0);
+#[cfg(target_os = "macos")]
 static APP: OnceLock<tauri::AppHandle> = OnceLock::new();
 
 /// 授权结果只在本进程里有效：测试进程不打包，AUTH 恒 false，`send` 直接返回 false（回退 osascript）。
@@ -17,6 +22,7 @@ pub fn authorized() -> bool {
     AUTH.load(Ordering::SeqCst)
 }
 
+#[cfg(target_os = "macos")]
 fn now_ms() -> u128 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -24,6 +30,7 @@ fn now_ms() -> u128 {
         .unwrap_or(0)
 }
 
+#[cfg(target_os = "macos")]
 fn clip(s: &str, n: usize) -> String {
     let flat: String = s
         .chars()
@@ -254,7 +261,6 @@ mod imp {
 
 #[cfg(not(target_os = "macos"))]
 mod imp {
-    use super::*;
     pub fn init(_app: &tauri::AppHandle) {}
     pub fn send(_title: &str, _body: &str, _id: Option<&str>) -> bool {
         false

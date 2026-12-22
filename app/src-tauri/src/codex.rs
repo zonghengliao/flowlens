@@ -435,7 +435,7 @@ pub fn scan(cfg: &HarnessCfg) -> Vec<CodexSession> {
             });
         }
     }
-    out.sort_by(|a, b| b.activity_at.cmp(&a.activity_at));
+    out.sort_by_key(|a| std::cmp::Reverse(a.activity_at));
     out
 }
 

@@ -197,7 +197,7 @@ pub fn list_boards(r: &Remote) -> Result<Vec<BoardInfo>, String> {
                 }
             }
         }
-        statuses.sort_by(|a, b| b.count.cmp(&a.count));
+        statuses.sort_by_key(|a| std::cmp::Reverse(a.count));
         out.push(BoardInfo {
             slug,
             path: format!("{} · 远程", r.base),
@@ -925,7 +925,7 @@ pub fn filter_projects_for_board(
             profile: board_prof,
         });
     }
-    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out.sort_by_cached_key(|a| a.name.to_lowercase());
     out
 }
 
@@ -1052,8 +1052,8 @@ pub fn list_live(r: &Remote, boards: &[String]) -> Result<LiveData, String> {
             );
         }
     }
-    running.sort_by(|a, b| b.activity_at.cmp(&a.activity_at));
-    errors.sort_by(|a, b| b.activity_at.cmp(&a.activity_at));
+    running.sort_by_key(|a| std::cmp::Reverse(a.activity_at));
+    errors.sort_by_key(|a| std::cmp::Reverse(a.activity_at));
     let scanned = v
         .get("profile_totals")
         .and_then(|p| p.as_object())

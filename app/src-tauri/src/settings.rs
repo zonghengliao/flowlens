@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 const KC_SERVICE: &str = "dev.laoliu.flowlens.remote";
+#[cfg(target_os = "macos")]
 const KC_ACCOUNT: &str = "remote-token";
 
 /// 环境变量读取器：生产用 [`env_lookup`]，测试注入假 map。

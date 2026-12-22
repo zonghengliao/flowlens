@@ -568,18 +568,16 @@ pub mod board_window {
             .unwrap_or(0);
         let label = super::board_window_label(&b, proj.as_deref(), now_ms);
         let path = super::board_window_path(&b, proj.as_deref());
-        let mut builder =
+        let builder =
             tauri::WebviewWindowBuilder::new(&app, label, tauri::WebviewUrl::App(path.into()))
                 .title(super::board_window_title(&b))
                 .inner_size(1400.0, 900.0)
                 .min_inner_size(1200.0, 720.0);
         // 与主窗口一致的 macOS 外观（红绿灯叠在顶栏左侧，顶栏自带左侧留白）
         #[cfg(target_os = "macos")]
-        {
-            builder = builder
-                .title_bar_style(tauri::TitleBarStyle::Overlay)
-                .hidden_title(true);
-        }
+        let builder = builder
+            .title_bar_style(tauri::TitleBarStyle::Overlay)
+            .hidden_title(true);
         let win = builder
             .build()
             .map_err(|e| format!("创建独立窗口失败：{e}"))?;

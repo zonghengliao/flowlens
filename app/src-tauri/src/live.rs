@@ -263,8 +263,8 @@ pub fn list_live() -> Result<LiveData, String> {
             }
         }
     }
-    running.sort_by(|a, b| b.activity_at.cmp(&a.activity_at));
-    errors.sort_by(|a, b| b.activity_at.cmp(&a.activity_at));
+    running.sort_by_key(|a| std::cmp::Reverse(a.activity_at));
+    errors.sort_by_key(|a| std::cmp::Reverse(a.activity_at));
     Ok(LiveData {
         running,
         errors,
