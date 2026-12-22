@@ -27,6 +27,7 @@ impl Fixture {
         let out = Command::new(env!("CARGO_BIN_EXE_flowlens-probe"))
             .args(args)
             .env("FLOWLENS_HOME", &self.home)
+            .env("CODEX_HOME", self.root.join("codex-none"))
             .output()
             .expect("spawn flowlens-probe");
         assert!(
@@ -48,6 +49,7 @@ impl Fixture {
         let out = Command::new(env!("CARGO_BIN_EXE_flowlens-probe"))
             .args(args)
             .env("FLOWLENS_HOME", &self.home)
+            .env("CODEX_HOME", self.root.join("codex-none"))
             .output()
             .expect("spawn flowlens-probe");
         assert!(out.status.success(), "probe {:?} failed", args);
@@ -89,7 +91,7 @@ fn build_fixture(tag: &str) -> Fixture {
                 id TEXT PRIMARY KEY, title TEXT NOT NULL, body TEXT, assignee TEXT,
                 status TEXT NOT NULL, created_at INTEGER NOT NULL, started_at INTEGER,
                 completed_at INTEGER, current_run_id INTEGER, workspace_path TEXT,
-                branch_name TEXT, project_id TEXT, result TEXT);
+                branch_name TEXT, project_id TEXT, result TEXT, priority INTEGER DEFAULT 0);
              CREATE TABLE task_links(parent_id TEXT NOT NULL, child_id TEXT NOT NULL, PRIMARY KEY(parent_id, child_id));
              CREATE TABLE task_runs(
                 id INTEGER PRIMARY KEY, task_id TEXT NOT NULL, profile TEXT, status TEXT NOT NULL,
@@ -105,7 +107,7 @@ fn build_fixture(tag: &str) -> Fixture {
         let adm = serde_json::json!({"db": state_db.display().to_string(), "session_id": "s_run"})
             .to_string();
         con.execute_batch(&format!(
-            "INSERT INTO tasks VALUES
+            "INSERT INTO tasks(id,title,body,assignee,status,created_at,started_at,completed_at,current_run_id,workspace_path,branch_name,project_id,result) VALUES
                ('t_a','Prepare data',NULL,'demo','done',1,2,3,NULL,'/tmp/ws','main','p_demo','done'),
                ('t_b','Task B',NULL,'demo','running',2,6,NULL,2,'/tmp/ws','main','p_demo',NULL),
                ('t_c','Follow-up',NULL,'demo','todo',3,NULL,NULL,NULL,'','','p_demo',NULL),
@@ -136,12 +138,12 @@ fn build_fixture(tag: &str) -> Fixture {
         let con = rusqlite::Connection::open(prof_dir.join("projects.db")).unwrap();
         con.execute_batch(
             "CREATE TABLE projects(id TEXT PRIMARY KEY, slug TEXT NOT NULL, name TEXT NOT NULL,
-                primary_path TEXT, board_slug TEXT);",
+                primary_path TEXT, board_slug TEXT, archived INTEGER DEFAULT 0);",
         )
         .unwrap();
         con.execute_batch(
-            "INSERT INTO projects VALUES('p_demo','demo','Demo Project','/tmp/demo','dev');
-             INSERT INTO projects VALUES('p_other','other','Other Project','/tmp/other','dev');",
+            "INSERT INTO projects(id,slug,name,primary_path,board_slug) VALUES('p_demo','demo','Demo Project','/tmp/demo','dev');
+             INSERT INTO projects(id,slug,name,primary_path,board_slug) VALUES('p_other','other','Other Project','/tmp/other','dev');",
         )
         .unwrap();
     }

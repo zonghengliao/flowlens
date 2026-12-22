@@ -120,7 +120,11 @@ pub fn valid_path(path: &str) -> Result<Option<String>, String> {
     if raw.is_empty() {
         return Ok(None);
     }
-    let home = std::env::var("HOME").unwrap_or_default();
+    let home = std::env::var("HOME")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .or_else(|| std::env::var("USERPROFILE").ok())
+        .unwrap_or_default();
     let expanded = if raw == "~" || raw == "~/" {
         home
     } else if let Some(rest) = raw.strip_prefix("~/") {
@@ -128,10 +132,10 @@ pub fn valid_path(path: &str) -> Result<Option<String>, String> {
     } else {
         raw.to_string()
     };
-    if !expanded.starts_with('/') {
+    let p = std::path::Path::new(&expanded);
+    if !p.is_absolute() {
         return Err("工作目录要填绝对路径（如 /Users/you/projects/demo）".to_string());
     }
-    let p = std::path::Path::new(&expanded);
     if !p.is_dir() {
         return Err(format!("工作目录不存在或不是目录：{expanded}"));
     }

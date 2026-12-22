@@ -251,7 +251,30 @@ pub fn pid_alive(pid: i64) -> Option<bool> {
             .status();
         Some(matches!(st, Ok(s) if s.success()))
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        // Windows 没有 kill -0：用 tasklist 按 PID 过滤（CSV 第二列是 PID）
+        let out = std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .output();
+        match out {
+            Ok(o) if o.status.success() => {
+                let s = String::from_utf8_lossy(&o.stdout);
+                let found = s.lines().any(|line| {
+                    let mut cols = line.split("\",\"");
+                    cols.next();
+                    cols.next()
+                        .map(|c| c.trim_matches('"').trim() == pid.to_string())
+                        .unwrap_or(false)
+                });
+                Some(found)
+            }
+            _ => None,
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = pid;
         None
