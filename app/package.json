@@ -8,6 +8,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "test:js": "node --test tests/*.test.mjs",
+    "e2e:seed": "node e2e/seed-smoke.mjs",
     "tauri": "tauri"
   },
   "dependencies": {

@@ -63,6 +63,8 @@ import { buildEvidenceReport, evidencePreviewHtml } from './evidence.js';
 import { buildDispatchAdvice } from './dispatch.js';
 import { buildPitfallTemplate, buildPitfallPrompt, extractDraftText, pitfallFileName } from './pitfall.js';
 import { mountPageBackdrop } from './backdrop.js';
+import { globalSearchNative as detectGlobalSearchNative, globalSearchSubtitle, nativeHitRow, globalSearchLoadingText, globalSearchEmptyText, globalSearchNoMatchText } from './global-search.js';
+import { USAGE_SCOPES, normalizeUsageScope, usageScopeKey, usageScopeNote, cacheWriteText, usageErrText } from './usage-scope.js';
 
 /* ---------- tiny dom helpers ---------- */
 const $ = (s, r) => (r || document).querySelector(s);
@@ -108,14 +110,13 @@ let cmdPortCache = { key: '', data: null, at: 0 };
 let cmdActivityTab = 'tasks';
 /* 用量口径：当前项目 / 当前看板 / 本机全部（持久化本机偏好，只影响近 7 天 tokens 口径） */
 let cmdUsageScope = 'project';
-try { const _us = localStorage.getItem('fl.usageScope'); if (['project', 'board', 'machine'].includes(_us)) cmdUsageScope = _us; } catch (_) {}
-const CMD_USAGE_SCOPES = [['project', '当前项目'], ['board', '当前看板'], ['machine', '本机全部']];
+try { cmdUsageScope = normalizeUsageScope(localStorage.getItem('fl.usageScope')); } catch (_) {}
 let cmdTokCache = { key: '', at: 0, rows: [], err: '', meta: null };
 let cmdTokLoading = '';
 let cmdTokSeq = 0;
 function ensureCmdTokens(force) {
-  const sc = ['project', 'board', 'machine'].includes(cmdUsageScope) ? cmdUsageScope : 'project';
-  const key = (st.board || '') + '|' + (st.project || '') + '|' + sc;
+  const sc = normalizeUsageScope(cmdUsageScope);
+  const key = usageScopeKey(st.board, st.project, sc);
   if (!force && cmdTokCache.key === key && Date.now() - cmdTokCache.at < 30000) return;
   if (!force && cmdTokLoading === key) return;
   if (!isTauri || CUR_MODE === 'remote') {
@@ -128,13 +129,13 @@ function ensureCmdTokens(force) {
     if (seq !== cmdTokSeq) return;
     cmdTokCache = { key, at: Date.now(), rows: Array.isArray(rows) ? rows : [], err: '', meta: meta || null };
     cmdTokLoading = '';
-    if (currentPage === 'command' && cmdScope === 'project' && ((st.board || '') + '|' + (st.project || '') + '|' + sc) === key) renderCommandCenter();
+    if (currentPage === 'command' && cmdScope === 'project' && usageScopeKey(st.board, st.project, sc) === key) renderCommandCenter();
   };
   const fail = e => {
     if (seq !== cmdTokSeq) return;
     cmdTokCache = { key, at: Date.now(), rows: [], err: msgOf(e), meta: null };
     cmdTokLoading = '';
-    if (currentPage === 'command' && cmdScope === 'project' && ((st.board || '') + '|' + (st.project || '') + '|' + sc) === key) renderCommandCenter();
+    if (currentPage === 'command' && cmdScope === 'project' && usageScopeKey(st.board, st.project, sc) === key) renderCommandCenter();
   };
   if (sc === 'machine') {
     invoke('usage_machine', { days: 7 }).then(res => done(res && res.rows, res ? {
@@ -2371,15 +2372,7 @@ function renderWatch() {
 /* ---------- 全局搜索：本机跨全部看板含归档；远程/浏览器预览退回当前看板未归档 ---------- */
 let gsNative = false, gsQueryTimer = 0, gsErr = '';
 function globalSearchNative() {
-  return isTauri && CUR_MODE !== 'remote' && !(($('#connBtn') || {}).classList && $('#connBtn').classList.contains('remote'));
-}
-function nativeHitRow(h) {
-  const archived = !!h.archived || h.status === 'archived';
-  return {
-    board: h.board, project: h.project, projectName: h.projectName || h.project || '未归属项目',
-    archived, matchedIn: h.matchedIn || [], snippet: h.snippet || '',
-    node: { id: h.id, title: h.title, status: h.status || (archived ? 'archived' : ''), assignee: h.assignee || '' }
-  };
+  return detectGlobalSearchNative({ isTauri: isTauri, mode: CUR_MODE, remoteBtn: $('#connBtn') });
 }
 function openGlobalSearch() {
   closeMenu();
@@ -2452,22 +2445,19 @@ function renderGlobalResults() {
   const body = $('#gsBody'); if (!body) return;
   const sub = $('#gsSub');
   const q = (($('#gsQ') && $('#gsQ').value) || '').trim();
-  if (gsNative && sub) sub.textContent = '全部看板 · 含归档任务 · 匹配标题 / 编号 / 责任人 / 正文 / 评论 / 事件 / 运行记录';
-  if (!gsNative && sub) sub.textContent = '当前看板内所有项目 · 匹配标题 / 编号 / 责任人（远程模式不含归档）';
+  if (sub) sub.textContent = globalSearchSubtitle(gsNative);
   if (gsErr) { body.innerHTML = '<div class="iempty">全局检索失败：' + esc(gsErr) + '</div>'; GS_HITS = []; return; }
   if (gsLoading) {
-    body.innerHTML = '<div class="iempty">' + (gsNative ? '正在检索全部看板（含归档）…' : '正在读取当前看板的项目任务…') + '</div>';
+    body.innerHTML = '<div class="iempty">' + globalSearchLoadingText(gsNative) + '</div>';
     return;
   }
   if (!q) {
-    body.innerHTML = '<div class="iempty">' + (gsNative
-      ? '输入关键词搜索全部看板的全部任务（含已归档），匹配标题 / 编号 / 责任人 / 正文 / 评论 / 事件 / 运行记录；最多返回 80 条，编号完全匹配优先。'
-      : '输入关键词搜索当前看板 ' + (projects || []).length + ' 个项目的任务（标题 / 编号 / 责任人 / 评论 / 事件 / 运行记录）。共索引 ' + GS_ROWS.length + ' 个任务。') + '</div>';
+    body.innerHTML = '<div class="iempty">' + globalSearchEmptyText(gsNative, (projects || []).length, GS_ROWS.length) + '</div>';
     GS_HITS = [];
     return;
   }
   if (!gsNative) GS_HITS = searchRows(GS_ROWS, q, 80);
-  if (!GS_HITS.length) { body.innerHTML = '<div class="iempty">没有匹配「' + esc(q) + '」的任务' + (gsNative ? '（已检索全部看板，含归档）' : '') + '。</div>'; return; }
+  if (!GS_HITS.length) { body.innerHTML = '<div class="iempty">' + esc(globalSearchNoMatchText(q, gsNative)) + '</div>'; return; }
   body.innerHTML = GS_HITS.map((r, i) => {
     const n = r.node;
     const archived = r.archived || n.status === 'archived';
@@ -2760,6 +2750,20 @@ function bind() {
   if (uiF) uiF.addEventListener('change', onUiPref);
   if (uiV) uiV.addEventListener('change', onUiPref);
   const uiDone = $('#uiDone'); if (uiDone) uiDone.addEventListener('click', closeConn);
+  const autoCb = $('#autoStart');
+  if (autoCb) autoCb.addEventListener('change', () => {
+    if (!isTauri) return;
+    const want = autoCb.checked;
+    autoCb.disabled = true;
+    invoke('autostart_set', { enabled: want }).then(st => {
+      paintAutostart(st);
+      toast(st.enabled ? '已开启开机自启（下次登录静默启动）' : '已关闭开机自启');
+    }).catch(e => {
+      autoCb.checked = !want;
+      autoCb.disabled = false;
+      toast('设置开机自启失败：' + msgOf(e));
+    });
+  });
   $('#connBtn').addEventListener('click', () => openConn());
   /* 外壳导航（阶段 1） */
   const sbT = $('#sbToggle'); if (sbT) sbT.addEventListener('click', () => applySidebar(!document.body.classList.contains('sb-collapsed'), true));
@@ -4463,7 +4467,7 @@ function setSettingsTab(tab) {
   $('#footUi').hidden = tab !== 'ui';
   $('#footAudit').hidden = tab !== 'audit';
   const fa = $('#footAdvanced'); if (fa) fa.hidden = tab !== 'advanced';
-  if (tab === 'ui') fillUiForm();
+  if (tab === 'ui') { fillUiForm(); loadAutostartForm(); }
   if (tab === 'audit') loadAudit();
 }
 /* 设置 · 界面：回填当前偏好（紧凑度 / 字号 / 默认视图） */
@@ -4473,6 +4477,25 @@ function fillUiForm() {
   if (d) d.value = p.density;
   if (f) f.value = p.font;
   if (v) v.value = p.defaultView;
+}
+/* 设置 · 开机自启（本应用登录项；远程模式也可设置，因为改的是本机行为） */
+function paintAutostart(st, extra) {
+  const cb = $('#autoStart'), note = $('#autoStartNote');
+  if (!cb) return;
+  cb.checked = !!(st && st.enabled);
+  cb.disabled = !(st && st.supported);
+  if (note) {
+    const base = st && st.supported
+      ? (st.note || '登录后静默启动 FlowLens') + (st.path ? ' · ' + st.path : '')
+      : ((st && st.note) || '当前平台暂不支持开机自启');
+    note.textContent = base + (extra ? ' · ' + extra : '');
+  }
+}
+function loadAutostartForm() {
+  if (!isTauri) return;
+  invoke('autostart_status').then(st => paintAutostart(st)).catch(e => {
+    const note = $('#autoStartNote'); if (note) note.textContent = '读取开机自启状态失败：' + msgOf(e);
+  });
 }
 /* ---------- 设置 · 简报（每日 / 每周 Markdown 项目简报） ---------- */
 /* 配置只存浏览器本机 fl.brief（不含凭据）；上次生成记录存 fl.brief.last；远程模式只读，整块不显示 */
@@ -5008,8 +5031,8 @@ function cmdProjectHtml(m, adv) {
     '<i class="made" style="height:' + Math.max(2, Math.round(d.created / m.dailyMax * 100)) + '%"></i>' +
     '<i class="fin" style="height:' + Math.max(2, Math.round(d.done / m.dailyMax * 100)) + '%"></i></div><span class="cmd-dl">' + esc(d.label) + '</span></div>').join('');
   const actTab = cmdActivityTab === 'tokens' ? 'tokens' : 'tasks';
-  const tokScope = ['project', 'board', 'machine'].includes(cmdUsageScope) ? cmdUsageScope : 'project';
-  const actKey = (st.board || '') + '|' + (st.project || '') + '|' + tokScope;
+  const tokScope = normalizeUsageScope(cmdUsageScope);
+  const actKey = usageScopeKey(st.board, st.project, tokScope);
   const tokCached = cmdTokCache.key === actKey;
   const tokSeries = tokenDaySeries(m.daily, tokCached ? cmdTokCache.rows : []);
   const tokLoading = cmdTokLoading === actKey && !tokCached;
@@ -5020,7 +5043,7 @@ function cmdProjectHtml(m, adv) {
   const actTabs = '<span class="cmd-tabs">' +
     '<button type="button" class="cmd-atab' + (actTab === 'tasks' ? ' on' : '') + '" data-cmd="cmdtab" data-tab="tasks" aria-pressed="' + (actTab === 'tasks') + '">任务量</button>' +
     '<button type="button" class="cmd-atab' + (actTab === 'tokens' ? ' on' : '') + '" data-cmd="cmdtab" data-tab="tokens" aria-pressed="' + (actTab === 'tokens') + '">消耗 tokens</button></span>';
-  const tokScopes = '<span class="cmd-tokscope" role="group" aria-label="用量口径">' + CMD_USAGE_SCOPES.map(([id, label]) =>
+  const tokScopes = '<span class="cmd-tokscope" role="group" aria-label="用量口径">' + USAGE_SCOPES.map(([id, label]) =>
     '<button type="button" class="cmd-tokscope-btn' + (tokScope === id ? ' on' : '') + '" data-cmd="cmdscope" data-scope="' + id + '" aria-pressed="' + (tokScope === id) + '">' + esc(label) + '</button>').join('') + '</span>';
   const actLegend = actTab === 'tasks'
     ? '<span class="cmd-legend"><span><i style="background:var(--brand-2)"></i>新建</span><span><i style="background:var(--st-done)"></i>完成</span></span>'
@@ -5028,19 +5051,18 @@ function cmdProjectHtml(m, adv) {
   const tokSessions = tokMeta && tokMeta.sessions != null
     ? tokMeta.sessions
     : tokSeries.sessions;
-  const tokWrite = tokSeries.cacheWrite > 0 || (tokMeta && tokMeta.cacheWriteReported)
-    ? fmtTokens(tokSeries.cacheWrite)
-    : '未上报（提供方未返回）';
-  const tokScopeNote = tokScope === 'machine'
-    ? '口径：本机全部 profile · ' + fmtTokens(tokSessions) + ' 个会话' + (tokMeta && tokMeta.unattributed != null ? '（' + fmtTokens(tokMeta.attributed) + ' 个归属看板任务 · ' + fmtTokens(tokMeta.unattributed) + ' 个未归属）' : '') + ' · 按会话 started_at 归日'
-    : tokScope === 'board'
-      ? '口径：当前看板 ' + esc(st.board || '') + ' 的已归属会话 · ' + fmtTokens(tokSessions) + ' 个会话 · 按会话 started_at 归日'
-      : '口径：当前项目 ' + esc(st.project || '') + ' 的已归属会话 · ' + fmtTokens(tokSessions) + ' 个会话 · 按会话 started_at 归日';
+  const tokWrite = cacheWriteText(tokSeries.cacheWrite, tokMeta && tokMeta.cacheWriteReported, fmtTokens);
+  const tokScopeNote = usageScopeNote(tokScope, {
+    board: st.board || '', project: st.project || '',
+    sessionsText: fmtTokens(tokSessions),
+    attributed: tokMeta ? tokMeta.attributed : null,
+    unattributed: tokMeta ? tokMeta.unattributed : null,
+  });
   const tokBody = tokErr
-    ? '<div class="cmd-empty">' + (tokErr === 'remote' ? '远程模式暂不支持按天模型用量统计；切回本机可查看。' : tokErr === 'local' ? '浏览器预览没有本机用量数据；桌面本机模式可查看。' : '每日 tokens 读取失败：' + esc(tokErr)) + '</div>'
+    ? '<div class="cmd-empty">' + esc(usageErrText(tokErr)) + '</div>'
     : (tokLoading
       ? '<div class="cmd-empty">正在统计近 7 天真实用量…</div>'
-      : '<div class="cmd-tokbar">' + tokScopes + '<span class="cmd-toknote">' + tokScopeNote + '</span></div>' +
+      : '<div class="cmd-tokbar">' + tokScopes + '<span class="cmd-toknote">' + esc(tokScopeNote) + '</span></div>' +
         '<div class="cmd-days">' + tokDays + '</div>' +
         '<div class="cmd-dayfoot">近 7 天合计 ' + fmtTokens(tokSeries.total) + ' tokens · 缓存读 ' + fmtTokens(tokSeries.cacheRead) + ' · 缓存写 ' + tokWrite + '</div>');
   const events = m.recentEvents.length ? m.recentEvents.map(e => {
@@ -5397,7 +5419,7 @@ function cmdClick(e) {
     return;
   }
   if (cmd === 'cmdscope') {
-    const sc = ['project', 'board', 'machine'].includes(t.dataset.scope) ? t.dataset.scope : 'project';
+    const sc = normalizeUsageScope(t.dataset.scope);
     if (sc !== cmdUsageScope) {
       cmdUsageScope = sc;
       try { localStorage.setItem('fl.usageScope', sc); } catch (_) {}

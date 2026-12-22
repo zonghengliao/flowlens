@@ -119,3 +119,55 @@ jobs:
       - name: cargo clippy
         working-directory: app/src-tauri
         run: cargo clippy --locked --lib --bins -- -D warnings
+
+  e2e-seed:
+    name: e2e (seed fixture)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux webkit dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev \
+            libjavascriptcoregtk-4.1-dev librsvg2-dev patchelf \
+            libayatana-appindicator3-dev build-essential curl wget file
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app/src-tauri
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: app/pnpm-lock.yaml
+
+      - run: pnpm install --frozen-lockfile && pnpm build
+        working-directory: app
+
+      - name: Build read-only bridge
+        working-directory: app/src-tauri
+        run: cargo build --release --locked --bin flowlens-bridge
+
+      - name: Install Playwright core (use runner Chrome)
+        run: npm install --prefix "${{ runner.temp }}/pw" playwright-core@1.65.0 --no-audit --no-fund
+
+      - name: Seed smoke (cross-board search / inbox / usage / autostart / doctor guides)
+        working-directory: app
+        env:
+          FLOWLENS_PW: ${{ runner.temp }}/pw/node_modules/playwright-core
+          FLOWLENS_BRIDGE: ${{ github.workspace }}/app/src-tauri/target/release/flowlens-bridge
+        run: node e2e/seed-smoke.mjs --out "${{ runner.temp }}/seed-smoke-out"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: seed-smoke-report
+          path: ${{ runner.temp }}/seed-smoke-out
+          if-no-files-found: ignore

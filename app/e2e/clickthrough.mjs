@@ -56,7 +56,9 @@ writeFileSync(AUDIT_FILE, [
   { ts: new Date(2026, 11, 21, 9, 6, 0).getTime(), act: 'task_action:block', target: 'dev/t_x', ok: false, note: 'kanban 返回：任务不存在' },
   { ts: new Date(2026, 11, 21, 9, 7, 0).getTime(), act: 'notify_send', target: 'feishu', ok: true, note: 'FlowLens 告警测试' },
 ].map(e => JSON.stringify(e)).join('\n') + '\n');
-const bridge = spawn(BRIDGE, [], { stdio: ['pipe', 'pipe', 'inherit'], env: { ...process.env, FLOWLENS_AUDIT_FILE: AUDIT_FILE } });
+const AUTOSTART_DIR = path.join(OUT, 'autostart-test');
+mkdirSync(AUTOSTART_DIR, { recursive: true });
+const bridge = spawn(BRIDGE, [], { stdio: ['pipe', 'pipe', 'inherit'], env: { ...process.env, FLOWLENS_AUDIT_FILE: AUDIT_FILE, FLOWLENS_AUTOSTART_DIR: AUTOSTART_DIR } });
 let seq = 0;
 const pending = new Map();
 let buf = '';
@@ -920,7 +922,23 @@ await step('设置：界面页（紧凑度/字号/默认视图 生效并存 fl.u
   await page.selectOption('#uiFont', cur.f);
   await page.selectOption('#uiDefaultView', cur.v);
   await page.waitForTimeout(200);
-  return { cur, stored, bodyCls, htmlAttrs };
+  const a0 = await page.evaluate(() => {
+    const c = document.querySelector('#autoStart');
+    return { exists: !!c, disabled: !c || c.disabled, checked: !!(c && c.checked), note: (document.querySelector('#autoStartNote') || {}).innerText || '' };
+  });
+  must(a0.exists && !a0.disabled && a0.note.includes('autostart-test'), '开机自启开关状态不对：' + JSON.stringify(a0));
+  const plist = path.join(AUTOSTART_DIR, 'com.flowlens.app.plist');
+  if (a0.checked) {
+    await page.locator('#autoStart').click();
+    await page.waitForFunction(() => !document.querySelector('#autoStart').checked, null, { timeout: 6000 });
+  }
+  await page.locator('#autoStart').click();
+  await page.waitForFunction(() => document.querySelector('#autoStart').checked, null, { timeout: 6000 });
+  must(existsSync(plist), '开启开机自启后测试登录项未写入：' + plist);
+  await page.locator('#autoStart').click();
+  await page.waitForFunction(() => !document.querySelector('#autoStart').checked, null, { timeout: 6000 });
+  must(!existsSync(plist), '关闭开机自启后测试登录项未删除：' + plist);
+  return { cur, stored, bodyCls, htmlAttrs, autostart: a0.note.slice(0, 80) };
 });
 
 await step('设置：操作审计页（FlowLens-50，读种子 audit.jsonl）', async () => {

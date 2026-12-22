@@ -6,8 +6,8 @@
 //! 只实现只读命令（与 lib.rs 的 `#[tauri::command]` 同名同参）；写命令一律返回错误，
 //! 这样走查脚本不可能改到真实看板数据。窗口 / 托盘 / 通知类副作用命令做空操作桩。
 use flowlens_lib::{
-    agents, audit, cost, doctor, failsig, gitinfo, harness_status, hermes, inbox, live, models,
-    query, search, settings, stall, tasklog, usage,
+    agents, audit, autostart, cost, doctor, failsig, gitinfo, harness_status, hermes, inbox, live,
+    models, query, search, settings, stall, tasklog, usage,
 };
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
@@ -178,6 +178,24 @@ fn dispatch(cmd: &str, a: &Value) -> Result<Value, String> {
             let q = arg_str(a, "q").unwrap_or_default();
             let limit = arg_u64(a, "limit").unwrap_or(80) as u32;
             to_val(&search::global_search(&q, limit)?)
+        }
+        "autostart_status" => to_val(&autostart::status()),
+        "autostart_set" => {
+            let enabled = a
+                .get("enabled")
+                .and_then(|v| v.as_bool())
+                .ok_or("缺少 enabled")?;
+            if std::env::var("FLOWLENS_AUTOSTART_DIR")
+                .map(|s| !s.trim().is_empty())
+                .unwrap_or(false)
+            {
+                to_val(&autostart::set(enabled)?)
+            } else {
+                Err(
+                    "e2e 桥接仅在设置 FLOWLENS_AUTOSTART_DIR 测试目录时允许切换开机自启"
+                        .to_string(),
+                )
+            }
         }
         "get_settings" => to_val(&settings::load().view()),
         "get_harness_settings" => to_val(&harness_status::view(&settings::load().harness)),

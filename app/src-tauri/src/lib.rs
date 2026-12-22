@@ -10,6 +10,7 @@ pub mod agent_create;
 pub mod agents;
 pub mod ai_brief;
 pub mod audit;
+pub mod autostart;
 pub mod board_add;
 pub mod codex;
 pub mod cost;
@@ -424,6 +425,18 @@ fn usage_daily_project(
 fn usage_machine(days: u32) -> Result<usage::MachineUsage, String> {
     require_local_mode("读取本机全部用量")?;
     usage::usage_machine(days)
+}
+
+/// 开机自启状态（macOS 登录项；不读其它登录项）。
+#[tauri::command]
+fn autostart_status() -> autostart::AutostartStatus {
+    autostart::status()
+}
+
+/// 开关开机自启：只写/删本应用自己的 LaunchAgent plist。
+#[tauri::command]
+fn autostart_set(enabled: bool) -> Result<autostart::AutostartStatus, String> {
+    autostart::set(enabled)
 }
 
 /// 费用归因（FlowLens-45，只读）：按负责人 / 模型 / 项目拆成本 + 无效开销 Top 10。
@@ -1464,6 +1477,8 @@ pub fn run() {
             usage_daily,
             usage_daily_project,
             usage_machine,
+            autostart_status,
+            autostart_set,
             cost_attr,
             run_query,
             audit_list,
