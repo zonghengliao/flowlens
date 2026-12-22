@@ -223,7 +223,6 @@ html[data-theme="dark"] .page-shell .btn.primary,html[data-theme="dark"] .inbox-
 .ag-err{inset:120px 0 0}
 
 /* ---------- 洞察页 ---------- */
-.page-shell .modal.insight .itab-pane{display:block}
 .page-shell .modal.insight .isec .irow{padding:7px 8px;border-radius:8px}
 .page-shell .modal.insight .isec .irow:hover{background:var(--subtle)}
 .page-shell .modal.insight .snapsec .snapmeta,.page-shell .modal.insight .snapsec .sdeltas{margin-top:8px}

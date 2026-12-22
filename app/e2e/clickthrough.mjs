@@ -392,6 +392,29 @@ await step('项目体检：费用归因 + 环境巡检 + 依赖链体检', async
   return { score, cost, chain, doc };
 });
 
+await step('洞察：六个页签点击后只显示当前面板', async () => {
+  const tabs = ['health', 'trend', 'cost', 'failsig', 'usage', 'brief'];
+  const seen = [];
+  for (const id of tabs) {
+    await click('.itabbar .itab[data-itab="' + id + '"]');
+    await page.waitForTimeout(60);
+    const st = await page.evaluate(() => {
+      const vis = Array.from(document.querySelectorAll('#insightBody .itab-pane'))
+        .filter(p => !p.hidden && getComputedStyle(p).display !== 'none')
+        .map(p => p.dataset.itab);
+      const on = Array.from(document.querySelectorAll('#insightBody .itabbar .itab.on'))
+        .map(b => b.dataset.itab);
+      return { vis, on };
+    });
+    must(st.on.length === 1 && st.on[0] === id, id + ' 页签按钮未选中：' + JSON.stringify(st.on));
+    must(st.vis.length === 1 && st.vis[0] === id, id + ' 页签应只显示当前面板，实际：' + JSON.stringify(st.vis));
+    seen.push(id);
+  }
+  await click('.itabbar .itab[data-itab="health"]');
+  await page.waitForTimeout(60);
+  return { tabs: seen };
+});
+
 await step('卡死雷达：体检面板区块 + 打开清单 + 阈值保存', async () => {
   await page.waitForSelector('#stallBox .stallhead', { timeout: 15000 });
   const sec = (await text('#stallBox')).slice(0, 120).replace(/\n/g, ' ');
