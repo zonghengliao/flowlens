@@ -33,7 +33,7 @@ pub mod text;
 pub mod usage;
 pub mod window_state;
 
-use model::{BoardInfo, Flow, LiveData, ProjectInfo};
+use model::{BoardInfo, Flow, LiveData, ProjectInfo, TaskEventsPage};
 use serde::Serialize;
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
@@ -94,6 +94,20 @@ fn get_flow(board: String, project: String) -> Result<Flow, String> {
         Some(r) => remote::get_flow(&r, &board, &project),
         None => hermes::get_flow(&board, &project),
     }
+}
+
+/// 抽屉事件分页（本机只读）：只取任务事件表一页，不重拉整个 flow。
+#[tauri::command]
+fn task_events(
+    board: String,
+    task_id: String,
+    before_id: Option<i64>,
+    limit: Option<u32>,
+) -> Result<TaskEventsPage, String> {
+    if remote_or_none()?.is_some() {
+        return Err("远程模式下不支持事件分页（仅本机模式可用）".to_string());
+    }
+    hermes::task_events(&board, &task_id, before_id, limit)
 }
 
 #[tauri::command]
@@ -1379,6 +1393,7 @@ pub fn run() {
             list_boards,
             list_projects,
             get_flow,
+            task_events,
             flow_rev,
             create_task,
             create_board,

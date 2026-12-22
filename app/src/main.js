@@ -1309,7 +1309,7 @@ function renderDrawer() {
   const tabs = [{ k: 'overview', label: '概览', c: '' }];
   if (hasAct) tabs.push({ k: 'commands', label: '命令', c: String(ACT.total) });
   tabs.push({ k: 'runs', label: 'Runs', c: String(n.runs.length) });
-  tabs.push({ k: 'events', label: '事件', c: String(n.events.length) });
+  tabs.push({ k: 'events', label: '事件', c: String(n.eventTotal || n.events.length) });
   tabs.push({ k: 'logs', label: '日志', c: '' });
   if (!hasAct && st.tab === 'commands') st.tab = 'overview';
 
@@ -1972,14 +1972,53 @@ function evRowHtml(e) {
     '<span class="ets" title="' + abs(e.ts) + '">' + rel(e.ts) + '</span></div>';
 }
 let EV_TOK = 0;
-const EV = { task: '', list: [], shown: 0 };
-/* 事件分页：默认只铺最新一批，更早的按「加载更早」分批铺（不一次性把上千条塞进 DOM） */
+const EV = { task: '', list: [], shown: 0, total: 0, hasMore: false, loading: false };
+/* 事件分页：flow 只带最新 60 条，更早的按游标向后端 task_events 分页取（每次 100 条）；
+   DOM 仍按 EVENT_BATCH 分批铺，不一次性把上千条塞进页面 */
 function tabEvents(n) {
-  if (!n.events.length) return '<div class="empty">暂无事件</div>';
-  if (EV.task !== n.id) { EV.task = n.id; EV.shown = 0; }
-  EV.list = n.events.slice().reverse();
-  EV.shown = EV.shown ? Math.min(EV.list.length, Math.max(EV.shown, EVENT_BATCH)) : Math.min(EVENT_BATCH, EV.list.length);
+  const fresh = (n.events || []).slice().reverse();
+  const totalFromFlow = Number(n.eventTotal || 0);
+  if (!fresh.length && !(totalFromFlow > 0)) return '<div class="empty">暂无事件</div>';
+  if (EV.task !== n.id) {
+    EV.task = n.id; EV.shown = 0; EV.loading = false;
+    EV.list = fresh;
+    EV.total = Math.max(totalFromFlow, fresh.length);
+    EV.hasMore = fresh.length < EV.total;
+  } else {
+    const ids = fresh.filter(e => e.id != null).map(e => e.id);
+    const minId = ids.length ? Math.min(...ids) : null;
+    if (minId != null) {
+      const older = EV.list.filter(e => e.id != null && e.id < minId);
+      EV.list = fresh.concat(older);
+    } else EV.list = fresh;
+    EV.total = Math.max(totalFromFlow, EV.list.length);
+    EV.hasMore = EV.list.length < EV.total;
+    if (EV.shown) EV.shown = Math.min(EV.list.length, Math.max(EV.shown, Math.min(EVENT_BATCH, fresh.length)));
+  }
+  if (!EV.shown) EV.shown = Math.min(EVENT_BATCH, EV.list.length);
   return '<div id="evBox"></div><div class="evmore" id="evMore"></div>';
+}
+async function loadOlderEvents(n) {
+  if (EV.loading || !EV.hasMore) return;
+  const oldest = EV.list[EV.list.length - 1];
+  if (!oldest || oldest.id == null) { toast('无法加载更早事件：缺少事件游标'); return; }
+  EV.loading = true;
+  paintEvents(n);
+  try {
+    const page = await invoke('task_events', { board: st.board, taskId: n.id, beforeId: oldest.id, limit: 100 });
+    const got = (page && Array.isArray(page.events)) ? page.events : [];
+    const seen = new Set(EV.list.map(e => e.id).filter(x => x != null));
+    const add = got.filter(e => e && !seen.has(e.id));
+    EV.list = EV.list.concat(add);
+    EV.total = Number(page && page.total) || Math.max(EV.total, EV.list.length);
+    EV.hasMore = !!(page && page.hasMore);
+    EV.shown = Math.min(EV.list.length, EV.shown + add.length);
+  } catch (e) {
+    toast('加载更早事件失败：' + msgOf(e));
+  } finally {
+    EV.loading = false;
+    paintEvents(n);
+  }
 }
 function paintEvents(n) {
   const box = $('#evBox');
@@ -1992,15 +2031,22 @@ function paintEvents(n) {
     if (tok !== EV_TOK) return;
     const m = $('#evMore');
     if (!m) return;
-    if (EV.shown < EV.list.length) {
-      m.innerHTML = '<button type="button" class="btn" id="evMoreBtn">加载更早（已加载 ' + EV.shown + ' / 共 ' + EV.list.length + '）</button>';
+    const total = Math.max(EV.total || 0, EV.list.length);
+    if (EV.loading) {
+      m.textContent = '正在加载更早事件…';
+    } else if (EV.shown < EV.list.length) {
+      m.innerHTML = '<button type="button" class="btn" id="evMoreBtn">加载更多（已加载 ' + EV.shown + ' / 共 ' + total + '）</button>';
       const btn = $('#evMoreBtn');
       if (btn) btn.addEventListener('click', () => {
         EV.shown = Math.min(EV.list.length, EV.shown + EVENT_BATCH);
         paintEvents(n);
       });
+    } else if (EV.hasMore) {
+      m.innerHTML = '<button type="button" class="btn" id="evOlderBtn">加载更早事件（已加载 ' + EV.list.length + ' / 共 ' + total + '）</button>';
+      const btn = $('#evOlderBtn');
+      if (btn) btn.addEventListener('click', () => { loadOlderEvents(n); });
     } else {
-      m.textContent = EV.list.length > EVENT_BATCH ? '已加载 ' + EV.list.length + ' / 共 ' + EV.list.length + ' 条事件' : '共 ' + EV.list.length + ' 条事件';
+      m.textContent = EV.list.length > EVENT_BATCH || total > EV.list.length ? '已加载 ' + EV.list.length + ' / 共 ' + total + ' 条事件' : '共 ' + total + ' 条事件';
     }
   };
   let b = box;

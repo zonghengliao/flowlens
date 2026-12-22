@@ -318,6 +318,7 @@ pub fn get_flow(board: &str, project_id: &str) -> Result<Flow, String> {
 
     let mut runs_by: HashMap<String, Vec<Run>> = HashMap::new();
     let mut ev_by: HashMap<String, Vec<Ev>> = HashMap::new();
+    let mut ev_total: HashMap<String, i64> = HashMap::new();
     let mut cm_by: HashMap<String, Vec<Comment>> = HashMap::new();
     let mut owner_adm: HashMap<(String, i64), String> = HashMap::new();
     // 每个任务所有 run 的会话引用 (db, session_id)，用于汇总 token 用量与费用
@@ -355,16 +356,58 @@ pub fn get_flow(board: &str, project_id: &str) -> Result<Flow, String> {
             }
         }
 
+        // 所有历史 owner_admitted 仍全量扫描：累计用量与活动会话要完整口径。
         {
             let sql = format!(
-                "SELECT id,task_id,run_id,kind,payload,coalesce(created_at,0) FROM task_events \
-                 WHERE task_id IN ({}) AND kind!='heartbeat' ORDER BY id",
+                "SELECT task_id,run_id,payload FROM task_events \
+                 WHERE task_id IN ({}) AND kind='owner_admitted' AND payload IS NOT NULL",
                 q
             );
             let mut stmt = k.prepare(&sql).map_err(|e| e.to_string())?;
             let rows = stmt
                 .query_map(rusqlite::params_from_iter(all_ids.iter()), |r| {
                     Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, Option<i64>>(1)?,
+                        r.get::<_, String>(2)?,
+                    ))
+                })
+                .map_err(|e| e.to_string())?;
+            for (tid, run_id, raw) in rows.flatten() {
+                let payload: serde_json::Value =
+                    serde_json::from_str(&raw).unwrap_or(serde_json::Value::Null);
+                if let Some(rid) = run_id {
+                    owner_adm.insert((tid.clone(), rid), raw.clone());
+                }
+                if let (Some(db), Some(sid)) = (
+                    payload.get("db").and_then(|x| x.as_str()),
+                    payload.get("session_id").and_then(|x| x.as_str()),
+                ) {
+                    if !db.is_empty() && !sid.is_empty() {
+                        owner_sessions
+                            .entry(tid.clone())
+                            .or_default()
+                            .push((db.to_string(), sid.to_string()));
+                    }
+                }
+            }
+        }
+
+        // 抽屉事件只取每个任务最新 60 条（更早的走 task_events 命令分页）。
+        {
+            let sql = format!(
+                "SELECT id,task_id,run_id,kind,payload,coalesce(created_at,0) FROM ( \
+                   SELECT id,task_id,run_id,kind,payload,created_at, \
+                          row_number() OVER (PARTITION BY task_id ORDER BY id DESC) AS rn \
+                   FROM task_events WHERE task_id IN ({}) AND kind!='heartbeat' \
+                 ) WHERE rn <= 60 ORDER BY id",
+                q
+            );
+            let mut stmt = k.prepare(&sql).map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(rusqlite::params_from_iter(all_ids.iter()), |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
                         r.get::<_, String>(1)?,
                         r.get::<_, Option<i64>>(2)?,
                         r.get::<_, String>(3)?,
@@ -373,31 +416,15 @@ pub fn get_flow(board: &str, project_id: &str) -> Result<Flow, String> {
                     ))
                 })
                 .map_err(|e| e.to_string())?;
-            for (tid, run_id, kind, payload_raw, ts) in rows.flatten() {
+            for (id, tid, run_id, kind, payload_raw, ts) in rows.flatten() {
                 let payload: serde_json::Value = payload_raw
                     .as_deref()
                     .and_then(|s| serde_json::from_str(s).ok())
                     .unwrap_or(serde_json::Value::Null);
-                if kind == "owner_admitted" {
-                    if let (Some(rid), Some(raw)) = (run_id, payload_raw.as_deref()) {
-                        owner_adm.insert((tid.clone(), rid), raw.to_string());
-                    }
-                    // 收集所有 run 的会话引用（payload 形如 {"db":"...state.db","session_id":"local-..."}）
-                    if let (Some(db), Some(sid)) = (
-                        payload.get("db").and_then(|x| x.as_str()),
-                        payload.get("session_id").and_then(|x| x.as_str()),
-                    ) {
-                        if !db.is_empty() && !sid.is_empty() {
-                            owner_sessions
-                                .entry(tid.clone())
-                                .or_default()
-                                .push((db.to_string(), sid.to_string()));
-                        }
-                    }
-                }
                 let map = payload.as_object().cloned().unwrap_or_default();
                 let st = event_status(&kind, &map);
                 ev_by.entry(tid).or_default().push(Ev {
+                    id: Some(id),
                     label: event_label(&kind).to_string(),
                     tone: event_tone(&kind).to_string(),
                     ts,
@@ -406,6 +433,22 @@ pub fn get_flow(board: &str, project_id: &str) -> Result<Flow, String> {
                     st,
                     kind,
                 });
+            }
+        }
+
+        {
+            let sql = format!(
+                "SELECT task_id,count(*) FROM task_events WHERE task_id IN ({}) AND kind!='heartbeat' GROUP BY task_id",
+                q
+            );
+            let mut stmt = k.prepare(&sql).map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(rusqlite::params_from_iter(all_ids.iter()), |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+                })
+                .map_err(|e| e.to_string())?;
+            for (tid, c) in rows.flatten() {
+                ev_total.insert(tid, c);
             }
         }
 
@@ -469,10 +512,8 @@ pub fn get_flow(board: &str, project_id: &str) -> Result<Flow, String> {
                 None => false,
             };
 
-        let mut events = ev_by.remove(&r.id).unwrap_or_default();
-        if events.len() > 60 {
-            events = events.split_off(events.len() - 60);
-        }
+        let events = ev_by.remove(&r.id).unwrap_or_default();
+        let event_total = ev_total.remove(&r.id).unwrap_or(events.len() as i64);
 
         let usage = build_node_usage(owner_sessions.remove(&r.id));
 
@@ -497,6 +538,7 @@ pub fn get_flow(board: &str, project_id: &str) -> Result<Flow, String> {
             result: trim_chars(&r.result, 400),
             runs,
             events,
+            event_total,
             comments: cm_by.remove(&r.id).unwrap_or_default(),
             usage,
         });
@@ -547,6 +589,86 @@ pub fn get_flow(board: &str, project_id: &str) -> Result<Flow, String> {
         nodes,
         edges,
         activity,
+    })
+}
+
+// ---------- event pagination (drawer "load earlier") ----------
+
+/// 抽屉事件后端分页：按 id 降序返回一页，`before_id` 为上一页最后一条的 id（不含）。
+/// limit 1..=500（默认 100）；只读看板库，不碰其它表。
+pub fn task_events(
+    board: &str,
+    task_id: &str,
+    before_id: Option<i64>,
+    limit: Option<u32>,
+) -> Result<TaskEventsPage, String> {
+    let db = board_db_path(board);
+    let con = open_ro(&db)?;
+    require_tables(&con, &["task_events"])?;
+    task_events_conn(&con, task_id, before_id, limit)
+}
+
+fn task_events_conn(
+    con: &Connection,
+    task_id: &str,
+    before_id: Option<i64>,
+    limit: Option<u32>,
+) -> Result<TaskEventsPage, String> {
+    let lim = limit.unwrap_or(100).clamp(1, 500) as i64;
+    let total: i64 = con
+        .query_row(
+            "SELECT count(*) FROM task_events WHERE task_id=? AND kind!='heartbeat'",
+            params![task_id],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    let sql = if before_id.is_some() {
+        "SELECT id,run_id,kind,payload,coalesce(created_at,0) FROM task_events \
+         WHERE task_id=? AND kind!='heartbeat' AND id < ? ORDER BY id DESC LIMIT ?"
+    } else {
+        "SELECT id,run_id,kind,payload,coalesce(created_at,0) FROM task_events \
+         WHERE task_id=? AND kind!='heartbeat' ORDER BY id DESC LIMIT ?"
+    };
+    let mut stmt = con.prepare(sql).map_err(|e| e.to_string())?;
+    type Row = (i64, Option<i64>, String, Option<String>, i64);
+    let map = |r: &rusqlite::Row| -> rusqlite::Result<Row> {
+        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+    };
+    let rows: Vec<Row> = if let Some(b) = before_id {
+        stmt.query_map(params![task_id, b, lim + 1], map)
+            .map_err(|e| e.to_string())?
+            .flatten()
+            .collect()
+    } else {
+        stmt.query_map(params![task_id, lim + 1], map)
+            .map_err(|e| e.to_string())?
+            .flatten()
+            .collect()
+    };
+    let has_more = rows.len() as i64 > lim;
+    let mut events = Vec::new();
+    for (id, run_id, kind, payload_raw, ts) in rows.into_iter().take(lim as usize) {
+        let payload: serde_json::Value = payload_raw
+            .as_deref()
+            .and_then(|s| serde_json::from_str(s).ok())
+            .unwrap_or(serde_json::Value::Null);
+        let obj = payload.as_object().cloned().unwrap_or_default();
+        let st = event_status(&kind, &obj);
+        events.push(Ev {
+            id: Some(id),
+            label: event_label(&kind).to_string(),
+            tone: event_tone(&kind).to_string(),
+            ts,
+            run_id,
+            detail: ev_detail(&kind, &obj),
+            st,
+            kind,
+        });
+    }
+    Ok(TaskEventsPage {
+        events,
+        total,
+        has_more,
     })
 }
 
@@ -802,6 +924,34 @@ mod tests {
                 ("t3".to_string(), String::new()),
             ]
         );
+    }
+
+    #[test]
+    fn task_events_pages_backwards_and_skips_heartbeat() {
+        let con = Connection::open_in_memory().unwrap();
+        con.execute_batch(
+            "CREATE TABLE task_events (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT, run_id INTEGER, kind TEXT, payload TEXT, created_at INTEGER);\
+             INSERT INTO task_events (task_id,run_id,kind,payload,created_at) VALUES ('t1',1,'claimed','{}',1);\
+             INSERT INTO task_events (task_id,run_id,kind,payload,created_at) VALUES ('t1',1,'heartbeat','{}',2);\
+             INSERT INTO task_events (task_id,run_id,kind,payload,created_at) VALUES ('t1',1,'started','{\"note\":\"go\"}',3);\
+             INSERT INTO task_events (task_id,run_id,kind,payload,created_at) VALUES ('t1',1,'heartbeat','{}',4);\
+             INSERT INTO task_events (task_id,run_id,kind,payload,created_at) VALUES ('t1',1,'completed','{}',5);\
+             INSERT INTO task_events (task_id,run_id,kind,payload,created_at) VALUES ('t1',1,'blocked','{\"reason\":\"x\"}',6);\
+             INSERT INTO task_events (task_id,run_id,kind,payload,created_at) VALUES ('t2',2,'claimed','{}',7);",
+        )
+        .unwrap();
+        let p1 = task_events_conn(&con, "t1", None, Some(2)).unwrap();
+        assert_eq!(p1.total, 4);
+        assert!(p1.has_more);
+        assert_eq!(p1.events.len(), 2);
+        let ids1: Vec<i64> = p1.events.iter().filter_map(|e| e.id).collect();
+        assert!(ids1[0] > ids1[1], "最新在前");
+        let p2 = task_events_conn(&con, "t1", Some(ids1[1]), Some(2)).unwrap();
+        assert_eq!(p2.events.len(), 2);
+        assert!(!p2.has_more);
+        let p3 = task_events_conn(&con, "t1", Some(p2.events[1].id.unwrap()), Some(2)).unwrap();
+        assert!(p3.events.is_empty());
+        assert_eq!(p3.total, 4);
     }
 
     #[test]

@@ -690,6 +690,7 @@ pub fn get_flow(r: &Remote, board: &str, project_id: &str) -> Result<Flow, Strin
 
         let mut events: Vec<Ev> = Vec::new();
         let mut comments: Vec<Comment> = Vec::new();
+        let mut event_total: i64 = 0;
         if let Some(d) = det {
             let mut evs: Vec<&Value> = d
                 .events
@@ -708,6 +709,7 @@ pub fn get_flow(r: &Remote, board: &str, project_id: &str) -> Result<Flow, Strin
                     }
                 }
                 events.push(Ev {
+                    id: ji(e, "id"),
                     label: event_label(&kind).to_string(),
                     tone: event_tone(&kind).to_string(),
                     ts: ji(e, "created_at").unwrap_or(0),
@@ -717,6 +719,7 @@ pub fn get_flow(r: &Remote, board: &str, project_id: &str) -> Result<Flow, Strin
                     kind,
                 });
             }
+            event_total = events.len() as i64;
             if events.len() > 60 {
                 events = events.split_off(events.len() - 60);
             }
@@ -750,6 +753,7 @@ pub fn get_flow(r: &Remote, board: &str, project_id: &str) -> Result<Flow, Strin
             result: trim_chars(&row.result, 400),
             runs,
             events,
+            event_total,
             comments,
             // 远程模式拿不到本机 state.db，用量留空
             usage: None,

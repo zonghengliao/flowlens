@@ -43,6 +43,9 @@ pub struct Run {
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Ev {
+    /// task_events.id：事件后端分页的游标（before_id 取它）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<i64>,
     pub kind: String,
     pub label: String,
     pub tone: String,
@@ -105,11 +108,24 @@ pub struct Node {
     pub result: String,
     pub runs: Vec<Run>,
     pub events: Vec<Ev>,
+    /// 该任务全部非 heartbeat 事件数（本地模式实查；远程可能为 0 = 未知）。
+    #[serde(default)]
+    pub event_total: i64,
     pub comments: Vec<Comment>,
     /// 该任务所有 run 的 token 用量与费用；无任何会话引用时为 None。
     /// serde(default)：远程 JSON 缺该字段时也能反序列化。
     #[serde(default)]
     pub usage: Option<NodeUsage>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskEventsPage {
+    /// 最新在前（id 降序），页内按时间倒序展示。
+    pub events: Vec<Ev>,
+    /// 该任务非 heartbeat 事件总数。
+    pub total: i64,
+    pub has_more: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]

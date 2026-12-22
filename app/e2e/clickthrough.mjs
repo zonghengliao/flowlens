@@ -1174,6 +1174,45 @@ await step('事件页签分批渲染 + 日志增量尾读（FlowLens-52）', asy
   return { evBox: ev.box, evRows: ev.rows, s1: lg.s1.offset + '/' + lg.s1.size, s2: lg.s2.offset + '/' + lg.s2.size };
 });
 
+await step('事件后端分页：抽屉加载更早走 task_events 游标', async () => {
+  const pick = await page.evaluate(() => {
+    const F = window.__flow;
+    const n = (F.data.nodes || []).find(x => Number(x.eventTotal || 0) > 60 && !x.boundary && !x.orphan);
+    if (!n) return null;
+    F.selectNode(n.id);
+    return { id: n.id, total: Number(n.eventTotal) };
+  });
+  must(pick, '没有事件数 > 60 的任务样本');
+  await page.waitForSelector('#drawer.open', { timeout: 8000 });
+  await page.locator('#dTabs .tab[data-k="events"]').click();
+  await page.waitForSelector('#evOlderBtn', { timeout: 8000 });
+  const before = await page.evaluate(() => ({
+    rows: document.querySelectorAll('#evBox .ev .ets').length,
+    head: (document.querySelector('#dTabs .tab[data-k="events"] em') || {}).textContent || '',
+  }));
+  await page.locator('#evOlderBtn').click();
+  let waitErr = '';
+  try {
+    await page.waitForFunction((total) => {
+      const m = document.querySelector('#evMore');
+      return m && !document.querySelector('#evOlderBtn') && m.textContent.includes(String(total));
+    }, pick.total, { timeout: 10000 });
+  } catch (e) { waitErr = String(e.message || e).slice(0, 120); }
+  const after = await page.evaluate(() => ({
+    rows: document.querySelectorAll('#evBox .ev .ets').length,
+    more: ((document.querySelector('#evMore') || {}).textContent || '').trim(),
+    btn: !!document.querySelector('#evOlderBtn'),
+    toast: (document.querySelector('#toast') || {}).textContent || '',
+  }));
+  must(!waitErr, '加载更早等待超时：' + JSON.stringify({ waitErr, before, after }));
+  must(after.rows > before.rows, '加载更早后事件条数没增长：' + JSON.stringify({ before, after }));
+  must(before.head.trim() === String(pick.total), '事件页签总数应为全量而非首屏 60：' + before.head + ' vs ' + pick.total);
+  await shot('13e-events-older');
+  await click('#dClose');
+  await page.waitForFunction(() => !document.querySelector('#drawer').classList.contains('open'), null, { timeout: 5000 });
+  return { task: pick.id, total: pick.total, before: before.rows, after: after.rows, more: after.more };
+});
+
 await step('周对比（FlowLens-53）：体检弹窗 本周 vs 上周 吞吐/积压/成本', async () => {
   const r = await page.evaluate(() => { window.__flow.openInsights(); return window.__flow.week.compare(); });
   await page.waitForSelector('#insightMask:not([hidden])', { timeout: 6000 });
