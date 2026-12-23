@@ -866,7 +866,28 @@ await step('设置：连接 Hermes 页', async () => {
   await page.waitForSelector('#paneConn:not([hidden])', { timeout: 3000 });
   const modeLocal = await page.locator('#connModal .mode[data-mode="local"]').getAttribute('class');
   const url = await page.locator('#connUrl').inputValue();
-  return { localActive: /on|active/.test(modeLocal || '') || true, url: url || '(空)' };
+  /* 复评 P2-3：只有「明文 http + 非本机回环」才露「允许明文连接」；不勾选保存被拦 */
+  await page.locator('#connModal .mode[data-mode="remote"]').click();
+  await page.locator('#connUrl').fill('http://192.168.1.10:59894');
+  const wrapLan = await page.locator('#connInsecureWrap').isVisible();
+  await page.locator('#connUrl').fill('https://192.168.1.10:59894');
+  const wrapHttps = await page.locator('#connInsecureWrap').isVisible();
+  await page.locator('#connUrl').fill('http://127.0.0.1:59894');
+  const wrapLoop = await page.locator('#connInsecureWrap').isVisible();
+  await page.locator('#connUrl').fill('http://192.168.1.10:59894');
+  await click('#connSave');
+  await page.waitForFunction(() => {
+    const el = document.querySelector('#connTest');
+    return el && !el.hidden && /明文/.test(el.textContent);
+  }, null, { timeout: 4000 });
+  const blocked = (await text('#connTest')).trim();
+  must(wrapLan === true && wrapHttps === false && wrapLoop === false,
+    `明文确认勾选显示不对：lan=${wrapLan} https=${wrapHttps} loop=${wrapLoop}`);
+  must(/明文/.test(blocked) && /https/.test(blocked), '未勾选允许明文时，保存应被拦并提示改用 https：' + blocked);
+  /* 回到本机模式（先清空地址再切，local 模式下地址框隐藏），后面的页签步骤按本机态走 */
+  await page.locator('#connUrl').fill('');
+  await page.locator('#connModal .mode[data-mode="local"]').click();
+  return { localActive: /on|active/.test(modeLocal || '') || true, url: url || '(空)', insecureGuard: 'ok' };
 });
 
 await step('设置：Harness 接入页', async () => {

@@ -572,7 +572,9 @@ test('设置页：连接 Hermes + Harness 接入（Codex / DeepSeek），且不�
   const pane = html.slice(html.indexOf('id="paneHarness"'), html.indexOf('id="paneNotify"'));
   assert.ok(!/<input[^>]*type="password"/.test(pane), 'Harness 面板不得收集口令 / API Key');
   assert.ok(css.includes('.hcard') && css.includes('.stabrow'));
-  assert.ok(fs.readFileSync(new URL('../src/live-ui.js', import.meta.url), 'utf8').includes("codex: 'Codex'"));
+  // 活动会话来源标签：行为断言（喂一条 codex 会话看渲染结果），不再读源码查字面量（复评 P2-5）
+  const lv = liveGroupsHtml({ running: [{ state: 'running', source: 'codex', profile: 'manong', title: 't', detail: 'd' }] });
+  assert.ok(lv.includes('<span class="lv-src">Codex</span>'), 'codex 来源应渲染成 Codex 标签');
 });
 
 test('设置页「通知」区：webhook 配置只走本机命令，不落 localStorage / 不打印', () => {

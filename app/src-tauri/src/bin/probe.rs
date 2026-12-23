@@ -174,7 +174,8 @@ fn remote_from(args: &[String]) -> Result<flowlens_lib::remote::Remote, String> 
     let tok = arg(args, "--token")
         .or_else(|| std::env::var("FLOWLENS_REMOTE_TOKEN").ok())
         .unwrap_or_default();
-    flowlens_lib::remote::Remote::new(&url, &tok)
+    let allow_insecure = args.iter().any(|a| a == "--allow-insecure");
+    flowlens_lib::remote::Remote::new(&url, &tok, allow_insecure)
 }
 
 fn cmd_test(args: &[String]) -> Result<(), String> {
@@ -184,7 +185,8 @@ fn cmd_test(args: &[String]) -> Result<(), String> {
     let tok = arg(args, "--token")
         .or_else(|| std::env::var("FLOWLENS_REMOTE_TOKEN").ok())
         .unwrap_or_default();
-    let rep = flowlens_lib::remote::test(&url, &tok)?;
+    let allow_insecure = args.iter().any(|a| a == "--allow-insecure");
+    let rep = flowlens_lib::remote::test(&url, &tok, allow_insecure)?;
     print_json(&rep);
     Ok(())
 }
@@ -255,10 +257,21 @@ fn cmd_rlive(args: &[String]) -> Result<(), String> {
 
 fn cmd_settings(args: &[String]) -> Result<(), String> {
     if args.iter().any(|a| a == "--save") {
+        /* 安全线（2026-12-23）：现场排查试写一律落临时配置，别改到真实 settings.json */
+        let isolated = std::env::var("FLOWLENS_SETTINGS")
+            .map(|v| !v.trim().is_empty())
+            .unwrap_or(false);
+        if !isolated && !args.iter().any(|a| a == "--allow-real") {
+            return Err(format!(
+                "拒绝写真实配置：请先 export FLOWLENS_SETTINGS=<临时文件>，或显式加 --allow-real（真实落点 {}）",
+                flowlens_lib::settings::settings_path().display()
+            ));
+        }
         let mode = arg(args, "--mode").unwrap_or_else(|| "local".into());
         let url = arg(args, "--url").unwrap_or_default();
         let tok = arg(args, "--token");
-        let s = flowlens_lib::settings::save(&mode, &url, tok.as_deref())?;
+        let allow_insecure = args.iter().any(|a| a == "--allow-insecure");
+        let s = flowlens_lib::settings::save(&mode, &url, tok.as_deref(), allow_insecure)?;
         print_json(&s.view());
     } else {
         print_json(&flowlens_lib::settings::load().view());

@@ -216,6 +216,10 @@
           <input id="connToken" type="password" placeholder="Dashboard session token" spellcheck="false" autocomplete="new-password">
         </label>
         <div class="tip">地址指向对方机器上的 Hermes dashboard（<code>hermes serve</code> 或正在运行的桌面网关），令牌是它的 dashboard session token。令牌只保存在本机配置文件（权限 600），不写进仓库、日志或浏览器存储。</div>
+        <div class="tip" id="connInsecureWrap" hidden>
+          <label class="hsw"><input type="checkbox" id="connInsecure"><b>允许明文连接（我了解风险）</b></label>
+          <span id="connInsecureTip">地址是明文 http 且不是本机回环：令牌会明文经网络传输，仅限可信内网；能上 https 就别勾。</span>
+        </div>
       </div>
       <div class="testres" id="connTest" hidden></div>
     </div>

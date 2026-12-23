@@ -109,6 +109,9 @@ pub struct RemoteCfg {
     pub url: String,
     /// Dashboard session token（Bearer）；只存在本机配置文件
     pub token: String,
+    /// 复评 P2-3：用户显式确认「允许明文 http 连接」——只对本机回环以外的 http 地址才需要勾
+    #[serde(default)]
+    pub allow_insecure: bool,
 }
 
 /// Harness 适配器接入配置（只读监控：不涉及任何凭据，只选数据源与识别规则）。
@@ -283,6 +286,8 @@ pub struct SettingsView {
     pub mode: String,
     pub url: String,
     pub has_token: bool,
+    /// 用户是否已显式确认「允许明文 http」（复评 P2-3）
+    pub allow_insecure: bool,
     pub config_path: String,
 }
 
@@ -292,6 +297,7 @@ impl Settings {
             mode: self.mode.clone(),
             url: self.remote.url.clone(),
             has_token: !self.remote.token.trim().is_empty(),
+            allow_insecure: self.remote.allow_insecure,
             config_path: settings_path().display().to_string(),
         }
     }
@@ -390,7 +396,13 @@ impl Store {
         s
     }
 
-    fn save(&self, mode: &str, url: &str, token: Option<&str>) -> Result<Settings, String> {
+    fn save(
+        &self,
+        mode: &str,
+        url: &str,
+        token: Option<&str>,
+        allow_insecure: bool,
+    ) -> Result<Settings, String> {
         let mode = normalize_mode(mode);
         let url = url.trim().trim_end_matches('/').to_string();
         if mode == "remote" {
@@ -400,6 +412,7 @@ impl Store {
             if !(url.starts_with("http://") || url.starts_with("https://")) {
                 return Err("远程地址必须以 http:// 或 https:// 开头".to_string());
             }
+            crate::remote::check_insecure_ack(&url, allow_insecure)?;
         }
         let prev = self.load();
         let token = match token.map(|t| t.trim()) {
@@ -408,7 +421,11 @@ impl Store {
         };
         let s = Settings {
             mode,
-            remote: RemoteCfg { url, token },
+            remote: RemoteCfg {
+                url,
+                token,
+                allow_insecure,
+            },
             harness: prev.harness,
             notify: prev.notify,
         };
@@ -482,8 +499,13 @@ pub fn load() -> Settings {
 /// 校验并保存。`token`:
 /// - Some(非空) → 用新令牌
 /// - Some("") / None → 沿用已存令牌（用户只改地址时不强制重填）
-pub fn save(mode: &str, url: &str, token: Option<&str>) -> Result<Settings, String> {
-    Store::from_env().save(mode, url, token)
+pub fn save(
+    mode: &str,
+    url: &str,
+    token: Option<&str>,
+    allow_insecure: bool,
+) -> Result<Settings, String> {
+    Store::from_env().save(mode, url, token, allow_insecure)
 }
 
 /// 保存 Harness 接入配置（不动连接设置）。
@@ -537,7 +559,7 @@ mod tests {
         let dir = tmp_dir("roundtrip");
         let st = Store::for_test(&dir.join("settings.json"), false, "");
         let s = st
-            .save("remote", "http://127.0.0.1:59894/", Some("tok-abc"))
+            .save("remote", "http://127.0.0.1:59894/", Some("tok-abc"), false)
             .unwrap();
         assert_eq!(s.remote.url, "http://127.0.0.1:59894");
         let l = st.load();
@@ -545,13 +567,13 @@ mod tests {
         assert_eq!(l.remote.token, "tok-abc");
         // 改地址不重填令牌 → 沿用
         let s2 = st
-            .save("remote", "http://127.0.0.1:60000", Some(""))
+            .save("remote", "http://127.0.0.1:60000", Some(""), false)
             .unwrap();
         assert_eq!(s2.remote.token, "tok-abc");
         // 非法地址
-        assert!(st.save("remote", "ftp://x", Some("t")).is_err());
+        assert!(st.save("remote", "ftp://x", Some("t"), false).is_err());
         // 切回本地
-        let s3 = st.save("local", "", None).unwrap();
+        let s3 = st.save("local", "", None, false).unwrap();
         assert_eq!(s3.mode, "local");
         assert_eq!(st.load().mode, "local");
         let v = st.load().view();
@@ -582,7 +604,7 @@ mod tests {
             })
             .is_err());
         // 再保存连接设置不会冲掉 Harness 配置
-        let s5 = st.save("local", "", None).unwrap();
+        let s5 = st.save("local", "", None, false).unwrap();
         assert_eq!(s5.harness.deepseek_keywords, "deepseek, foo");
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -652,7 +674,7 @@ mod tests {
             nanos
         );
         let st = Store::for_test(&dir.join("settings.json"), true, &svc);
-        let saved = match st.save("remote", "http://127.0.0.1:59895", Some("tok-kc")) {
+        let saved = match st.save("remote", "http://127.0.0.1:59895", Some("tok-kc"), false) {
             Ok(s) => s,
             Err(e) if e.contains("Keychain") => {
                 // Keychain 不可用（SSH 会话 / 锁屏 / 无登录钥匙串）：环境问题，不当代码失败，
@@ -712,7 +734,7 @@ mod tests {
         let dir = tmp_dir("notify_save");
         let p = dir.join("settings.json");
         let st = Store::for_test(&p, false, "");
-        st.save("remote", "http://127.0.0.1:59894", Some("tok-abc"))
+        st.save("remote", "http://127.0.0.1:59894", Some("tok-abc"), false)
             .unwrap();
         st.save_harness(HarnessCfg {
             deepseek_keywords: " deepseek ".into(),
@@ -763,7 +785,7 @@ mod tests {
         }
 
         // 改连接设置不会冲掉通知配置
-        let s2 = st.save("local", "", None).unwrap();
+        let s2 = st.save("local", "", None, false).unwrap();
         assert_eq!(s2.notify.url, "http://127.0.0.1:9/hook?s=secret");
         assert!(st.load().notify.enabled);
 
@@ -849,5 +871,42 @@ mod tests {
         assert!(normalize_hhmm("2200").is_err());
         assert!(normalize_hhmm("ab:cd").is_err());
         assert!(normalize_hhmm("-1:00").is_err());
+    }
+
+    /* 复评 P2-3：明文 http 只放行本机回环；内网 http 要显式确认风险且确认状态落盘。 */
+    #[test]
+    fn remote_plain_http_requires_explicit_ack_and_persists() {
+        let dir = tmp_dir("insecure");
+        let st = Store::for_test(&dir.join("settings.json"), false, "");
+
+        // 内网明文 http 没确认 → 拒绝，给出可操作提示，且不写坏已有配置
+        let err = st
+            .save("remote", "http://192.168.1.10:59894", Some("tok"), false)
+            .unwrap_err();
+        assert!(
+            err.contains("明文 http") && err.contains("192.168.1.10"),
+            "{err}"
+        );
+        assert_eq!(st.load().mode, "local");
+
+        // 确认后保存成功，allow_insecure 落盘并从 view 透出
+        let ok = st
+            .save("remote", "http://192.168.1.10:59894", Some("tok"), true)
+            .unwrap();
+        assert!(ok.remote.allow_insecure);
+        let l = st.load();
+        assert_eq!(l.mode, "remote");
+        assert!(l.remote.allow_insecure);
+        assert!(l.view().allow_insecure);
+
+        // 本机回环 / https 不需要确认，也不该把旧确认粘着不放
+        let ok2 = st
+            .save("remote", "http://127.0.0.1:59894", Some("tok"), false)
+            .unwrap();
+        assert!(!ok2.remote.allow_insecure);
+        let ok3 = st
+            .save("remote", "https://flowlens.example.com", Some("tok"), false)
+            .unwrap();
+        assert!(!ok3.remote.allow_insecure);
     }
 }

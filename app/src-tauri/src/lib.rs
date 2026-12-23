@@ -57,7 +57,11 @@ fn remote_or_none() -> Result<Option<remote::Remote>, String> {
         if s.remote.url.trim().is_empty() {
             return Err("远程模式未配置地址，请打开「设置」填写".to_string());
         }
-        Ok(Some(remote::Remote::new(&s.remote.url, &s.remote.token)?))
+        Ok(Some(remote::Remote::new(
+            &s.remote.url,
+            &s.remote.token,
+            s.remote.allow_insecure,
+        )?))
     } else {
         Ok(None)
     }
@@ -731,8 +735,14 @@ fn save_settings(
     mode: String,
     url: String,
     token: Option<String>,
+    allow_insecure: Option<bool>,
 ) -> Result<settings::SettingsView, String> {
-    let s = settings::save(&mode, &url, token.as_deref())?;
+    let s = settings::save(
+        &mode,
+        &url,
+        token.as_deref(),
+        allow_insecure.unwrap_or(false),
+    )?;
     Ok(s.view())
 }
 
@@ -805,7 +815,11 @@ fn notify_send(title: String, text: String) -> Result<(), String> {
 
 /// 测试连接：不落盘；令牌留空则用已保存的令牌。
 #[tauri::command]
-fn test_connection(url: String, token: Option<String>) -> Result<remote::TestReport, String> {
+fn test_connection(
+    url: String,
+    token: Option<String>,
+    allow_insecure: Option<bool>,
+) -> Result<remote::TestReport, String> {
     let t = token
         .map(|x| x.trim().to_string())
         .filter(|x| !x.is_empty());
@@ -813,7 +827,7 @@ fn test_connection(url: String, token: Option<String>) -> Result<remote::TestRep
         Some(t) => t,
         None => settings::load().remote.token,
     };
-    remote::test(&url, &tok)
+    remote::test(&url, &tok, allow_insecure.unwrap_or(false))
 }
 
 /* ---------- 窗口 / 灵动岛 ---------- */
@@ -1949,160 +1963,78 @@ mod export_tests {
         assert_eq!(notify_test_text(" FlowLens 测试通知 "), "FlowLens 测试通知");
     }
 
-    /// 命令名与前端契约一致（FlowLens-17 调 notify_get / notify_set / notify_test / notify_send）。
+    /// 接线检查（复评 P2-5：源码断言只留「前端契约命令确实注册进 invoke_handler」这一层）。
+    /// 锁的是契约名，不锁函数签名原文 / 内部实现写法——那些改由行为测试与真机 e2e 兜。
+    ///
+    /// 覆盖：通知 4 条（FlowLens-17）、任务轻操作 task_action（FlowLens-21）、
+    /// 画布连线 task_link / task_unlink（FlowLens-23）、托盘标题 set_tray_title（FlowLens-20）、
+    /// AI 摘要 ai_summary（FlowLens-25）。
     #[test]
-    fn notify_commands_registered_in_invoke_handler() {
+    fn invoke_handler_registers_frontend_contract_commands() {
         let src = include_str!("lib.rs");
         let h = &src[src
             .find("generate_handler!")
             .expect("应有 generate_handler!")..];
-        for name in ["notify_get,", "notify_set,", "notify_test,", "notify_send,"] {
-            assert!(h.contains(name), "invoke_handler 缺 {name}");
-        }
-    }
-
-    /// 任务轻操作守卫（FlowLens-21）：仅本机模式；远程模式统一报「仅本机模式支持写入」，
-    /// 并且 invoke_handler 里确实注册了 task_action。
-    #[test]
-    fn task_action_rejects_remote_mode() {
-        use super::{local_write_guard, settings::Settings};
-        let mut s = Settings::default();
-        assert_eq!(s.mode, "local");
-        assert!(local_write_guard(&s).is_ok());
-        s.mode = "remote".to_string();
-        assert_eq!(local_write_guard(&s).unwrap_err(), "仅本机模式支持写入");
-        // 远程模式即使地址没配全，也是这句文案（先判 mode，再走 remote_or_none）
-        let src = include_str!("lib.rs");
-        assert!(
-            src.contains("task_action::run(&board, &task_id, &action, &payload)"),
-            "task_action 命令应委托 task_action::run"
-        );
-        assert!(
-            src.contains("task_action::run")
-                && src.contains("local_write_guard(&settings::load())?;"),
-            "task_action 命令应先过本地守卫"
-        );
-        let h = &src[src
-            .find("generate_handler!")
-            .expect("应有 generate_handler!")..];
-        assert!(h.contains("task_action,"), "invoke_handler 缺 task_action");
-        assert!(
-            src.contains("fn task_action("),
-            "应有 #[tauri::command] fn task_action"
-        );
-        assert!(
-            src.contains("pub mod task_action;"),
-            "应声明 pub mod task_action"
-        );
-    }
-
-    /// 画布连线写入接线契约（FlowLens-23）：只走本机 Hermes CLI、仅本机模式；
-    /// 前端契约 `invoke('task_link', { board, parent, child })` / `task_unlink` 同名同参。
-    #[test]
-    fn task_link_wired_and_local_only() {
-        let src = include_str!("lib.rs");
-        assert!(
-            src.contains("pub mod task_link;"),
-            "应声明 pub mod task_link"
-        );
-        // 两个命令的签名参数名必须和前端 invoke 的 key 一致（board / parent / child）
-        for name in ["task_link", "task_unlink"] {
+        let h = &h[..h.find("])").unwrap_or(h.len())];
+        let list = &h[h.find('[').unwrap_or(0) + 1..];
+        let names: Vec<&str> = list
+            .split(',')
+            .map(|x| x.trim())
+            .filter(|x| !x.is_empty())
+            .collect();
+        let required = [
+            "notify_get",
+            "notify_set",
+            "notify_test",
+            "notify_send",
+            "task_action",
+            "task_link",
+            "task_unlink",
+            "set_tray_title",
+            "ai_summary",
+        ];
+        for name in required {
             assert!(
-                src.contains(&format!(
-                    "fn {name}(board: String, parent: String, child: String) -> Result<String, String>"
-                )),
-                "应有 #[tauri::command] fn {name}(board, parent, child)"
+                names.contains(&name),
+                "invoke_handler 缺 {name}（前端 invoke 会直接报错）"
             );
         }
-        // 先过本机守卫，再拼 CLI 参数：link 传 remove=false，unlink 传 remove=true
-        assert!(src.contains("task_link::run(&board, &parent, &child, false)"));
-        assert!(src.contains("task_link::run(&board, &parent, &child, true)"));
-        let h = &src[src
-            .find("generate_handler!")
-            .expect("应有 generate_handler!")..];
-        for name in ["task_link,", "task_unlink,"] {
-            assert!(h.contains(name), "invoke_handler 缺 {name}");
+        /* 模块声明也是接线：少了 pub mod 就编译不过，这里防的是被误删后手工补丁 */
+        for m in [
+            "pub mod task_action;",
+            "pub mod task_link;",
+            "pub mod ai_brief;",
+        ] {
+            assert!(src.contains(m), "缺少模块声明 {m}");
         }
-        // 守卫本身：本地放行、远程拒（与 task_action 同一句文案）
-        use super::{local_write_guard, settings::Settings};
-        let mut s = Settings::default();
-        assert!(local_write_guard(&s).is_ok());
-        s.mode = "remote".to_string();
-        assert_eq!(local_write_guard(&s).unwrap_err(), "仅本机模式支持写入");
     }
 
-    /// 托盘接线契约（FlowLens-20：常驻菜单 + 执行中数量标题）。
+    /// 本机写守卫（task_action / task_link / ai_summary 共用的语义）：
+    /// 本机放行、远程统一拒；guard 文案随调用点前缀变化，但拒绝结论一致。
     #[test]
-    fn tray_wired_with_menu_and_title_command() {
+    fn local_write_guards_reject_remote_mode() {
+        use super::{local_write_guard, require_local_settings, settings::Settings};
+        let mut s = Settings::default();
+        assert!(local_write_guard(&s).is_ok());
+        assert!(require_local_settings(&s, "AI 周报摘要").is_ok());
+
+        s.mode = "remote".to_string();
+        assert_eq!(local_write_guard(&s).unwrap_err(), "仅本机模式支持写入");
+        let e = require_local_settings(&s, "AI 周报摘要").unwrap_err();
+        assert_eq!(e, "远程模式下不支持AI 周报摘要（仅本机模式可用）");
+    }
+
+    /// 托盘常驻菜单三项文案（UI 文案接线，改文案时要连带确认托盘菜单）。
+    #[test]
+    fn tray_menu_labels_stay_present() {
         let src = include_str!("lib.rs");
+        for label in ["显示主窗口", "显示/隐藏灵动岛", "退出"] {
+            assert!(src.contains(label), "托盘菜单缺「{label}」");
+        }
         assert!(
             src.contains("TrayIconBuilder::with_id(TRAY_ID)"),
             "应创建 main-tray 托盘"
         );
-        assert!(src.contains("const TRAY_ID: &str = \"main-tray\";"));
-        assert!(build_tray_source_has_menu());
-        for label in ["显示主窗口", "显示/隐藏灵动岛", "退出"] {
-            assert!(src.contains(label), "托盘菜单缺「{label}」");
-        }
-        let h = &src[src
-            .find("generate_handler!")
-            .expect("应有 generate_handler!")..];
-        assert!(
-            h.contains("set_tray_title"),
-            "invoke_handler 缺 set_tray_title"
-        );
-    }
-
-    /// 菜单三项 + 退出分支都挂在 build_tray 里（不依赖 GUI 的静态检查）。
-    fn build_tray_source_has_menu() -> bool {
-        let src = include_str!("lib.rs");
-        src.contains("Menu::with_items(app, &[&show_main, &toggle_island, &sep, &quit])")
-            && src.contains("TRAY_MENU_QUIT => app.exit(0)")
-    }
-
-    /// AI 周报摘要接线契约（FlowLens-25）：前端 `invoke('ai_summary', { prompt, model, provider })`
-    /// 同名同参；仅本机模式（远程模式中文 Err，不碰远程接口）；走 spawn_blocking 不冻主线程。
-    #[test]
-    fn ai_summary_wired_and_local_only() {
-        let src = include_str!("lib.rs");
-        assert!(src.contains("pub mod ai_brief;"), "应声明 pub mod ai_brief");
-        // 参数名必须和前端 invoke 的 key 一致（prompt / model / provider），后两个可选
-        let sig_start = src
-            .find("fn ai_summary(")
-            .expect("应有 #[tauri::command] fn ai_summary");
-        let sig: String = src[sig_start..].chars().take(260).collect();
-        for part in [
-            "prompt: String",
-            "model: Option<String>",
-            "provider: Option<String>",
-            ") -> Result<String, String>",
-        ] {
-            assert!(sig.contains(part), "ai_summary 签名缺 {part}：\n{sig}");
-        }
-        // 仅本机模式：先过 require_local_mode，再交给 ai_brief::ask
-        assert!(
-            src.contains("require_local_mode(\"AI 周报摘要\")?;"),
-            "ai_summary 应先用 require_local_mode 挡住远程模式"
-        );
-        assert!(
-            src.contains("ai_brief::ask(&prompt, model.as_deref(), provider.as_deref())"),
-            "ai_summary 应委托 ai_brief::ask"
-        );
-        assert!(
-            src.contains("tauri::async_runtime::spawn_blocking"),
-            "长问答应走 spawn_blocking，别占住主线程"
-        );
-        let h = &src[src
-            .find("generate_handler!")
-            .expect("应有 generate_handler!")..];
-        assert!(h.contains("ai_summary,"), "invoke_handler 缺 ai_summary");
-        // 守卫文案：本机放行、远程拒绝（远程地址没配全也一样拒）
-        use super::{require_local_settings, settings::Settings};
-        let mut s = Settings::default();
-        assert!(require_local_settings(&s, "AI 周报摘要").is_ok());
-        s.mode = "remote".to_string();
-        let e = require_local_settings(&s, "AI 周报摘要").unwrap_err();
-        assert_eq!(e, "远程模式下不支持AI 周报摘要（仅本机模式可用）");
     }
 }
 

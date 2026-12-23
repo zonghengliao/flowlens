@@ -818,7 +818,8 @@ mod tests {
         let (port, h) = one_shot_http(
             r#"{"columns":[{"tasks":[{"id":"a","status":"running"},{"id":"b","status":"blocked"},{"id":"c","status":"ready"},{"id":"d","status":"done"}]}]}"#,
         );
-        let r = crate::remote::Remote::new(&format!("http://127.0.0.1:{port}"), "tok").unwrap();
+        let r =
+            crate::remote::Remote::new(&format!("http://127.0.0.1:{port}"), "tok", false).unwrap();
         let rep = remote_report(&r, "dev");
         h.join().unwrap();
         assert!(rep.lite);
@@ -853,7 +854,7 @@ mod tests {
             let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             l.local_addr().unwrap().port()
         };
-        let r = crate::remote::Remote::new(&format!("http://127.0.0.1:{port}"), "").unwrap();
+        let r = crate::remote::Remote::new(&format!("http://127.0.0.1:{port}"), "", false).unwrap();
         let rep = remote_report(&r, "dev");
         assert!(rep.lite);
         assert_eq!(item_of(&rep, "remote_api").level, "bad");
@@ -867,7 +868,7 @@ mod tests {
     #[test]
     fn remote_report_empty_board_warns_and_bad_board_rejected() {
         let (port, h) = one_shot_http(r#"{"columns":[]}"#);
-        let r = crate::remote::Remote::new(&format!("http://127.0.0.1:{port}"), "").unwrap();
+        let r = crate::remote::Remote::new(&format!("http://127.0.0.1:{port}"), "", false).unwrap();
         let rep = remote_report(&r, "dev");
         h.join().unwrap();
         assert_eq!(
@@ -927,7 +928,8 @@ mod tests {
             r#"{"columns":[{"tasks":[{"id":"a","status":"done"}]}]}"#,
             wb,
         );
-        let r = crate::remote::Remote::new(&format!("http://127.0.0.1:{port}"), "tok").unwrap();
+        let r =
+            crate::remote::Remote::new(&format!("http://127.0.0.1:{port}"), "tok", false).unwrap();
         let rep = remote_report(&r, "dev");
         h.join().unwrap();
         let w = item_of(&rep, "workers");
@@ -947,7 +949,8 @@ mod tests {
             r#"{"columns":[{"tasks":[{"id":"a","status":"done"}]}]}"#,
             empty,
         );
-        let r = crate::remote::Remote::new(&format!("http://127.0.0.1:{port}"), "tok").unwrap();
+        let r =
+            crate::remote::Remote::new(&format!("http://127.0.0.1:{port}"), "tok", false).unwrap();
         let rep = remote_report(&r, "dev");
         h.join().unwrap();
         assert_eq!(item_of(&rep, "workers").level, "ok");

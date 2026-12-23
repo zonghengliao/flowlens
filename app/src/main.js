@@ -6,6 +6,7 @@ import { startConstellation } from './stars.js';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { liveCounts, liveGroupsHtml } from './live-ui.js';
+import { needsInsecureAck } from './conn-risk.js';
 import { buildArchitecture, rootHtml, teamHtml, feedLineHtml, feedEmptyHtml, diffCommands, mergeCommands, agentColor, fmtClock as fmtAgentClock } from './agents.js';
 import { exportDiagram, exportSvg, exportMarkdown, exportMermaid, exportCsv, exportHtml, htmlFileName } from './export.js';
 import { computeInsights, computeBottlenecks, fmtDur as fmtDurMs, aggregateUsage, fmtTokens, fmtCost, fmtChipCost, sumCostUsd, criticalPathSet } from './insights.js';
@@ -2829,6 +2830,7 @@ function bind() {
   $('#connMask').addEventListener('pointerdown', e => { if (e.target === $('#connMask') && !e.target.classList.contains('page-shell')) closeConn(); });
   document.querySelectorAll('#connModal .mode').forEach(b => b.addEventListener('click', () => { connMode = b.dataset.mode === 'remote' ? 'remote' : 'local'; syncConnMode(); }));
   $('#connTestBtn').addEventListener('click', testConn);
+  $('#connUrl').addEventListener('input', syncInsecureWarn);
   $('#connSave').addEventListener('click', saveConn);
   document.querySelectorAll('#connModal .stab').forEach(b => b.addEventListener('click', () => {
     /* 直接交给 setSettingsTab 做白名单校验（含 ui 页签）；这里再手写映射曾漏掉 ui，点了跳回连接页 */
@@ -4227,6 +4229,7 @@ function openConn(tab) {
     $('#connToken').value = '';
     $('#connToken').placeholder = s.hasToken ? '已保存 · 留空则沿用现有令牌' : 'Dashboard session token';
     $('#connTokHint').textContent = s.hasToken ? '（已保存，留空不改）' : '';
+    $('#connInsecure').checked = !!s.allowInsecure;
     $('#connTest').hidden = true;
     $('#connTest').className = 'testres';
     $('#connSave').disabled = false;
@@ -4242,6 +4245,7 @@ function openConn(tab) {
 }
 function closeConn() {
   $('#connMask').hidden = true;
+  const ci = $('#connInsecure'); if (ci) ci.checked = false;
   /* webhook 地址属凭据：关窗即清空输入框，下次打开重新从本机配置回填 */
   const nu = $('#ntUrl'); if (nu) nu.value = '';
   ntMsg('', null);
@@ -4253,8 +4257,19 @@ function syncConnMode() {
   $('#connFields').style.display = connMode === 'remote' ? '' : 'none';
   $('#connTestBtn').style.display = connMode === 'remote' ? '' : 'none';
   $('#connTest').hidden = true;
+  syncInsecureWarn();
   syncNotifyVisibility();
   syncBriefVisibility();
+}
+/* 复评 P2-3：明文 http 且非本机回环才露出「允许明文连接」勾选（后端同样会拦，不只靠 UI） */
+function syncInsecureWarn() {
+  const wrap = $('#connInsecureWrap');
+  if (!wrap) return;
+  wrap.hidden = !(connMode === 'remote' && needsInsecureAck($('#connUrl').value));
+}
+/* 明文地址的风险确认：勾了才放行，返回给后端的 allowInsecure 只在这种地址上才为 true */
+function insecureAckFor(url) {
+  return needsInsecureAck(url) && !!$('#connInsecure').checked;
 }
 function connTestLine(ok, msg) {
   const el = $('#connTest');
@@ -4268,7 +4283,10 @@ async function testConn() {
   connTestLine(null, '正在测试连接…');
   $('#connTestBtn').disabled = true;
   try {
-    const r = await invoke('test_connection', { url, token: token || null });
+    if (needsInsecureAck(url) && !insecureAckFor(url)) {
+      connTestLine(false, '✗ 明文 http 会明文传令牌：请改用 https://，或勾选「允许明文连接」'); return;
+    }
+    const r = await invoke('test_connection', { url, token: token || null, allowInsecure: insecureAckFor(url) });
     connTestLine(true, '✓ ' + r.detail);
   } catch (e) { connTestLine(false, '✗ ' + msgOf(e)); }
   finally { $('#connTestBtn').disabled = false; }
@@ -4276,9 +4294,12 @@ async function testConn() {
 async function saveConn() {
   const url = $('#connUrl').value.trim(), token = $('#connToken').value.trim();
   if (connMode === 'remote' && !url) { connTestLine(false, '远程模式必须填写地址，例如 http://192.168.1.10:59894'); return; }
+  if (connMode === 'remote' && needsInsecureAck(url) && !insecureAckFor(url)) {
+    connTestLine(false, '✗ 明文 http 会明文传令牌：请改用 https://，或勾选「允许明文连接」'); return;
+  }
   $('#connSave').disabled = true;
   try {
-    const s = await invoke('save_settings', { mode: connMode, url: connMode === 'remote' ? url : '', token: token || null });
+    const s = await invoke('save_settings', { mode: connMode, url: connMode === 'remote' ? url : '', token: token || null, allowInsecure: insecureAckFor(url) });
     closeConn();
     const ok = await reconnect();
     if (ok) toast(connMode === 'remote' ? '已切换到远程 Hermes：' + s.url : '已切换到本地 Hermes（只读直读）');

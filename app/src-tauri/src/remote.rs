@@ -28,6 +28,53 @@ const BAD_OUTCOMES: [&str; 7] = [
 ];
 const ERROR_WINDOW_SECS: i64 = 24 * 3600;
 
+/// 复评 P2-3：明文 http 会把 Bearer 令牌放在网络上传，只允许两类场景——
+/// 本机回环（http://127.0.0.1 / localhost / [::1]）或用户显式勾选「允许明文连接」。
+///
+/// 从地址里取主机名（小写，去掉 userinfo、端口与 IPv6 方括号）。
+pub fn url_host(base: &str) -> String {
+    let b = base.trim();
+    let after = match b.find("://") {
+        Some(i) => &b[i + 3..],
+        None => b,
+    };
+    let authority = after.split(['/', '?', '#']).next().unwrap_or("");
+    let hostport = authority.rsplit('@').next().unwrap_or("");
+    if let Some(rest) = hostport.strip_prefix('[') {
+        return rest.split(']').next().unwrap_or("").to_ascii_lowercase();
+    }
+    hostport
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase()
+}
+
+/// 主机名是否本机回环（localhost / *.localhost / 127.0.0.0-8 / ::1）。
+pub fn is_loopback_host(host: &str) -> bool {
+    let h = host
+        .trim_matches(|c| c == '[' || c == ']')
+        .to_ascii_lowercase();
+    h == "localhost" || h.ends_with(".localhost") || h == "::1" || h.starts_with("127.")
+}
+
+/// 明文 http 且主机不是本机回环 → 需要用户显式确认风险（UI 勾选后传 `allow_insecure=true`）。
+pub fn needs_insecure_ack(base: &str) -> bool {
+    let b = base.trim().to_ascii_lowercase();
+    b.starts_with("http://") && !is_loopback_host(&url_host(base))
+}
+
+/// 校验地址的明文风险：未确认时拒绝并给出可操作提示。
+pub fn check_insecure_ack(base: &str, allow_insecure: bool) -> Result<(), String> {
+    if needs_insecure_ack(base) && !allow_insecure {
+        return Err(format!(
+            "明文 http 会把连接令牌明文发到 {}。请改用 https://，或确认这是可信内网并勾选「允许明文连接」",
+            url_host(base)
+        ));
+    }
+    Ok(())
+}
+
 pub struct Remote {
     pub base: String,
     pub token: String,
@@ -82,7 +129,7 @@ fn jf(v: &Value, k: &str) -> f64 {
 }
 
 impl Remote {
-    pub fn new(base: &str, token: &str) -> Result<Remote, String> {
+    pub fn new(base: &str, token: &str, allow_insecure: bool) -> Result<Remote, String> {
         let base = base.trim().trim_end_matches('/').to_string();
         if base.is_empty() {
             return Err("远程模式未配置地址".to_string());
@@ -90,6 +137,7 @@ impl Remote {
         if !(base.starts_with("http://") || base.starts_with("https://")) {
             return Err("远程地址必须以 http:// 或 https:// 开头".to_string());
         }
+        check_insecure_ack(&base, allow_insecure)?;
         let client = reqwest::blocking::Client::builder()
             .connect_timeout(Duration::from_secs(5))
             .timeout(Duration::from_secs(30))
@@ -144,8 +192,8 @@ impl Remote {
 }
 
 /// 试连：校验地址 + 令牌，返回耗时和看板数。
-pub fn test(url: &str, token: &str) -> Result<TestReport, String> {
-    let r = Remote::new(url, token)?;
+pub fn test(url: &str, token: &str, allow_insecure: bool) -> Result<TestReport, String> {
+    let r = Remote::new(url, token, allow_insecure)?;
     let t = Instant::now();
     let v = r.get("/api/plugins/kanban/boards", Some(Duration::from_secs(8)))?;
     let ms = t.elapsed().as_millis() as u64;
@@ -1396,5 +1444,70 @@ mod tests {
         let p3 = slice_events(&raw, Some(1), 2);
         assert!(p3.events.is_empty());
         assert!(!p3.has_more);
+    }
+
+    /* 复评 P2-3：明文 http 只放行本机回环；其它主机要显式确认风险。 */
+    #[test]
+    fn url_host_extracts_in_lowercase() {
+        assert_eq!(url_host("http://192.168.1.10:59894/api"), "192.168.1.10");
+        assert_eq!(url_host("HTTPS://Example.COM/x"), "example.com");
+        assert_eq!(url_host("http://user:pw@10.0.0.5:80"), "10.0.0.5");
+        assert_eq!(url_host("http://[::1]:59894"), "::1");
+        assert_eq!(url_host("http://[fe80::1]/"), "fe80::1");
+        assert_eq!(url_host(""), "");
+    }
+
+    #[test]
+    fn loopback_hosts_are_recognized() {
+        for h in [
+            "localhost",
+            "LOCALHOST",
+            "127.0.0.1",
+            "127.1.2.3",
+            "::1",
+            "[::1]",
+        ] {
+            assert!(is_loopback_host(h), "{h} 应算回环");
+        }
+        for h in [
+            "192.168.1.10",
+            "10.0.0.1",
+            "example.com",
+            "localhost.evil.com",
+            "0.0.0.0",
+        ] {
+            assert!(!is_loopback_host(h), "{h} 不该算回环");
+        }
+    }
+
+    #[test]
+    fn https_never_needs_ack_but_plain_http_to_lan_does() {
+        assert!(!needs_insecure_ack("https://192.168.1.10:59894"));
+        assert!(!needs_insecure_ack("http://127.0.0.1:59894"));
+        assert!(!needs_insecure_ack("http://localhost:59894/"));
+        assert!(!needs_insecure_ack("http://[::1]:59894"));
+        assert!(needs_insecure_ack("http://192.168.1.10:59894"));
+        assert!(needs_insecure_ack("http://flowlens.lan:59894"));
+        /* 缺 scheme 的地址不在这里判，交给 Remote::new 的 scheme 检查 */
+        assert!(!needs_insecure_ack("192.168.1.10:59894"));
+    }
+
+    #[test]
+    fn check_insecure_ack_blocks_unless_confirmed() {
+        assert!(check_insecure_ack("http://192.168.1.10:59894", false).is_err());
+        assert!(check_insecure_ack("http://192.168.1.10:59894", true).is_ok());
+        assert!(check_insecure_ack("https://192.168.1.10:59894", false).is_ok());
+        let err = check_insecure_ack("http://192.168.1.10:59894", false).unwrap_err();
+        assert!(
+            err.contains("192.168.1.10") && err.contains("https://"),
+            "{err}"
+        );
+
+        /* 没确认时 Remote::new 也拦住（防止绕过 UI 直接写配置） */
+        let Err(e) = Remote::new("http://192.168.1.10:59894", "t", false) else {
+            panic!("明文 http 内网地址未确认时应被拒");
+        };
+        assert!(e.contains("允许明文连接"), "{e}");
+        assert!(Remote::new("http://127.0.0.1:59894", "t", false).is_ok());
     }
 }
