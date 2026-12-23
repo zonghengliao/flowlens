@@ -51,8 +51,10 @@ import {
   linkConfirm, unlinkConfirm, linkDoneText, unlinkDoneText, draftPath
 } from './links.js';
 import { aiModelOptions, aiSummaryArgs, aiBriefAllowed } from './aibrief.js';
-import { stallSummary, stallChipText, stallTone, stallLevelLabel, stallMeta, stallRecoverCmd, stallPrefsGet, stallPrefsSet, stallAutoGet, stallAutoSet, stallScanArgs, fmtAge } from './stall.js';
-import { sigSummary, sigCopyText, sigOutcomeLabel, sigAgo } from './errorsig.js';
+import { stallSummary, stallChipText, stallRecoverCmd, stallPrefsGet, stallPrefsSet, stallAutoGet, stallAutoSet, stallScanArgs } from './stall.js';
+import { stallInnerHtml as stallViewInnerHtml, stallRowHtml as stallViewRowHtml, stallModalInnerHtml as stallViewModalInnerHtml } from './stall-view.js';
+import { failsigInnerHtml as failsigViewInnerHtml, failsigSectionHtml as failsigViewSectionHtml } from './failsig-view.js';
+import { sigCopyText } from './errorsig.js';
 import { buildTimeline as buildReplayTimeline, replayRange, snapshotAt, recentAt, replaySummary, nextSpeed, fmtClock as fmtReplayClock, tToPos, posToT, blockedEdges as replayBlockedEdges } from './replay.js';
 import { QUERY_TARGETS, queryTemplates, queryTemplate, querySummary, queryErrorText, queryCsv, queryCsvName, queryHint, queryColKind, queryHistAdd } from './query.js';
 import { parseSearch, matchSearch, searchSummary, searchSuggest } from './searchops.js';
@@ -6299,61 +6301,12 @@ async function pollBudget() {
 /* ---------- 卡死雷达（FlowLens-44） ----------
    数据源：后端 stall_scan（只读）——运行中任务的最近事件/心跳、日志 mtime、worker pid 是否存活、孤儿 run。
    展示：顶栏 chip（有卡死/偏慢才出现）→ 点开清单；体检面板一块；阈值存本机 fl.stall。 */
+/* 卡死雷达 / 失败指纹的 HTML 渲染已抽到 stall-view.js / failsig-view.js（纯函数，有单测）；这里只留调度与绑定。 */
 let STALL = null, STALL_BOARD = '', lastStallPoll = 0, stallBusy = false;
 
-function stallHeadHtml() {
-  const S = stallSummary(STALL);
-  const slow = Math.round(((STALL && STALL.slowSecs) || 0) / 60);
-  const st = Math.round(((STALL && STALL.stallSecs) || 0) / 60);
-  const ad = !!(STALL && STALL.adaptive);
-  const thr = ad
-    ? '自适应阈值（按负责人历史 P90，样本不足回默认 ' + slow + '/' + st + ' 分）'
-    : '阈值 偏慢 ≥' + slow + ' 分 / 卡死 ≥' + st + ' 分';
-  const pill = S.stalled ? '疑似卡死 ' + S.stalled : (S.slow ? '偏慢 ' + S.slow : '全部正常');
-  return '<div class="stallhead"><span class="stpill ' + S.level + '">' + esc(pill) + '</span>' +
-    '<span>执行中 ' + S.total + ' 个 · ' + thr +
-    (S.attention ? ' · 正常 ' + (S.total - S.attention) + ' 个' : '') + '</span></div>';
-}
-function stallEmptyHint() {
-  if (!isTauri || CUR_MODE === 'remote') return '<div class="iempty">卡死雷达只在本机模式可用</div>';
-  if (!STALL) return '<div class="iempty">正在扫描…</div>';
-  return '';
-}
-function stallInnerHtml() {
-  const e = stallEmptyHint(); if (e) return e;
-  const S = stallSummary(STALL);
-  let h = stallHeadHtml();
-  if (!S.total) return h + '<div class="iempty">当前没有执行中的任务</div>';
-  if (!S.attention) return h + '<div class="iempty">' + S.total + ' 个执行中任务心跳正常 ✓</div>';
-  h += S.items.filter(x => stallTone(x.level) !== 'ok').slice(0, 6).map(x =>
-    '<button class="irow" data-jump="' + esc(x.taskId) + '" title="' + esc(x.reason || '') + '"><span class="idot" style="--ic:var(--st-' + (stallTone(x.level) === 'bad' ? 'blocked' : 'running') + ')"></span><span class="iid">' + esc(x.taskId) + '</span><span class="ititle">' + esc(x.title || '（无标题）') + '</span><span class="ierr">' + esc(stallLevelLabel(x.level) + '：' + (x.reason || '')) + '</span><span class="imeta">' + esc('空闲 ' + fmtAge(x.idleSecs)) + '</span></button>').join('');
-  if (S.attention > 6) h += '<div class="iempty">另有 ' + (S.attention - 6) + ' 个，点右上「打开雷达」看全部</div>';
-  return h;
-}
-function stallRowHtml(it) {
-  const tone = stallTone(it.level);
-  const cmd = stallRecoverCmd(st.board, it);
-  let h = '<div class="strow ' + tone + '"><span class="sttag">' + esc(stallLevelLabel(it.level)) + '</span><div class="stmain">';
-  h += '<div class="stid">' + esc(it.taskId) + '</div><div class="sttitle" title="' + esc(it.title || '') + '">' + esc(it.title || '（无标题）') + '</div>';
-  h += '<div class="stmeta">' + esc(stallMeta(it)) + '</div>';
-  if (it.reason) h += '<div class="stwhy">' + esc(it.reason) + '</div>';
-  h += '<div class="stacts"><button class="btn" data-sact="logs" data-id="' + esc(it.taskId) + '">看日志</button>' +
-    '<button class="btn" data-sact="diag" data-id="' + esc(it.taskId) + '">AI 诊断</button>' +
-    (cmd ? '<button class="btn" data-sact="cmd" data-id="' + esc(it.taskId) + '" title="只复制到剪贴板，不会自动执行">复制恢复命令</button>' : '') +
-    '</div></div></div>';
-  return h;
-}
-function stallModalInnerHtml() {
-  const e = stallEmptyHint(); if (e) return e;
-  const S = stallSummary(STALL);
-  let h = stallHeadHtml();
-  if (!S.total) return h + '<div class="iempty">当前没有执行中的任务</div>';
-  const att = S.items.filter(x => stallTone(x.level) !== 'ok');
-  if (!att.length) return h + '<div class="iempty">' + S.total + ' 个执行中任务心跳正常，日志也在写 ✓</div>';
-  h += att.map(stallRowHtml).join('');
-  h += '<div class="stallnote">判定依据：最近事件/心跳时间、日志文件最后写入时间、worker pid 是否存活、当前 run 是否已结束（孤儿）。命令只复制不执行；看日志 / AI 诊断会打开任务抽屉。</div>';
-  return h;
-}
+const stallInnerHtml = () => stallViewInnerHtml(STALL, { tauri: isTauri, mode: CUR_MODE });
+const stallRowHtml = it => stallViewRowHtml(it, (st && st.board) || '');
+const stallModalInnerHtml = () => stallViewModalInnerHtml(STALL, { tauri: isTauri, mode: CUR_MODE, board: (st && st.board) || '' });
 function stallChipPaint() {
   const b = $('#stallBtn');
   if (!b) return;
@@ -6414,43 +6367,8 @@ function openStall() {
 function closeStall() { const m = $('#stallMask'); if (m) m.hidden = true; }
 /* ---------- 失败指纹聚类（FlowLens-46，只读） ---------- */
 let FAILSIG = null, FAILSIG_BOARD = '', failsigBusy = false;
-function failsigEmptyHint() {
-  if (!isTauri) return '失败指纹需要本机 Hermes 看板（当前在浏览器预览里）';
-  if (CUR_MODE === 'remote') return '失败指纹只在本机模式可用（远程模式只读看板概览）';
-  return '';
-}
-function failsigInnerHtml() {
-  const hint = failsigEmptyHint();
-  if (hint) return '<div class="iempty">' + esc(hint) + '</div>';
-  const R = FAILSIG;
-  if (!R) return '<div class="iempty">正在聚类…</div>';
-  if (R.err) return '<div class="iempty">' + esc(R.err) + '</div>';
-  const gs = R.groups || [];
-  if (!gs.length) return '<div class="iempty">暂无失败指纹（失败 run ' + (R.totalRuns || 0) + ' 条）</div>';
-  const nowS = Math.floor(Date.now() / 1000);
-  let h = '<div class="fsmeta">' + esc(sigSummary(R)) + (R.unparsed ? ' · ' + R.unparsed + ' 条没找到错误行' : '') + '</div>';
-  gs.slice(0, 8).forEach(g => {
-    const tids = (g.tasks || []).map(t => t.taskId);
-    const chips = (g.tasks || []).slice(0, 8).map(t => '<button class="fchip" data-fjump="' + esc(t.taskId) + '" title="' + esc(t.title || t.taskId) + '">' + esc(t.taskId) + '</button>').join('');
-    h += '<div class="fsrow" data-fsig="' + esc(g.sig) + '">' +
-      '<div class="fshead"><span class="fsig">' + esc(g.sig) + '</span><span class="fscnt">×' + g.count + '</span>' +
-      '<span class="fsout">' + esc(sigOutcomeLabel(g.outcomes)) + '</span><span class="fstime">最近 ' + esc(sigAgo(Math.max(0, nowS - (g.lastSeen || 0)))) + '</span></div>' +
-      '<div class="fssample" title="' + esc(g.sample) + '">' + esc(g.sample) + '</div>' +
-      '<div class="fsacts"><button class="sbtn fsgo" data-ffocus="' + esc(g.sig) + '">聚焦这组任务</button>' +
-      '<button class="sbtn" data-fcopy="' + esc(g.sig) + '">复制给 AI</button>' +
-      '<button class="sbtn" data-fpit="' + esc(g.sig) + '" title="按这组指纹生成可编辑的踩坑条目草稿（不自动保存）">生成踩坑草稿</button>' +
-      '<span class="fschips">' + chips + ((g.tasks || []).length > 8 ? '<span class="fsmore">等 ' + g.tasks.length + ' 个</span>' : '') + '</span></div></div>';
-  });
-  return h;
-}
-function failsigSectionHtml() {
-  const hint = failsigEmptyHint();
-  if (hint) return '';
-  return '<div class="isec fssec"><h4>失败指纹 <em>同错归并 · 点指纹聚焦看板</em>' +
-    '<button class="sbtn" id="fsCopyAll" title="复制前 5 类指纹 + 样例 + 涉及任务给 AI 诊断">复制 Top5</button>' +
-    '<button class="sbtn" id="fsRefresh" title="重新扫描失败 run">重新聚类</button></h4>' +
-    '<div id="fsBox">' + failsigInnerHtml() + '</div></div>';
-}
+const failsigInnerHtml = () => failsigViewInnerHtml(FAILSIG, { tauri: isTauri, mode: CUR_MODE });
+const failsigSectionHtml = () => failsigViewSectionHtml(FAILSIG, { tauri: isTauri, mode: CUR_MODE });
 function bindFailsigBox() {
   $$('#fsBox [data-fjump]').forEach(x => x.addEventListener('click', (ev) => { ev.stopPropagation(); gotoTaskNode(x.dataset.fjump); }));
   $$('#fsBox [data-fcopy]').forEach(x => x.addEventListener('click', (ev) => {
