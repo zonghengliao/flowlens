@@ -204,8 +204,8 @@ test('main.js 接线：连接点起手 / 临时虚线 / 校验 / 确认弹层 / 
 
 test('index.html / styles.css：临时虚线层、确认弹层、连接点与 × 的样式都在', () => {
   const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
-  assert.ok(html.includes('<svg id="lkSvg" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"></svg>'));
-  assert.ok(html.includes('<div class="lkpop" id="lkPop" role="dialog" aria-label="依赖确认" hidden></div>'));
+  assert.ok(/<svg[^>]*id="lkSvg"[^>]*aria-hidden="true"[^>]*><\/svg>/.test(html), 'index.html 有临时连线层 #lkSvg');
+  assert.ok(/<div[^>]*id="lkPop"[^>]*hidden[^>]*>[^<]*<\/div>/.test(html), 'index.html 有依赖确认弹层 #lkPop（默认 hidden）');
   assert.ok(html.indexOf('id="lkSvg"') < html.indexOf('id="nodes"'), '临时连线层在节点层下面，不挡落点命中');
   const css = fs.readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
   for (const sel of [

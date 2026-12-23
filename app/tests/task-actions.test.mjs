@@ -365,7 +365,7 @@ test('clip / kindLabel / priorityText 小工具', () => {
 test('main.js：导入 task-actions，抽屉底部有操作区容器，且只在本机模式输出', () => {
   const js = fs.readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
   assert.ok(js.includes("from './task-actions.js'"));
-  assert.ok(js.includes("'<div class=\"dbody\" id=\"dBody\"></div>' +\n    opsFootHtml(n);"), '操作区应接在 dBody 之后的抽屉底部');
+  assert.ok(/'<div class="dbody" id="dBody"><\/div>' \+\s*\n\s*opsFootHtml\(n\)/.test(js), '操作区应接在 dBody 之后的抽屉底部');
   assert.ok(js.includes("function drawerActionsAllowed()"));
   assert.ok(js.includes("if (!drawerActionsAllowed()) return '';"), '远程模式必须整块不渲染');
   assert.ok(js.includes("if (CUR_MODE === 'remote') return false;"));

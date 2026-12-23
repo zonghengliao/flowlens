@@ -345,10 +345,14 @@ test('回归：筛选条与保存视图接线（筛选按钮/弹层/四控件/�
   for (const id of ['filterBtn', 'filterCnt', 'filterChip', 'filterTxt', 'filterClear', 'filterPop', 'fAssignee', 'fPriority', 'fDays', 'fFailures', 'filterReset', 'filterDone', 'filterEmpty', 'filterEmptySub', 'filterEmptyClear']) {
     assert.ok(html.includes('id="' + id + '"'), 'index.html 缺 #' + id);
   }
-  // 三个数值下拉的候选项与口径一致
-  assert.ok(html.includes('<select id="fPriority"><option value="">全部</option><option value="gt0">&gt; 0</option><option value="ge2">≥ 2</option></select>'));
-  assert.ok(html.includes('<select id="fDays"><option value="0">全部</option><option value="7">近 7 天</option><option value="30">近 30 天</option></select>'));
-  assert.ok(html.includes('<select id="fFailures"><option value="">全部</option><option value="gt0">&gt; 0</option><option value="ge2">≥ 2</option></select>'));
+  // 三个数值下拉的候选项与口径一致（解析选项表，不锁死标签的空白与属性顺序）
+  const opts = id => {
+    const m = html.match(new RegExp('<select id="' + id + '">([\\s\\S]*?)</select>'));
+    return m ? Array.from(m[1].matchAll(/<option value="([^"]*)">([^<]*)<\/option>/g), x => [x[1], x[2]]) : [];
+  };
+  assert.deepEqual(opts('fPriority'), [['', '全部'], ['gt0', '&gt; 0'], ['ge2', '≥ 2']]);
+  assert.deepEqual(opts('fDays'), [['0', '全部'], ['7', '近 7 天'], ['30', '近 30 天']]);
+  assert.deepEqual(opts('fFailures'), [['', '全部'], ['gt0', '&gt; 0'], ['ge2', '≥ 2']]);
   // 纯函数在 main.js 里真的用上了
   assert.ok(js.includes("} from './filters.js';"), 'main.js 未引入 filters.js');
   assert.ok(js.includes('return applyFilters(D.nodes, st.filter, Date.now())') && js.includes('!st.watchOnly || isWatched(st.board, st.project, n.id)'), '画布/时间线未走 filteredNodes（含关注虚拟视图）');
@@ -363,7 +367,7 @@ test('回归：筛选条与保存视图接线（筛选按钮/弹层/四控件/�
   assert.ok(js.includes('st.filter = normalizeFilter(saved.filter);'));
   // 保存视图：写入带四个字段、应用时兼容旧视图、sameView 比较过滤条件
   assert.ok(js.includes('}, normalizeFilter(st.filter)));'), 'confirmSaveView 未写入筛选字段');
-  assert.ok(js.includes('st.filter = normalizeFilter(v); // 旧保存视图没有条件筛选字段 → 全部'));
+  assert.ok(/st\.filter = normalizeFilter\(v\);/.test(js), '旧保存视图没有条件筛选字段时也走 normalizeFilter');
   assert.ok(js.includes('return filterEq(v, st.filter);'));
   // 样式
   assert.ok(css.includes('.filterbar .filterbtn') && css.includes('.filterbar .filterchip') && css.includes('.fpop{'));
@@ -680,7 +684,7 @@ test('新建任务：负责人/项目选择保留为默认；指令优先；项�
   const ag = fs.readFileSync(new URL('../src-tauri/src/agent_create.rs', import.meta.url), 'utf8');
   // 负责人 / 项目两栏在页签面板之外（两个页签都能用）
   assert.ok(html.indexOf('id="newTaskProject"') > html.indexOf('id="newPaneAgent"'));
-  assert.ok(html.includes('<input id="newTaskProject" list="newTaskProjectList"'));
+  assert.ok(/<input[^>]*id="newTaskProject"[^>]*list="newTaskProjectList"|<input[^>]*list="newTaskProjectList"[^>]*id="newTaskProject"/.test(html));
   assert.ok(html.includes('<datalist id="newTaskProjectList"></datalist>'));
   assert.ok(html.includes('id="newAgentCtx" hidden'));
   // 前端：输入框文字先匹配已有项目（纯匹配在 project-pick.js，行为单测见 project-pick.test.mjs），否则 ensure_project 新建
@@ -712,7 +716,7 @@ test('表单模式可选模型；无项目看板可切回；看板菜单底部�
   // 表单页签里的模型下拉 + 双下拉同时填充
   assert.ok(html.includes('id="newTaskModel"'));
   assert.ok(html.indexOf('id="newTaskModel"') < html.indexOf('id="newPaneAgent"'));
-  assert.ok(js.includes("const agent = $('#newAgentModel'), form = $('#newTaskModel')"));
+  assert.ok(/const agent = \$\('#newAgentModel'\),\s*form = \$\('#newTaskModel'\)/.test(js), '两个模型下拉（表单 / Agent 页签）同时填充');
   assert.ok(js.includes('不固定（按负责人默认模型执行）'));
   // 表单创建带 model / provider（固定 worker 执行模型），后端转成 --model / --provider
   assert.ok(js.includes("invoke('create_task', { board: st.board, title, body: body || null, assignee, project: rp.id, model: mModel, provider: mProvider })"));
@@ -1000,7 +1004,7 @@ test('回归：刷新频率控制接线（fl.poll / 统一调度器 / 顶栏刷�
   assert.ok(js.includes('poller.configure(st.pollMs, { refresh: false })'), 'boot 时按 st.pollMs 起步（0=暂停不排定时器）');
   assert.ok(js.includes('poller.configure(next, { refresh:'), '改间隔 / 恢复立即重排定时器并刷一次');
   assert.ok(js.includes('setInterval(tick, 1000)'), '本地时钟仍 1s（暂停后也能看出数据是哪一刻的）');
-  assert.ok(js.includes('if (isPollPaused(st.pollMs)) return;') && js.includes("if (currentPage === 'tasks') { poll(true); pollLive(); pollStall(true); pollLogs(); }") && js.includes("if (currentPage === 'command') { poll(true); pollLive(); }"), '暂停时窗口回焦不抢跑，且只轮询当前页面需要的数据');
+  assert.ok(js.includes('if (isPollPaused(st.pollMs)) return;') && /if \(currentPage === 'tasks'\) \{\s*poll\(true\);\s*pollLive\(\);\s*pollStall\(true\);\s*pollLogs\(\);/.test(js) && /if \(currentPage === 'command'\) \{\s*poll\(true\);\s*pollLive\(\);/.test(js), '暂停时窗口回焦不抢跑，且只轮询当前页面需要的数据');
   assert.ok(js.includes("invoke('flow_rev'") && js.includes('async function poll(force)') && js.includes('async function refreshNow()'),
     '立即刷新强制走 flow_rev → get_flow，且不影响自动刷新频率');
   assert.ok(js.includes("$('#pollBtn')") && js.includes("$('#refreshBtn')"), '顶栏刷新控件都已绑定事件');
