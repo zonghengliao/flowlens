@@ -48,3 +48,12 @@ test('前端源码不使用 eval / new Function / javascript: 动态执行', () 
     assert.equal(bad.length, 0, `${name} 出现 javascript: ${bad[0] || ''}`);
   }
 });
+
+test('走查（e2e）按 tauri.conf.json 的 CSP 下发策略并采集违规（P1-4 真产物核查）', () => {
+  const e2e = read('../e2e/clickthrough.mjs');
+  assert.ok(e2e.includes("src-tauri/tauri.conf.json"), '走查应从 tauri.conf.json 读 CSP，不另写一份');
+  assert.ok(e2e.includes("'content-security-policy': BROWSER_CSP"), '静态服务要下发 CSP 响应头');
+  assert.ok(e2e.includes("addEventListener('securitypolicyviolation'"), '要采集真实违规事件');
+  assert.ok(e2e.includes('window.__cspProbe'), '要探测内联脚本确实被拦');
+  assert.ok(e2e.includes('cspViolations.length === 0'), '违规非零时走查必须判失败');
+});

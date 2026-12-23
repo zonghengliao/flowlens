@@ -159,10 +159,12 @@ test('回归：抽屉「工作区」区块已接线（懒加载 git_info、无 w
   const js = fs.readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
   const css = fs.readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
   const mod = fs.readFileSync(new URL('../src/gitinfo.js', import.meta.url), 'utf8');
+  const view = fs.readFileSync(new URL('../src/overview-view.js', import.meta.url), 'utf8');
   assert.ok(js.includes("from './gitinfo.js'"), 'main.js 应引入 gitinfo.js 纯函数');
   assert.ok(js.includes('function loadGitSection('), 'main.js 应有 loadGitSection');
   assert.ok(js.includes("invoke('git_info', { path: ws })"), '应按 workspace 懒加载 git_info');
-  assert.ok(js.includes('<h4>工作区 git 现场</h4>') && js.includes('id="dGit"'), '抽屉应有「工作区」git 现场区块容器');
+  /* 抽屉「工作区 git 现场」容器随概览页签渲染一起抽到 overview-view.js（行为断言见 overview-view.test.mjs） */
+  assert.ok(view.includes('<h4>工作区 git 现场</h4>') && view.includes('id="dGit"'), '抽屉应有「工作区」git 现场区块容器');
   assert.ok(js.includes('loadGitSection(n)'), 'renderDrawer 应触发 loadGitSection');
   assert.ok(!/git_info.*catch\(\(\) => toast/.test(js), 'git_info 出错应静默，不弹 toast');
   assert.ok(mod.includes("from './alerts.js'") && mod.includes('fmtAgo('), '相对时间应复用 alerts.js 的 fmtAgo');

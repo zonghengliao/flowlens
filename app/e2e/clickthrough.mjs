@@ -90,6 +90,14 @@ function invokeBridge(cmd, args) {
 }
 
 /* ---------- 静态服务 app/dist ---------- */
+/* CSP 门禁（复评 P1-4）：把 tauri.conf.json 的 CSP 原样映射到浏览器可理解的策略并用响应头下发，
+ * 走查全程在 CSP 下跑，最后断言零策略违规；Tauri 专属的来源（asset: / ipc:）在浏览器下不适用，仅此两项剔除。 */
+const TAURI_CSP = JSON.parse(await readFile(path.join(APP, 'src-tauri/tauri.conf.json'), 'utf8')).app?.security?.csp || '';
+const BROWSER_CSP = TAURI_CSP.split(';').map(d => {
+  const [name, ...vals] = d.trim().split(/\s+/).filter(Boolean);
+  const keep = vals.filter(v => !/^(asset:|ipc:$|http:\/\/asset\.localhost|http:\/\/ipc\.localhost)$/.test(v));
+  return name && keep.length ? name + ' ' + keep.join(' ') : '';
+}).filter(Boolean).join('; ');
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.json': 'application/json' };
 const server = createServer(async (req, res) => {
   try {
@@ -98,7 +106,7 @@ const server = createServer(async (req, res) => {
     const file = path.join(DIST, rel === '/' ? 'index.html' : rel);
     if (!file.startsWith(DIST)) { res.writeHead(403).end(); return; }
     const body = await readFile(file);
-    res.writeHead(200, { 'content-type': MIME[path.extname(file)] || 'application/octet-stream' });
+    res.writeHead(200, { 'content-type': MIME[path.extname(file)] || 'application/octet-stream', 'content-security-policy': BROWSER_CSP });
     res.end(body);
   } catch (_) {
     res.writeHead(404).end('not found');
@@ -123,6 +131,11 @@ await page.addInitScript(() => {
     convertFileSrc: p => p,
     metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' }, windows: [], webviews: [] },
   };
+  /* CSP 违规采集：出现在这里的就是本应用在 CSP 下真的违规了 */
+  window.__cspViolations = [];
+  document.addEventListener('securitypolicyviolation', e => {
+    window.__cspViolations.push({ directive: e.violatedDirective || e.effectiveDirective || '', blockedURI: String(e.blockedURI || '').slice(0, 120) });
+  });
 });
 
 const results = [];
@@ -157,6 +170,26 @@ await page.goto(`http://127.0.0.1:${PORT}/`, { waitUntil: 'domcontentloaded' });
 
 /* 待走查结束才知道总数，这里先跑步骤 */
 let firstTaskId = '';
+
+await step('安全：产物在 tauri.conf.json 的 CSP 下加载，内联脚本被拦，零真实违规', async () => {
+  /* script-src 'self' 必须真的拦住内联脚本块（不是摆设） */
+  const probe = await page.evaluate(() => new Promise(res => {
+    window.__cspProbe = 0;
+    const s = document.createElement('script');
+    s.textContent = 'window.__cspProbe = 1;';
+    document.head.appendChild(s);
+    setTimeout(() => { s.remove(); res(window.__cspProbe); }, 60);
+  }));
+  must(probe === 0, 'CSP 没拦住内联脚本：script-src 应只允许 self');
+  const probeV = await page.evaluate(() => window.__cspViolations.splice(0));
+  must(probeV.length > 0 && probeV.every(v => /script/i.test(v.directive)), '内联脚本探测应产生 script 类违规：' + JSON.stringify(probeV));
+  const rest = await page.evaluate(() => window.__cspViolations.slice());
+  must(rest.length === 0, '页面自身加载阶段出现 CSP 违规：' + JSON.stringify(rest));
+  /* 探测本身被拦截会在 console 留一条预期内的报错，摘掉它，只统计应用自己的控制台错误 */
+  const probeErr = consoleErrors.findIndex(t => /Content Security Policy/i.test(t) && /__cspProbe|inline script|script-src/i.test(t));
+  if (probeErr >= 0) consoleErrors.splice(probeErr, 1);
+  return { blockedInlineProbe: probeV.length, ownViolations: rest.length };
+});
 
 await step('外壳：默认落指挥中心 + 侧栏导航入口', async () => {
   await page.waitForSelector('#pageCommand:not([hidden]) .cmd-wrap', { timeout: 25000 });
@@ -1827,13 +1860,16 @@ await step('布局：1200 宽自动收起侧栏 + 无横向溢出；1560×940 �
 });
 
 const failed = results.filter(r => !r.ok);
+const cspViolations = await page.evaluate(() => window.__cspViolations || []);
 const summary = {
   at: new Date().toISOString(),
-  ok: failed.length === 0 && consoleErrors.length === 0,
+  ok: failed.length === 0 && consoleErrors.length === 0 && cspViolations.length === 0,
   steps: results.length,
   passed: results.length - failed.length,
   failed: failed.length,
   consoleErrors,
+  cspViolationCount: cspViolations.length,
+  cspViolations: cspViolations.slice(0, 20),
   bridgeCallCount: bridgeCalls.length,
   bridgeCmds: [...new Set(bridgeCalls.map(c => c.cmd))].sort(),
   stepsDetail: results,
@@ -1841,7 +1877,7 @@ const summary = {
 writeFileSync(path.join(OUT, 'report.json'), JSON.stringify(summary, null, 2));
 /* 供只读校验脚本（e2e/readonly-check.mjs）回放本次走查真实调用过的一组只读命令 */
 writeFileSync(path.join(OUT, 'bridge-calls.json'), JSON.stringify(bridgeCalls.map(c => ({ cmd: c.cmd, args: c.args })), null, 1));
-console.log(JSON.stringify({ ok: summary.ok, steps: summary.steps, passed: summary.passed, failed: summary.failed, consoleErrors: consoleErrors.slice(0, 5), bridgeCallCount: summary.bridgeCallCount, out: OUT }, null, 1));
+console.log(JSON.stringify({ ok: summary.ok, steps: summary.steps, passed: summary.passed, failed: summary.failed, consoleErrors: consoleErrors.slice(0, 5), cspViolations: cspViolations.length, bridgeCallCount: summary.bridgeCallCount, out: OUT }, null, 1));
 await browser.close();
 server.close();
 bridge.kill();
