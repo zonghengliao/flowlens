@@ -14,6 +14,7 @@
     globalErrors: [],
     consoleErrors: [],
     steps: [],
+    shots: [],
     inlineProbe: { violations: 0, executed: false },
     done: false,
   };
@@ -65,6 +66,18 @@
     } catch (_) {}
   }
   function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  // 真实 WKWebView 自己 takeSnapshot（macOS 原生），存 <报告>.shots/<name>.png；失败只记不抛。
+  async function shot(name, wait) {
+    try {
+      var iv = window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke;
+      if (!iv) throw new Error('invoke 不可用');
+      await iv('web_probe_shot', { name: name });
+      R.shots.push({ name: name, ok: true });
+    } catch (e) {
+      R.shots.push({ name: name, ok: false, err: String((e && e.message) || e).slice(0, 200) });
+    }
+    await sleep(wait == null ? 350 : wait);
+  }
   function click(sel) {
     var el = document.querySelector(sel);
     if (!el) return false;
@@ -90,24 +103,32 @@
     await waitFor('#pageCommand:not([hidden])', 20000);
     await waitFor('#pageCommand .cmd-wrap', 20000);
     await step('command', function () { return click('#navCommand'); }, 2500);
+    await shot('command');
 
     await step('tasks', function () { return click('#navTasks'); }, 1500);
     await step('tasks-timeline', function () { return click('#viewTimelineBtn'); }, 700);
+    await shot('tasks-timeline');
     await step('tasks-table', function () { return click('#viewTableBtn'); }, 700);
+    await shot('tasks-table');
     await step('tasks-flow', function () { return click('#viewFlowBtn'); }, 700);
+    await shot('tasks-flow');
 
     await step('agents', function () { return click('#agentBtn'); }, 1500);
+    await shot('agents');
     await step('inbox', function () { return click('#navInbox'); }, 1200);
+    await shot('inbox');
 
     await step('insights', function () { return click('#navInsights'); }, 1200);
     var itabs = ['health', 'trend', 'cost', 'failsig', 'usage', 'brief'];
     for (var i = 0; i < itabs.length; i++) {
       var id = itabs[i];
       await step('insights-' + id, function () { return click('.itabbar .itab[data-itab="' + id + '"]'); }, 1400);
+      await shot('insights-' + id);
     }
     await step('insights-close', function () { return click('#insightX'); }, 500);
 
     await step('activity', function () { return click('#alertBtn'); }, 1000);
+    await shot('activity');
     await step('activity-close', function () { return click('#alertX'); }, 500);
 
     await step('settings', function () { return click('#connBtn'); }, 700);
@@ -115,6 +136,7 @@
     for (var j = 0; j < stabs.length; j++) {
       var st = stabs[j];
       await step('settings-' + st, function () { return click('#connModal .stab[data-stab="' + st + '"]'); }, 800);
+      await shot('settings-' + st);
     }
     await step('settings-close', function () { return click('#connX'); }, 400);
 

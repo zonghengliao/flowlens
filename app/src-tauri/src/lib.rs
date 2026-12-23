@@ -1587,7 +1587,8 @@ pub fn run() {
             open_external_link,
             system_notify,
             set_tray_title,
-            web_probe::web_probe_report
+            web_probe::web_probe_report,
+            web_probe::web_probe_shot
         ])
         .setup(|app| {
             // 启动参数 --island：直接进入灵动岛形态（等价于在主窗口点「灵动岛」按钮）
