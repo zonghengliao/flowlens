@@ -2,6 +2,7 @@
 // 单测见 tests/brief.test.mjs；main.js 负责定时判断、落盘（save_text_export）与可选推送（notify_send）。
 import { normalizeHHMM, hhmmToMin } from './notify.js';
 import { fmtDur, toMs } from './insights.js';
+import { STATUS_LABEL, BRIEF_STATUS_ORDER } from './statuses.js';
 
 export const BRIEF_KEY = 'fl.brief';
 export const BRIEF_LAST_KEY = 'fl.brief.last';
@@ -14,12 +15,9 @@ export const DEFAULT_BRIEF = Object.freeze({
   enabled: false, freq: 'daily', time: '09:00', push: false
 });
 
-// 状态中文名与顺序（与主界面状态色一致的口径；只影响简报文字，不参与逻辑）
-const STATUS_LABELS = Object.freeze({
-  blocked: '阻塞', running: '执行中', review: '待审', ready: '就绪',
-  scheduled: '已排期', todo: '待办', triage: '待分诊', done: '已完成', cancelled: '已取消'
-});
-const STATUS_ORDER = ['blocked', 'running', 'review', 'ready', 'scheduled', 'todo', 'triage', 'done', 'cancelled'];
+// 状态中文名与顺序来自单一源 statuses.js（只影响简报文字，不参与逻辑）
+const STATUS_LABELS = STATUS_LABEL;
+const STATUS_ORDER = BRIEF_STATUS_ORDER;
 const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 
 /* ---------- 配置规整 ---------- */

@@ -699,26 +699,15 @@ pub fn get_flow(r: &Remote, board: &str, project_id: &str) -> Result<Flow, Strin
                 .filter(|e| e.get("active").and_then(|x| x.as_bool()).unwrap_or(true))
                 .collect();
             evs.sort_by_key(|e| ji(e, "id").unwrap_or(0));
-            for e in evs {
-                let kind = js(e, "kind");
-                let run_id = ji(e, "run_id");
-                let map = payload_obj(e.get("payload"));
-                if kind == "owner_admitted" {
-                    if let Some(rid) = run_id {
-                        owner_adm.insert((row.id.clone(), rid), map.clone());
+            for e in &evs {
+                if js(e, "kind") == "owner_admitted" {
+                    if let Some(rid) = ji(e, "run_id") {
+                        let map = payload_obj(e.get("payload"));
+                        owner_adm.insert((row.id.clone(), rid), map);
                     }
                 }
-                events.push(Ev {
-                    id: ji(e, "id"),
-                    label: event_label(&kind).to_string(),
-                    tone: event_tone(&kind).to_string(),
-                    ts: ji(e, "created_at").unwrap_or(0),
-                    run_id,
-                    detail: ev_detail(&kind, &map),
-                    st: event_status(&kind, &map),
-                    kind,
-                });
             }
+            events.extend(evs.iter().map(|e| ev_from_value(e)));
             event_total = events.len() as i64;
             if events.len() > 60 {
                 events = events.split_off(events.len() - 60);
@@ -801,6 +790,61 @@ pub fn get_flow(r: &Remote, board: &str, project_id: &str) -> Result<Flow, Strin
         edges,
         activity,
     })
+}
+
+/// 远程事件 → 界面 Ev（与 get_flow / 事件分页共用一套映射，避免两处走样）。
+fn ev_from_value(e: &Value) -> Ev {
+    let kind = js(e, "kind");
+    let map = payload_obj(e.get("payload"));
+    Ev {
+        id: ji(e, "id"),
+        label: event_label(&kind).to_string(),
+        tone: event_tone(&kind).to_string(),
+        ts: ji(e, "created_at").unwrap_or(0),
+        run_id: ji(e, "run_id"),
+        detail: ev_detail(&kind, &map),
+        st: event_status(&kind, &map),
+        kind,
+    }
+}
+
+/// 把远程 `/tasks/{id}` 的全量事件按本机 `task_events` 的口径切一页（纯函数）：
+/// 去掉 heartbeat 与非 active 事件；`total` = 过滤后总数（与游标无关）；
+/// `before_id` 只留 id 更小的（向前翻）；返回 id 降序的一页，`has_more` = 还有更早的。
+fn slice_events(raw: &[Value], before_id: Option<i64>, limit: usize) -> TaskEventsPage {
+    let mut evs: Vec<Ev> = raw
+        .iter()
+        .filter(|e| js(e, "kind") != "heartbeat")
+        .filter(|e| e.get("active").and_then(|x| x.as_bool()).unwrap_or(true))
+        .map(ev_from_value)
+        .collect();
+    let total = evs.len() as i64;
+    evs.sort_by_key(|e| e.id.unwrap_or(0));
+    if let Some(b) = before_id {
+        evs.retain(|e| e.id.is_some_and(|id| id < b));
+    }
+    let mut page: Vec<Ev> = evs.into_iter().rev().collect();
+    let has_more = page.len() > limit;
+    page.truncate(limit);
+    TaskEventsPage {
+        events: page,
+        total,
+        has_more,
+    }
+}
+
+/// 远程抽屉事件分页：远程接口没有分页参数，`/tasks/{id}` 一次返回该任务全部事件，
+/// 这里按其 id 做与本机一致的向前切片（只读、不造数）。
+pub fn task_events(
+    r: &Remote,
+    board: &str,
+    task_id: &str,
+    before_id: Option<i64>,
+    limit: Option<u32>,
+) -> Result<TaskEventsPage, String> {
+    let d = fetch_detail(r, board, task_id)?;
+    let lim = limit.unwrap_or(100).clamp(1, 500) as usize;
+    Ok(slice_events(&d.events, before_id, lim))
 }
 
 fn hash_str(s: &str) -> String {
@@ -1315,5 +1359,42 @@ mod tests {
             count_workers_payload(&serde_json::json!({"workers": [1, "x"]}), now),
             WorkersProbe::default()
         );
+    }
+
+    #[test]
+    fn slice_events_pages_by_id_and_skips_heartbeat() {
+        let mk = |id: i64, kind: &str, active: bool| {
+            serde_json::json!({
+                "id": id, "kind": kind, "created_at": 1_700_000_000 + id,
+                "active": active, "payload": {}
+            })
+        };
+        let raw = vec![
+            mk(1, "created", true),
+            mk(2, "heartbeat", true),
+            mk(3, "status_changed", true),
+            mk(4, "comment", false),
+            mk(5, "status_changed", true),
+        ];
+        // 第一页：id 降序，去 heartbeat 与非 active；total 只数有效事件
+        let p = slice_events(&raw, None, 2);
+        assert_eq!(p.total, 3);
+        assert_eq!(
+            p.events.iter().map(|e| e.id.unwrap()).collect::<Vec<_>>(),
+            vec![5, 3]
+        );
+        assert!(p.has_more);
+        // 向前翻（before_id=3）只剩 id 1，且没有更早的了
+        let p2 = slice_events(&raw, Some(3), 2);
+        assert_eq!(p2.total, 3);
+        assert_eq!(
+            p2.events.iter().map(|e| e.id.unwrap()).collect::<Vec<_>>(),
+            vec![1]
+        );
+        assert!(!p2.has_more);
+        // 游标之前没事件 → 空页、不报错
+        let p3 = slice_events(&raw, Some(1), 2);
+        assert!(p3.events.is_empty());
+        assert!(!p3.has_more);
     }
 }

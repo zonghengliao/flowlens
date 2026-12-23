@@ -293,10 +293,17 @@ await step('聚焦执行中 + 关键路径 chip', async () => {
 });
 
 await step('抽屉：打开任务概览（AI 诊断按钮 + Git 现场）', async () => {
+  /* 活动会话面板默认展开，会盖住画布右侧的节点——点节点前先收起（后面 09 步骤会再验默认展开） */
+  const liveWasOpen = (await page.locator('#live.open').count()) > 0;
+  if (liveWasOpen) {
+    await click('#liveToggle');
+    await page.waitForFunction(() => !document.querySelector('#live').classList.contains('open'), null, { timeout: 4000 });
+  }
   const el = page.locator('article.node:visible').first();
   firstTaskId = await el.getAttribute('data-id');
   await el.click();
   await page.waitForSelector('#drawer .dhead', { timeout: 8000 });
+  if (liveWasOpen) await click('#liveToggle');
   const tabs = (await page.locator('#dTabs .tab').allInnerTexts()).map(s => s.replace(/\s+/g, ''));
   must(tabs.some(t => t.startsWith('日志')), '抽屉没有日志页签：' + tabs.join(','));
   await page.waitForSelector('#dDiagGo', { timeout: 5000 });
@@ -905,6 +912,13 @@ await step('设置：简报页', async () => {
 await step('设置：界面页（紧凑度/字号/默认视图 生效并存 fl.ui）', async () => {
   await page.locator('#connModal .stab[data-stab="ui"]').click();
   await page.waitForSelector('#paneUi:not([hidden])', { timeout: 4000 });
+  /* 复评 P2-7：「关于」行由 app_version 命令填入 版本 · 构建号 · 短哈希 · 构建时间 UTC */
+  await page.waitForFunction(() => {
+    const el = document.querySelector('#appVer');
+    return el && /^FlowLens v\d/.test(el.textContent.trim()) && el.textContent.includes('build ');
+  }, null, { timeout: 6000 });
+  const about = (await text('#appVer')).trim();
+  must(/^FlowLens v[0-9.]+ · build \d+ · [0-9a-f]{7,} · \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC$/.test(about), '关于行格式不对：' + about);
   const cur = { d: await page.locator('#uiDensity').inputValue(), f: await page.locator('#uiFont').inputValue(), v: await page.locator('#uiDefaultView').inputValue() };
   await page.selectOption('#uiDensity', 'compact');
   await page.selectOption('#uiFont', 'l');
@@ -938,7 +952,7 @@ await step('设置：界面页（紧凑度/字号/默认视图 生效并存 fl.u
   await page.locator('#autoStart').click();
   await page.waitForFunction(() => !document.querySelector('#autoStart').checked, null, { timeout: 6000 });
   must(!existsSync(plist), '关闭开机自启后测试登录项未删除：' + plist);
-  return { cur, stored, bodyCls, htmlAttrs, autostart: a0.note.slice(0, 80) };
+  return { cur, stored, bodyCls, htmlAttrs, about, autostart: a0.note.slice(0, 80) };
 });
 
 await step('设置：操作审计页（FlowLens-50，读种子 audit.jsonl）', async () => {

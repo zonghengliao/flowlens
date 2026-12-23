@@ -2,12 +2,9 @@
 // 数据来源：后端 list_boards() 的 BoardInfo（真实字段：slug / path / statuses[{status,count}]，
 // 本地模式没有 name 字段）+ 逐看板 list_projects({ board }) 的项目数。
 
-// 状态展示顺序：先看「正在发生的事」，再看待办与已完成
-export const BOARD_STATUS_ORDER = ['running', 'blocked', 'todo', 'ready', 'review', 'done', 'cancelled', 'archived', 'triage', 'scheduled'];
-export const BOARD_STATUS_LABEL = {
-  running: '执行中', blocked: '阻塞', todo: '待办', ready: '就绪', review: '待审',
-  done: '已完成', cancelled: '已取消', archived: '已归档', triage: '待分诊', scheduled: '已排期'
-};
+import { BOARD_STATUS_ORDER as SHARED_ORDER, STATUS_LABEL as BOARD_STATUS_LABEL_IMPL } from './statuses.js';
+export const BOARD_STATUS_ORDER = SHARED_ORDER;
+export const BOARD_STATUS_LABEL = BOARD_STATUS_LABEL_IMPL;
 
 const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 // 平手比较用自写 cmpStr，避免 localeCompare 受 ICU 影响

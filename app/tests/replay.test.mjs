@@ -117,8 +117,8 @@ test('recentAt 只给 t 之前（含）的最近 N 条，新的在前', () => {
 test('replaySummary 按运行/阻塞/就绪/待办…汇总', () => {
   const s = snapshotAt(buildTimeline(nodes), 130, nodes);
   const cs = replayCounts(s.statuses);
-  assert.deepEqual(cs.map((c) => c.label + c.count), ['运行中1', '阻塞1', '待办1']);
-  assert.equal(replaySummary(s.statuses), '运行中 1 · 阻塞 1 · 待办 1');
+  assert.deepEqual(cs.map((c) => c.label + c.count), ['执行中1', '阻塞1', '待办1']);
+  assert.equal(replaySummary(s.statuses), '执行中 1 · 阻塞 1 · 待办 1');
   assert.equal(replaySummary({}), '无任务');
 });
 

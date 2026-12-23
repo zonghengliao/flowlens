@@ -265,6 +265,17 @@ fn dispatch(cmd: &str, a: &Value) -> Result<Value, String> {
                 }
             }
         }
+        /* 构建信息（复评 P2-7）：与 lib.rs 的 app_version 同字段，e2e 里也能验「关于」版本行 */
+        "app_version" => {
+            let epoch: i64 = env!("FLOWLENS_BUILD_TIME").parse().unwrap_or(0);
+            Ok(json!({
+                "version": env!("CARGO_PKG_VERSION"),
+                "sha": env!("FLOWLENS_GIT_SHA"),
+                "buildNo": env!("FLOWLENS_BUILD_NO"),
+                "builtAt": flowlens_lib::fmt_utc(epoch),
+                "builtAtEpoch": epoch,
+            }))
+        }
         "get_harness_settings" => to_val(&harness_status::view(&settings::load().harness)),
         "probe_harness" => {
             let cfg = settings::load().harness;

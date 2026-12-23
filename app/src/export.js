@@ -1,5 +1,6 @@
 import { fmtDur, toMs, computeInsights, computeBottlenecks } from './insights.js';
 import { edgePath } from './layout.js';
+import { STATUS_LABEL, REPORT_STATUS_ORDER } from './statuses.js';
 
 // 整张流程图的 SVG 构建 + PNG 光栅化。
 // buildDiagramSvg 是纯函数（不碰 DOM，measure 由调用方注入），可以在 Node 里直接测；
@@ -237,7 +238,7 @@ export async function exportDiagram(opts) {
 
 /* ---------- Markdown 项目快照（纯函数，便于单测） ---------- */
 
-const STATUS_ORDER = ['running', 'blocked', 'review', 'ready', 'todo', 'scheduled', 'triage', 'done', 'cancelled'];
+const STATUS_ORDER = REPORT_STATUS_ORDER;
 
 function mdEsc(s) {
   return String(s == null ? '' : s).replace(/\r?\n/g, ' ').replace(/\|/g, '\\|').trim();
@@ -469,15 +470,12 @@ export async function exportCsv(opts) {
 
 /* ---------- 单文件 HTML 项目报告（纯函数，便于单测） ---------- */
 
-const HTML_STATUS = {
-  triage: '待分诊', todo: '待办', scheduled: '已排期', ready: '就绪', running: '执行中',
-  blocked: '阻塞', review: '待审', done: '已完成', cancelled: '已取消', archived: '已归档'
-};
+const HTML_STATUS = STATUS_LABEL;
 const HTML_STATUS_COLOR = {
   triage: '#9a8c7a', todo: '#7d8794', scheduled: '#7c6aa8', ready: '#5a7fa8', running: '#3b78b8',
   blocked: '#c0564a', review: '#a57a3a', done: '#2f7d5b', cancelled: '#9a8c84', archived: '#9aa0a6'
 };
-const HTML_STATUS_ORDER = ['running', 'blocked', 'review', 'ready', 'todo', 'scheduled', 'triage', 'done', 'cancelled'];
+const HTML_STATUS_ORDER = REPORT_STATUS_ORDER;
 
 /** HTML 转义：文本节点与属性值都走这里（& < > " ' 全部转成实体，注入 <script> 也变纯文本）。 */
 export function escHtml(s) {

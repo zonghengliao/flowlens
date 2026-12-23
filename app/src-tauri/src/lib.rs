@@ -105,7 +105,8 @@ fn get_flow(board: String, project: String) -> Result<Flow, String> {
     }
 }
 
-/// 抽屉事件分页（本机只读）：只取任务事件表一页，不重拉整个 flow。
+/// 抽屉事件分页（只读）：本机只取任务事件表一页；远程按 `/tasks/{id}` 全量事件按 id 向前切片
+/// （远程接口没有分页参数，切片口径与本机一致：去 heartbeat、id 降序、带总数与 has_more）。
 #[tauri::command]
 fn task_events(
     board: String,
@@ -113,10 +114,10 @@ fn task_events(
     before_id: Option<i64>,
     limit: Option<u32>,
 ) -> Result<TaskEventsPage, String> {
-    if remote_or_none()?.is_some() {
-        return Err("远程模式下不支持事件分页（仅本机模式可用）".to_string());
+    match remote_or_none()? {
+        Some(r) => remote::task_events(&r, &board, &task_id, before_id, limit),
+        None => hermes::task_events(&board, &task_id, before_id, limit),
     }
-    hermes::task_events(&board, &task_id, before_id, limit)
 }
 
 /// 单任务完整正文（复制为新任务用，避免 flow 里 1500 字截断；仅本机只读）。
@@ -1445,6 +1446,63 @@ fn set_tray_title(app: AppHandle, text: String) {
     }
 }
 
+/// 「关于」/ 诊断用构建信息（复评 P2-7）：版本号来自 Cargo，sha / 构建号 / 构建时间由 build.rs 注入。
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AppVersion {
+    version: String,
+    sha: String,
+    build_no: String,
+    /// UTC `YYYY-MM-DD HH:MM:SS`
+    built_at: String,
+    built_at_epoch: i64,
+}
+
+/// Unix 秒 → UTC `YYYY-MM-DD HH:MM:SS`（纯函数，不引 chrono；负数按 0 处理）。
+pub fn fmt_utc(epoch: i64) -> String {
+    let secs = epoch.max(0);
+    let days = secs / 86_400;
+    let rem = secs % 86_400;
+    let (h, m, s) = (rem / 3600, (rem % 3600) / 60, rem % 60);
+    // 天数 → 民用日期（Howard Hinnant 的 civil_from_days 算法）
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let mut y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let mo = if mp < 10 { mp + 3 } else { mp - 9 };
+    if mo <= 2 {
+        y += 1;
+    }
+    format!("{y:04}-{mo:02}-{d:02} {h:02}:{m:02}:{s:02}")
+}
+
+/// 构建标识一行：`build 57 · 4d5fc2a · 2026-12-23 04:21:00 UTC`（诊断 prompt 等非 JSON 场合用）。
+pub fn build_tag() -> String {
+    let epoch: i64 = env!("FLOWLENS_BUILD_TIME").parse().unwrap_or(0);
+    format!(
+        "build {} · {} · {} UTC",
+        env!("FLOWLENS_BUILD_NO"),
+        env!("FLOWLENS_GIT_SHA"),
+        fmt_utc(epoch)
+    )
+}
+
+#[tauri::command]
+fn app_version() -> AppVersion {
+    let epoch: i64 = env!("FLOWLENS_BUILD_TIME").parse().unwrap_or(0);
+    AppVersion {
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        sha: env!("FLOWLENS_GIT_SHA").to_string(),
+        build_no: env!("FLOWLENS_BUILD_NO").to_string(),
+        built_at: fmt_utc(epoch),
+        built_at_epoch: epoch,
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
@@ -1455,6 +1513,7 @@ pub fn run() {
             get_flow,
             task_events,
             task_body,
+            app_version,
             locate_task,
             global_search,
             flow_rev,
@@ -2044,5 +2103,28 @@ mod export_tests {
         s.mode = "remote".to_string();
         let e = require_local_settings(&s, "AI 周报摘要").unwrap_err();
         assert_eq!(e, "远程模式下不支持AI 周报摘要（仅本机模式可用）");
+    }
+}
+
+#[cfg(test)]
+mod build_info_tests {
+    use super::{app_version, fmt_utc};
+
+    #[test]
+    fn fmt_utc_matches_unix_epoch() {
+        assert_eq!(fmt_utc(0), "1970-01-01 00:00:00");
+        assert_eq!(fmt_utc(1_700_000_000), "2023-11-14 22:13:20");
+        // 负数（异常输入）按 0 处理，不 panic 也不出乱码日期
+        assert_eq!(fmt_utc(-5), "1970-01-01 00:00:00");
+    }
+
+    #[test]
+    fn app_version_carries_build_identity() {
+        let v = app_version();
+        assert!(!v.version.is_empty());
+        assert!(!v.sha.is_empty(), "git sha 未注入");
+        assert!(!v.build_no.is_empty(), "构建号未注入");
+        assert_eq!(v.built_at.len(), 19, "{}", v.built_at);
+        assert!(v.built_at_epoch > 0, "构建时间未注入");
     }
 }

@@ -1,12 +1,9 @@
 // 指挥中心只读数据模型（阶段 1）：从现有 flow / live / alerts 组装一屏指标，不写库、不编造。
 import { toMs } from './alerts.js';
+import { DASH_ORDER as SHARED_DASH_ORDER, STATUS_LABEL } from './statuses.js';
 
-export const DASH_ORDER = ['done', 'cancelled', 'running', 'review', 'blocked', 'scheduled', 'ready', 'todo', 'triage', 'archived'];
-export const DASH_LABELS = {
-  triage: '待分诊', todo: '待办', scheduled: '已排期', ready: '就绪',
-  running: '执行中', blocked: '阻塞', review: '待审', done: '已完成',
-  cancelled: '已取消', archived: '已归档'
-};
+export const DASH_ORDER = SHARED_DASH_ORDER;
+export const DASH_LABELS = STATUS_LABEL;
 
 function pad(n) { return n < 10 ? '0' + n : String(n); }
 function dayKey(ms) {

@@ -18,6 +18,9 @@ import { doctorDigest } from './digest.js';
 import { RULES_KEY, parseRules, upsertRule, removeRule, matchRules, ruleText } from './rules.js';
 import { collapseChain as foldChain, aggExpandIds } from './fold.js';
 import { bigBoardAgg, chunkList, EVENT_BATCH } from './perf.js';
+import { EV_PAGE, newEventState, syncEvents, mergeOlderPage, olderCursor, evFooter } from './drawer-events.js';
+import { IB_KINDS, ibScopedItems, ibFilterItems, ibCounts, ibItemHtml, ibPendingHtml } from './inbox-view.js';
+import { autostartView, versionLine } from './settings-view.js';
 import { proposalPrompt, parseProposal, PROPOSAL_REQ_MAX } from './proposal.js';
 import { VIEWS_KEY, WATCH_KEY, parseViews, cleanView, viewSummary, watchKey, parseWatch, cleanWatch, flattenRows, searchRows, upsertWatch, removeWatch } from './views.js';
 import { buildTimeline, barPct } from './timeline.js';
@@ -65,6 +68,7 @@ import { buildPitfallTemplate, buildPitfallPrompt, extractDraftText, pitfallFile
 import { mountPageBackdrop } from './backdrop.js';
 import { globalSearchNative as detectGlobalSearchNative, globalSearchSubtitle, nativeHitRow, globalSearchLoadingText, globalSearchEmptyText, globalSearchNoMatchText } from './global-search.js';
 import { USAGE_SCOPES, normalizeUsageScope, usageScopeKey, usageScopeNote, cacheWriteText, usageErrText } from './usage-scope.js';
+import { STATUS_KEYS, STATUS_LABEL, STATUS_ICON, statusLabel as sharedStatusLabel } from './statuses.js';
 
 /* ---------- tiny dom helpers ---------- */
 const $ = (s, r) => (r || document).querySelector(s);
@@ -77,11 +81,8 @@ const IS_MAC = /Mac/.test(navigator.platform || navigator.userAgent || '');
    独立窗口只看查询串定位看板/项目，绝不写 fl.v1，避免和主窗口互相覆盖。 */
 const DET = parseDetached(location.search);
 
-const STATUS = {
-  triage: ['待分诊', '◇'], todo: ['待办', '○'], scheduled: ['已排期', '◔'], ready: ['就绪', '▶'],
-  running: ['执行中', '●'], blocked: ['阻塞', '⊘'], review: ['待审', '◎'], done: ['已完成', '✓'],
-  cancelled: ['已取消', '✕'], archived: ['已归档', '⊟']
-};
+// 状态字典来自单一源 statuses.js；这里只做 [文案, 图标] 的派生视图，别再写第二份字典。
+const STATUS = Object.fromEntries(STATUS_KEYS.map(k => [k, [STATUS_LABEL[k], STATUS_ICON[k]]]));
 
 /* ---------- state ---------- */
 let D = null, NM = new Map(), ACT = null;
@@ -1754,7 +1755,7 @@ async function verifyOpAfterMath(action, board, project, taskId, polled) {
   if (v.ok) toast('已核验：状态 → ' + (STATUS_TEXT_SHORT[status] || status || '未知'));
   else toast('⚠ 已执行，但读回状态是「' + (STATUS_TEXT_SHORT[status] || status || '读不到') + '」，期望 ' + v.expect + '，请手动核对');
 }
-const STATUS_TEXT_SHORT = { triage: '待分诊', todo: '待办', scheduled: '已排期', ready: '就绪', running: '执行中', blocked: '阻塞', review: '待审', done: '已完成', archived: '已归档' };
+const STATUS_TEXT_SHORT = STATUS_LABEL;
 /* 收件箱页开着时，任何写操作成功后都刷新一次（跨看板聚合，和当前看板轮询无关） */
 function refreshInboxIfOpen() {
   if (typeof document !== 'undefined' && document.body && document.body.dataset.page === 'inbox') loadInbox(true);
@@ -2101,47 +2102,25 @@ function evRowHtml(e) {
     '<span class="ets" title="' + abs(e.ts) + '">' + rel(e.ts) + '</span></div>';
 }
 let EV_TOK = 0;
-const EV = { task: '', list: [], shown: 0, total: 0, hasMore: false, loading: false };
+const EV = newEventState();
 /* 事件分页：flow 只带最新 60 条，更早的按游标向后端 task_events 分页取（每次 100 条）；
    DOM 仍按 EVENT_BATCH 分批铺，不一次性把上千条塞进页面 */
 function tabEvents(n) {
-  const fresh = (n.events || []).slice().reverse();
-  const totalFromFlow = Number(n.eventTotal || 0);
-  if (!fresh.length && !(totalFromFlow > 0)) return '<div class="empty">暂无事件</div>';
-  if (EV.task !== n.id) {
-    EV.task = n.id; EV.shown = 0; EV.loading = false;
-    EV.list = fresh;
-    EV.total = Math.max(totalFromFlow, fresh.length);
-    EV.hasMore = fresh.length < EV.total;
-  } else {
-    const ids = fresh.filter(e => e.id != null).map(e => e.id);
-    const minId = ids.length ? Math.min(...ids) : null;
-    if (minId != null) {
-      const older = EV.list.filter(e => e.id != null && e.id < minId);
-      EV.list = fresh.concat(older);
-    } else EV.list = fresh;
-    EV.total = Math.max(totalFromFlow, EV.list.length);
-    EV.hasMore = EV.list.length < EV.total;
-    if (EV.shown) EV.shown = Math.min(EV.list.length, Math.max(EV.shown, Math.min(EVENT_BATCH, fresh.length)));
-  }
-  if (!EV.shown) EV.shown = Math.min(EVENT_BATCH, EV.list.length);
+  if (!syncEvents(EV, n, EVENT_BATCH)) return '<div class="empty">暂无事件</div>';
   return '<div id="evBox"></div><div class="evmore" id="evMore"></div>';
 }
 async function loadOlderEvents(n) {
-  if (EV.loading || !EV.hasMore) return;
-  const oldest = EV.list[EV.list.length - 1];
-  if (!oldest || oldest.id == null) { toast('无法加载更早事件：缺少事件游标'); return; }
+  if (EV.loading) return;
+  const cur = olderCursor(EV);
+  if (!cur.ok) {
+    if (cur.reason === 'no-cursor') toast('无法加载更早事件：缺少事件游标');
+    return;
+  }
   EV.loading = true;
   paintEvents(n);
   try {
-    const page = await invoke('task_events', { board: st.board, taskId: n.id, beforeId: oldest.id, limit: 100 });
-    const got = (page && Array.isArray(page.events)) ? page.events : [];
-    const seen = new Set(EV.list.map(e => e.id).filter(x => x != null));
-    const add = got.filter(e => e && !seen.has(e.id));
-    EV.list = EV.list.concat(add);
-    EV.total = Number(page && page.total) || Math.max(EV.total, EV.list.length);
-    EV.hasMore = !!(page && page.hasMore);
-    EV.shown = Math.min(EV.list.length, EV.shown + add.length);
+    const page = await invoke('task_events', { board: st.board, taskId: n.id, beforeId: cur.cursor, limit: EV_PAGE });
+    mergeOlderPage(EV, page);
   } catch (e) {
     toast('加载更早事件失败：' + msgOf(e));
   } finally {
@@ -2160,22 +2139,22 @@ function paintEvents(n) {
     if (tok !== EV_TOK) return;
     const m = $('#evMore');
     if (!m) return;
-    const total = Math.max(EV.total || 0, EV.list.length);
-    if (EV.loading) {
-      m.textContent = '正在加载更早事件…';
-    } else if (EV.shown < EV.list.length) {
-      m.innerHTML = '<button type="button" class="btn" id="evMoreBtn">加载更多（已加载 ' + EV.shown + ' / 共 ' + total + '）</button>';
+    const f = evFooter(EV, EVENT_BATCH);
+    if (f.kind === 'loading') {
+      m.textContent = f.label;
+    } else if (f.kind === 'more') {
+      m.innerHTML = '<button type="button" class="btn" id="' + f.id + '">' + esc(f.label) + '</button>';
       const btn = $('#evMoreBtn');
       if (btn) btn.addEventListener('click', () => {
         EV.shown = Math.min(EV.list.length, EV.shown + EVENT_BATCH);
         paintEvents(n);
       });
-    } else if (EV.hasMore) {
-      m.innerHTML = '<button type="button" class="btn" id="evOlderBtn">加载更早事件（已加载 ' + EV.list.length + ' / 共 ' + total + '）</button>';
+    } else if (f.kind === 'older') {
+      m.innerHTML = '<button type="button" class="btn" id="' + f.id + '">' + esc(f.label) + '</button>';
       const btn = $('#evOlderBtn');
       if (btn) btn.addEventListener('click', () => { loadOlderEvents(n); });
     } else {
-      m.textContent = EV.list.length > EVENT_BATCH || total > EV.list.length ? '已加载 ' + EV.list.length + ' / 共 ' + total + ' 条事件' : '共 ' + total + ' 条事件';
+      m.textContent = f.label;
     }
   };
   let b = box;
@@ -4468,7 +4447,7 @@ function setSettingsTab(tab) {
   $('#footUi').hidden = tab !== 'ui';
   $('#footAudit').hidden = tab !== 'audit';
   const fa = $('#footAdvanced'); if (fa) fa.hidden = tab !== 'advanced';
-  if (tab === 'ui') { fillUiForm(); loadAutostartForm(); }
+  if (tab === 'ui') { fillUiForm(); loadAutostartForm(); loadAppVersion(); }
   if (tab === 'audit') loadAudit();
 }
 /* 设置 · 界面：回填当前偏好（紧凑度 / 字号 / 默认视图） */
@@ -4483,20 +4462,33 @@ function fillUiForm() {
 function paintAutostart(st, extra) {
   const cb = $('#autoStart'), note = $('#autoStartNote');
   if (!cb) return;
-  cb.checked = !!(st && st.enabled);
-  cb.disabled = !(st && st.supported);
-  if (note) {
-    const base = st && st.supported
-      ? (st.note || '登录后静默启动 FlowLens') + (st.path ? ' · ' + st.path : '')
-      : ((st && st.note) || '当前平台暂不支持开机自启');
-    note.textContent = base + (extra ? ' · ' + extra : '');
-  }
+  const v = autostartView(st, extra);
+  cb.checked = v.checked;
+  cb.disabled = v.disabled;
+  if (note) note.textContent = v.note;
 }
 function loadAutostartForm() {
   if (!isTauri) return;
   invoke('autostart_status').then(st => paintAutostart(st)).catch(e => {
     const note = $('#autoStartNote'); if (note) note.textContent = '读取开机自启状态失败：' + msgOf(e);
   });
+}
+/* 设置 · 关于：版本 + 构建号 + git 短哈希 + 构建时间（复评 P2-7，build.rs 注入） */
+let APP_VER = null;
+function loadAppVersion() {
+  const el = $('#appVer');
+  if (!el) return;
+  if (!isTauri) { el.textContent = versionLine(null); return; }
+  if (APP_VER) { paintAppVersion(APP_VER); return; }
+  invoke('app_version').then(v => { APP_VER = v; paintAppVersion(v); }).catch(e => {
+    el.textContent = versionLine(null) + '（读取构建信息失败：' + msgOf(e) + '）';
+  });
+}
+function paintAppVersion(v) {
+  const el = $('#appVer');
+  if (!el) return;
+  el.textContent = versionLine(v);
+  el.title = '版本 ' + (v.version || '?') + ' · 构建号 ' + (v.buildNo || '?') + ' · git ' + (v.sha || '?') + ' · 构建时间 ' + (v.builtAt || '?') + ' UTC';
 }
 /* ---------- 设置 · 简报（每日 / 每周 Markdown 项目简报） ---------- */
 /* 配置只存浏览器本机 fl.brief（不含凭据）；上次生成记录存 fl.brief.last；远程模式只读，整块不显示 */
@@ -5218,12 +5210,6 @@ async function renderCmdPortfolio(force) {
  * 写动作：通过验收 / 打回 / 评论 / 解阻塞 —— 只在本机模式出现，走 task_action（官方 CLI），
  * 表单 + 二次确认 + 写后回读核验；远程模式退回「当前项目只读预览」。 */
 const IB = { data: null, at: 0, err: '', loading: false, kind: 'all', scope: 'all', seq: 0, act: null };
-const IB_KINDS = [
-  ['all', '全部'], ['review', '待审'], ['blocked', '阻塞'], ['stalled', '疑似卡死'], ['orphan', '僵尸认领']
-];
-function ibKindLabel(k) {
-  return { review: '待审', blocked: '阻塞', stalled: '疑似卡死', orphan: '僵尸认领' }[k] || k || '';
-}
 /* 能否跨看板扫描 + 写：只有本机 Tauri 模式；远程 / 浏览器预览走只读兜底 */
 function inboxLocalAllowed() {
   if (!isTauri) return false;
@@ -5256,41 +5242,6 @@ async function loadInbox(force, opts) {
       if (document.body.dataset.page === 'inbox' && (!IB.act || !silent)) renderInbox();
     }
   }
-}
-function ibWait(it) {
-  const s = Number(it.since) || 0;
-  if (!s) return '';
-  const ms = Date.now() - (s > 1e11 ? s : s * 1000);
-  return ms > 0 ? '已等待 ' + fsDur(ms) : '';
-}
-function ibItemHtml(it) {
-  const w = inboxLocalAllowed();
-  const acts = [];
-  if (w) {
-    if (it.kind === 'review') {
-      acts.push('<button type="button" class="ibbtn pri" data-ia="complete" data-id="' + esc(it.id) + '">通过</button>');
-      acts.push('<button type="button" class="ibbtn" data-ia="request_changes" data-id="' + esc(it.id) + '">打回</button>');
-      acts.push('<button type="button" class="ibbtn" data-ia="reassign" data-id="' + esc(it.id) + '">改派</button>');
-      acts.push('<button type="button" class="ibbtn" data-ia="comment" data-id="' + esc(it.id) + '">评论</button>');
-    } else if (it.kind === 'blocked') {
-      acts.push('<button type="button" class="ibbtn pri" data-ia="unblock" data-id="' + esc(it.id) + '">解阻塞</button>');
-      acts.push('<button type="button" class="ibbtn" data-ia="reassign" data-id="' + esc(it.id) + '">改派</button>');
-    }
-  }
-  acts.push('<button type="button" class="ibbtn" data-ia="open" data-id="' + esc(it.id) + '">打开 →</button>');
-  const meta = [
-    it.board + (it.project_name || it.project ? ' / ' + (it.project_name || it.project) : ''),
-    it.assignee ? '负责人 ' + it.assignee : '未分配',
-    ibWait(it),
-    it.workerPid ? 'pid ' + it.workerPid : ''
-  ].filter(Boolean).join(' · ');
-  const reason = String(it.reason || '').replace(/\s+/g, ' ').trim();
-  return '<div class="inbox-item' + (IB.act && IB.act.id === it.id ? ' on' : '') + '" data-row="' + esc(it.id) + '">' +
-    '<span class="ibk ' + esc(it.kind) + '">' + esc(ibKindLabel(it.kind)) + '</span>' +
-    '<span class="ibm"><span class="ibt">' + esc(it.title || it.id) + '</span>' +
-    '<span class="ibs">' + esc(it.id + ' · ' + meta) + '</span>' +
-    (reason ? '<span class="ibr">' + esc(reason) + '</span>' : '') + '</span>' +
-    '<span class="ibacts">' + acts.join('') + '</span></div>';
 }
 function ibActFormHtml() {
   const a = IB.act;
@@ -5328,23 +5279,19 @@ function ibActFormHtml() {
     fields + line +
     '<div class="ibab">' + btns + '</div></div>';
 }
-function ibScopedItems() {
-  const items = (IB.data && IB.data.items) || [];
-  if (IB.scope !== 'project') return items;
-  const pid = st.project || '';
-  return items.filter(i => i.board === st.board && (pid ? (i.project || '') === pid : !i.project));
+function inboxScopedItems() {
+  return ibScopedItems((IB.data && IB.data.items) || [], { scope: IB.scope, board: st.board, project: st.project });
 }
 function ibFiltered() {
-  const items = ibScopedItems();
-  return IB.kind === 'all' ? items : items.filter(i => i.kind === IB.kind);
+  return ibFilterItems(inboxScopedItems(), IB.kind);
 }
 function renderInboxLocal() {
   const el = $('#pageInbox');
   if (!IB.data && !IB.err && !IB.loading) loadInbox();
-  const all = ibScopedItems();
-  const counts = { all: all.length, review: 0, blocked: 0, stalled: 0, orphan: 0 };
-  for (const it of all) counts[it.kind] = (counts[it.kind] || 0) + 1;
+  const all = inboxScopedItems();
+  const counts = ibCounts(all);
   const shown = ibFiltered();
+  const nowMs = Date.now();
   const scopeChips = '<span class="ibscope">' +
     '<button type="button" class="ibtab' + (IB.scope === 'project' ? ' scope-on' : '') + '" data-ibscope="project" title="只看当前看板当前项目">当前项目</button>' +
     '<button type="button" class="ibtab' + (IB.scope !== 'project' ? ' scope-on' : '') + '" data-ibscope="all" title="扫描全部看板">全部看板</button></span>';
@@ -5355,7 +5302,7 @@ function renderInboxLocal() {
   if (IB.err) body = '<div class="cmd-card"><div class="cmd-empty">扫描失败：' + esc(IB.err) + '</div></div>';
   else if (!IB.data) body = '<div class="inbox-note">正在扫描看板…</div>';
   else if (!shown.length) body = '<div class="cmd-card"><div class="cmd-empty">' + (IB.kind === 'all' ? (IB.scope === 'project' ? '当前项目没有待审、阻塞或卡死的任务' : '现在没有待审、阻塞或卡死的任务') : '这一类现在是空的') + '</div></div>';
-  else body = shown.map(ibItemHtml).join('');
+  else body = shown.map(it => ibItemHtml(it, { w: true, activeId: IB.act && IB.act.id, now: nowMs })).join('');
   const errs = (IB.data && IB.data.errors && IB.data.errors.length)
     ? '<div class="inbox-note">有 ' + IB.data.errors.length + ' 个来源读取失败：' + esc(IB.data.errors.join('；')) + '</div>' : '';
   const scopeNote = IB.scope === 'project'
@@ -5387,13 +5334,8 @@ function renderInbox() {
     return;
   }
   const m = buildDashboard(D, LIVE, ALERTS, Date.now(), { unread: alertUnread });
-  const items = m.pending.map(p => {
-    const label = p.kind === 'review' ? '待审' : (p.kind === 'zombie' ? '僵尸认领' : '阻塞');
-    const age = p.since ? fsDur(Math.max(0, Date.now() - (Number(p.since) > 1e11 ? Number(p.since) : Number(p.since) * 1000))) : '';
-    return '<button type="button" class="inbox-item" data-inbox="' + esc(p.id) + '"><span class="ibk ' + p.kind + '">' + label + '</span>' +
-      '<span class="ibm"><span class="ibt">' + esc(p.title || p.id) + '</span><span class="ibs">' + esc(p.id + (p.assignee ? ' · 负责人 ' + p.assignee : '') + (age ? ' · 已等待 ' + age : '')) + '</span></span>' +
-      '<span class="ibact">查看任务 →</span></button>';
-  }).join('');
+  const nowMs = Date.now();
+  const items = m.pending.map(p => ibPendingHtml(p, nowMs)).join('');
   el.innerHTML = '<div class="inbox-wrap">' +
     '<div class="pg-head"><div class="pg-head-in"><div><h2 class="pg-title"><span class="pg-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 13.5h4.2l1.4 2.8h4.8l1.4-2.8H20"/><path d="M5.6 5.5h12.8L20 13.5v4.2a1.3 1.3 0 0 1-1.3 1.3H5.3A1.3 1.3 0 0 1 4 17.7v-4.2z"/></svg></span><span>待我处理</span></h2>' +
     '<div class="inbox-note pg-sub">当前项目 ' + m.pendingCount + ' 项需要关注（待审 ' + m.reviewCount + ' · 阻塞/僵尸 ' + m.blockedCount + '）' + (m.alerts.unread ? ' · 未读动态 ' + m.alerts.unread : '') + '</div></div></div></div>' +
@@ -7025,7 +6967,7 @@ function copyText(text) {
    进入：筛选栏「◷ 回放」→ 底部时间轴（起止 = 最早/最新事件）；空格播放/暂停，倍速 1×/2×/4×/8×；
    节点按当时状态着色、被阻塞节点的入边标红、右侧列出该时刻之前最近 ≤20 条事件；Esc 退出并还原当前状态。 */
 const RP = { on: false, timeline: [], range: { min: 0, max: 0 }, t: 0, playing: false, speed: 1, timer: 0, last: 0 };
-const RP_LABELS = { todo: '待办', ready: '就绪', running: '执行中', blocked: '阻塞', review: '待审', done: '已完成', archived: '已归档', cancelled: '已取消' };
+const RP_LABELS = STATUS_LABEL;
 const RP_FULL_SECS = 60; /* 1× 倍速走完全程的秒数 */
 function replayLabelOf(s) { return (STATUS[s] && STATUS[s][0]) || RP_LABELS[s] || s || '—'; }
 

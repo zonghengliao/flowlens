@@ -44,13 +44,12 @@ test('常量与 Rust task_action.rs 同口径（上限 / 取值范围 / 阻塞�
   assert.equal(MODEL_CLEAR, 'none');
 });
 
-test('STATUS_TEXT 与 main.js 的 STATUS 文案逐项一致', () => {
+test('STATUS_TEXT 与单一源 statuses.js 一致，main.js 不再另写字典', async () => {
+  const { STATUS_LABEL } = await import('../src/statuses.js');
+  assert.equal(STATUS_TEXT, STATUS_LABEL);
   const js = fs.readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
-  const block = js.match(/const STATUS = \{([\s\S]*?)\};/);
-  assert.ok(block, 'main.js 里应能定位 STATUS 表');
-  const pairs = [...block[1].matchAll(/(\w+): \['([^']+)'/g)].map(m => [m[1], m[2]]);
-  assert.ok(pairs.length >= 9);
-  for (const [k, label] of pairs) assert.equal(STATUS_TEXT[k], label, k);
+  assert.ok(!/const STATUS = \{\s*triage:/.test(js), 'main.js 不应再有手写状态字典');
+  assert.ok(js.includes("from './statuses.js'"), 'main.js 应从 statuses.js 取状态字典');
 });
 
 /* ---------- 可用性判定 ---------- */

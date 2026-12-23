@@ -3,6 +3,7 @@
 import { toMs, fmtDur, computeInsights, computeBottlenecks } from './insights.js';
 import { computeTrends, backlogSeries } from './trends.js';
 import { modelOptionValue, decodeModelChoice } from './task-actions.js';
+import { STATUS_LABEL, AIBRIEF_STATUS_ORDER } from './statuses.js';
 
 /* prompt 总长上限（按 Unicode 字符算）。后端 ai_brief::PROMPT_MAX 是 8000，前端收得更紧。 */
 export const AI_PROMPT_MAX = 4000;
@@ -16,12 +17,8 @@ export const AI_MAX_CRIT_STEPS = 12;
 
 const TITLE_MAX = 36, REASON_MAX = 60, ERR_MAX = 80;
 
-/* 状态展示顺序（与体检 / 概览同一组状态；未知状态排在后面按字典序） */
-const STATUS_ORDER = [
-  ['done', '完成'], ['running', '执行中'], ['blocked', '阻塞'], ['review', '待审'],
-  ['ready', '就绪'], ['todo', '待办'], ['scheduled', '已排期'], ['triage', '待分诊'],
-  ['cancelled', '已取消']
-];
+/* 状态展示顺序与文案来自单一源 statuses.js（未知状态排在后面按字典序） */
+const STATUS_ORDER = AIBRIEF_STATUS_ORDER.map(k => [k, STATUS_LABEL[k]]);
 
 function oneLine(s) { return String(s == null ? '' : s).replace(/\s+/g, ' ').trim(); }
 

@@ -1,9 +1,6 @@
 // 表格视图纯函数（FlowLens-37）：把任务列表排成行，供主界面渲染只读表格（点击行定位流程图）。
-const STATUS_ORDER = ['running', 'blocked', 'ready', 'todo', 'done', 'cancelled', 'archived'];
-const STATUS_LABEL = {
-  running: '执行中', blocked: '阻塞', ready: '就绪', todo: '待办',
-  done: '已完成', cancelled: '已取消', archived: '已归档',
-};
+import { STATUS_LABEL, TABLE_STATUS_ORDER } from './statuses.js';
+const STATUS_ORDER = TABLE_STATUS_ORDER;
 
 function escHtml(s) {
   return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));

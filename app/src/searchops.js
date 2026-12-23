@@ -5,6 +5,8 @@
 // 数据来源就是流程图节点对象（Node）：status / assignee / priority / failures /
 // usage.costUsd / events[].tone / runs[].error。
 
+import { SEARCH_STATUS as SHARED_SEARCH_STATUS } from './statuses.js';
+
 export const SEARCH_KEYS = [
   { key: 'status', desc: '状态：status:running · 可取 todo ready running blocked done cancelled scheduled archived' },
   { key: 'assignee', desc: '负责人：assignee:manong' },
@@ -13,7 +15,7 @@ export const SEARCH_KEYS = [
   { key: 'failed', desc: '失败次数比较：failed:>0' },
   { key: 'has', desc: '标记：has:logerr（有错误级事件或 run 带错误信息）' },
 ];
-export const SEARCH_STATUS = ['running', 'blocked', 'ready', 'todo', 'done', 'cancelled', 'scheduled', 'archived'];
+export const SEARCH_STATUS = SHARED_SEARCH_STATUS;
 export const SEARCH_HAS = ['logerr'];
 
 const KEY_SET = new Set(SEARCH_KEYS.map(k => k.key));

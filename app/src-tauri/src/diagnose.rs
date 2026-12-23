@@ -1,7 +1,8 @@
 //! 单卡 AI 诊断：只读采集任务现场（任务行、最近 runs、最近事件、日志尾部），拼中文提示词，
 //! 交给本机 Hermes 做一次问答，结果只回前端展示，不落盘、不写日志。
 //!
-//! 复用 `ai_brief::ask`（同一个 hermes_bin / 240s 超时 / argv 数组 / --ignore-rules / 不挂 kanban 写工具），
+//! 复用 `ai_brief::ask`（同一个 hermes_bin / 240s 超时 / argv 数组 / `-t search` 最小只读工具集 / `--ignore-rules` /
+//! 不可信数据约束头由 ai_brief 自动加；复评 P2-2），
 //! 采集失败的各块降级为空串/空列表，不阻断诊断。
 use crate::ai_brief;
 use crate::hermes::{board_db_path, open_ro};
@@ -65,6 +66,12 @@ pub fn build_prompt(
     p.push_str("2) 最可能原因：按把握从高到低列 1~3 条，每条说明依据（引用现场里的具体信息）；\n");
     p.push_str("3) 建议下一步：列 2~4 条具体可执行的命令/操作。\n");
     p.push_str("要求：只依据下面给出的信息，信息不足就直说，不要编造不存在的日志、提交或数据；不要输出寒暄。\n\n");
+    // 诊断现场带上 FlowLens 构建标识（复评 P2-7）：帖给 AI 的现场可追溯是哪一版采的
+    p.push_str(&format!(
+        "## FlowLens\n- 版本 {} · {}\n\n",
+        env!("CARGO_PKG_VERSION"),
+        crate::build_tag()
+    ));
     p.push_str("## 任务\n");
     p.push_str(&format!(
         "- 标题：{}\n- 状态：{}\n- 负责人：{}\n",

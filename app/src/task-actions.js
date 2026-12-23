@@ -9,6 +9,8 @@
  *   archive   {}
  * 纯函数，不碰 DOM、不发 invoke；单测见 tests/task-actions.test.mjs。 */
 
+import { STATUS_LABEL, TERMINAL_STATUS } from './statuses.js';
+
 /* 固定展示顺序（7 种 action 与后端一一对应） */
 export const ACTION_IDS = ['unblock', 'promote', 'block', 'reassign', 'set_model', 'priority', 'archive'];
 
@@ -32,11 +34,8 @@ export const PRIORITY_MAX = 1000;
 
 export const MODEL_CLEAR = 'none';
 
-/* 与 main.js 的 STATUS 文案一致：用于禁用提示里的「当前：执行中」 */
-export const STATUS_TEXT = {
-  triage: '待分诊', todo: '待办', scheduled: '已排期', ready: '就绪', running: '执行中',
-  blocked: '阻塞', review: '待审', done: '已完成', cancelled: '已取消', archived: '已归档'
-};
+/* 状态文案来自单一源 statuses.js：用于禁用提示里的「当前：执行中」 */
+export const STATUS_TEXT = STATUS_LABEL;
 
 export const BLOCK_KIND_OPTIONS = [
   { value: '', label: '不指定（普通阻塞）' },

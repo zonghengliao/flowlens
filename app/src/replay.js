@@ -5,6 +5,11 @@
  * 老数据/远程缺 st 时按 kind 兜底（KIND_STATUS）。
  */
 
+import { STATUS_LABEL, REPLAY_STATUS_ORDER } from './statuses.js';
+
+/* 兼容旧导出名：实际对象就是单一源 statuses.js 的 STATUS_LABEL */
+export const REPLAY_STATUS_LABEL = STATUS_LABEL;
+
 /* 事件种类 → 事件发生后任务状态（仅兜底用，优先用事件自带的 st） */
 const KIND_STATUS = {
   created: 'todo',
@@ -28,19 +33,9 @@ const KIND_STATUS = {
   cancelled: 'cancelled',
 };
 
-export const STATUS_LABEL = {
-  todo: '待办',
-  ready: '就绪',
-  running: '运行中',
-  blocked: '阻塞',
-  review: '待审',
-  done: '完成',
-  cancelled: '已取消',
-  archived: '归档',
-};
 
 /* 状态汇总的展示顺序 */
-const STATUS_ORDER = ['running', 'blocked', 'ready', 'todo', 'review', 'done', 'cancelled', 'archived'];
+const STATUS_ORDER = REPLAY_STATUS_ORDER;
 
 /* 事件 → 事件发生后任务所处状态；None（返回 null）= 该事件不改变状态 */
 export function eventStatus(ev) {

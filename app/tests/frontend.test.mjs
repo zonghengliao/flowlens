@@ -1127,8 +1127,8 @@ test('操作链条修复：新建跨项目先切换并兜底定位，KPI 落点�
   assert.ok(js.includes("if (a.id) { closeAlerts(true); openTaskAnywhere(a.id); }"), '告警行点击走跨项目定位并关遮罩');
   assert.ok(js.includes("if (h.taskId) { closeAlerts(true); openTaskAnywhere(h.taskId); }"), '规则命中定位走跨项目定位');
   assert.ok(js.includes("if (!n) { openTaskAnywhere(id); return; }"), 'openLiveTask 找不到当前项目时跨项目定位');
-  assert.ok(js.includes('function ibScopedItems()') && js.includes('data-ibscope="project"'), '收件箱有当前项目 / 全部看板范围切换');
-  assert.ok(js.includes('const all = ibScopedItems();'), '收件箱计数按范围过滤，和指挥中心口径一致');
+  assert.ok(js.includes('function inboxScopedItems()') && js.includes('data-ibscope="project"'), '收件箱有当前项目 / 全部看板范围切换');
+  assert.ok(js.includes('const all = inboxScopedItems();') && js.includes("from './inbox-view.js'"), '收件箱计数按范围过滤（逻辑在 inbox-view.js），和指挥中心口径一致');
 });
 
 test('任务页工具条：两行分组 + 窄屏自动换行（所有按钮保留且不遮挡）', () => {

@@ -1,11 +1,17 @@
-// 状态字典一致性：cancelled 必须同时落到色令牌 / 文案 / 排序表，避免出现「白点 + 英文原样」。
+// 状态字典单一源（复评 P1-1 / P2-4）：文案、图标、顺序、终态只在 src/statuses.js 定义一次，
+// 其它模块必须转发 / 引用同一对象；这里锁死「没有人再手写第二份字典」。
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { BOARD_STATUS_ORDER, BOARD_STATUS_LABEL } from '../src/allboards.js';
-import { DASH_ORDER, DASH_LABELS } from '../src/dashboard.js';
+import {
+  STATUS_KEYS, STATUS_LABEL, STATUS_ICON, TERMINAL_STATUS, statusLabel, isTerminal,
+  BOARD_STATUS_ORDER, DASH_ORDER, BRIEF_STATUS_ORDER, REPORT_STATUS_ORDER,
+  REPLAY_STATUS_ORDER, TABLE_STATUS_ORDER, SEARCH_STATUS, AIBRIEF_STATUS_ORDER,
+} from '../src/statuses.js';
+import { BOARD_STATUS_LABEL } from '../src/allboards.js';
+import { DASH_LABELS } from '../src/dashboard.js';
 import { STATUS_TEXT } from '../src/task-actions.js';
-import { STATUS_LABEL as REPLAY_STATUS_LABEL } from '../src/replay.js';
+import { REPLAY_STATUS_LABEL } from '../src/replay.js';
 import { buildMarkdown, buildHtmlReport } from '../src/export.js';
 
 const read = p => fs.readFileSync(new URL(p, import.meta.url), 'utf8');
@@ -27,21 +33,47 @@ test('样式两套主题都定义了全部状态色令牌与 .st-<key> 类', () 
   assert.ok(css.includes('.obar i.cancelled{background:var(--st-cancelled)}'));
 });
 
-test('前端各状态表都包含 cancelled 且文案一致', () => {
-  const block = main.match(/const STATUS = \{([\s\S]*?)\};/);
-  assert.ok(block, '找不到 main.js STATUS 表');
-  const map = {};
-  for (const m of block[1].matchAll(/(\w+): \['([^']+)'/g)) map[m[1]] = m[2];
-  assert.equal(map.cancelled, '已取消');
-  assert.equal(STATUS_TEXT.cancelled, '已取消');
-  assert.equal(map.archived, '已归档');
-  assert.equal(DASH_LABELS.cancelled, '已取消');
-  assert.equal(BOARD_STATUS_LABEL.cancelled, '已取消');
-  assert.equal(REPLAY_STATUS_LABEL.cancelled, '已取消');
-  for (const [name, order] of [['DASH_ORDER', DASH_ORDER], ['BOARD_STATUS_ORDER', BOARD_STATUS_ORDER]]) {
-    assert.ok(order.includes('cancelled'), `${name} 缺 cancelled`);
+test('状态字典单一源：文案 / 图标 / 终态覆盖全部状态，cancelled 齐全', () => {
+  assert.deepEqual([...STATUS_KEYS].sort(), [...ALL].sort());
+  for (const k of ALL) {
+    assert.equal(typeof STATUS_LABEL[k], 'string', `缺文案 ${k}`);
+    assert.equal(typeof STATUS_ICON[k], 'string', `缺图标 ${k}`);
   }
-  assert.ok(main.includes("'done', 'cancelled', 'running'"), '顶栏 chip / 进度条顺序缺 cancelled');
+  assert.equal(STATUS_LABEL.cancelled, '已取消');
+  assert.equal(STATUS_LABEL.archived, '已归档');
+  assert.deepEqual([...TERMINAL_STATUS].sort(), ['archived', 'cancelled', 'done']);
+  assert.equal(isTerminal('cancelled'), true);
+  assert.equal(isTerminal('running'), false);
+  assert.equal(statusLabel('running'), '执行中');
+  assert.equal(statusLabel('unknown-x'), 'unknown-x');
+  assert.equal(statusLabel(null), '');
+});
+
+test('各模块导出的状态表都是同一份对象（转发，不是抄写）', () => {
+  assert.equal(STATUS_TEXT, STATUS_LABEL, 'task-actions STATUS_TEXT 应转发 statuses.js');
+  assert.equal(DASH_LABELS, STATUS_LABEL, 'dashboard DASH_LABELS 应转发 statuses.js');
+  assert.equal(BOARD_STATUS_LABEL, STATUS_LABEL, 'allboards BOARD_STATUS_LABEL 应转发 statuses.js');
+  assert.equal(REPLAY_STATUS_LABEL, STATUS_LABEL, 'replay REPLAY_STATUS_LABEL 应转发 statuses.js');
+  for (const [name, order] of [
+    ['BOARD_STATUS_ORDER', BOARD_STATUS_ORDER], ['DASH_ORDER', DASH_ORDER],
+    ['BRIEF_STATUS_ORDER', BRIEF_STATUS_ORDER], ['REPORT_STATUS_ORDER', REPORT_STATUS_ORDER],
+    ['REPLAY_STATUS_ORDER', REPLAY_STATUS_ORDER], ['TABLE_STATUS_ORDER', TABLE_STATUS_ORDER],
+    ['SEARCH_STATUS', SEARCH_STATUS], ['AIBRIEF_STATUS_ORDER', AIBRIEF_STATUS_ORDER],
+  ]) {
+    assert.ok(order.includes('cancelled'), `${name} 缺 cancelled`);
+    assert.ok(order.includes('running'), `${name} 缺 running`);
+  }
+  assert.ok(BOARD_STATUS_ORDER.every(k => ALL.includes(k)), 'BOARD_STATUS_ORDER 出现未知状态');
+  assert.ok(DASH_ORDER.every(k => ALL.includes(k)), 'DASH_ORDER 出现未知状态');
+});
+
+test('所有视图模块都从 statuses.js 取状态字典（接线检查）', () => {
+  const consumers = ['main.js', 'allboards.js', 'brief.js', 'dashboard.js', 'export.js', 'replay.js', 'tables.js', 'task-actions.js', 'aibrief.js', 'searchops.js'];
+  for (const f of consumers) {
+    const src = read('../src/' + f);
+    assert.ok(/from '\.\/statuses\.js'/.test(src), `${f} 应从 statuses.js 取状态字典`);
+  }
+  assert.ok(!/const STATUS = \{\s*triage:/.test(main), 'main.js 不应再手写 STATUS 字典');
 });
 
 test('导出 Markdown / HTML 报告把 cancelled 当正常状态归类', () => {
