@@ -1,5 +1,23 @@
-/* 设置页可单测的纯逻辑：开机自启控件状态、「关于」版本行（复评 P2-4 拆分、P2-7 构建号）。
+/* 设置页可单测的纯逻辑：
+ * - 开机自启控件状态、设置弹窗页签路由（复评 P2-4 拆分）；
+ * - 「关于」版本行（P2-7 构建号）；
+ * - 远端只读时哪些设置区不可用（P2-5：行为断言代替源码字符串断言）。
  * 不碰 DOM / invoke / storage；取数与绘制留在 main.js。 */
+import { normalizeSettingsTab } from './shell.js';
+
+/** 只在本机模式可用的设置区判定：运行模式或连接模式任一边是远端即挡住。 */
+export function localOnlySection(mode, connMode) {
+  return mode !== 'remote' && connMode !== 'remote';
+}
+
+/** 设置弹窗页签落点：远端模式下通知 / 简报 / 审计 / 高级一律退回「连接」；未知页签也回 conn。 */
+export function resolveSettingsTab(tab, { mode = '', connMode = '' } = {}) {
+  let t = normalizeSettingsTab(tab);
+  if ((t === 'notify' || t === 'brief' || t === 'audit' || t === 'advanced') && !localOnlySection(mode, connMode)) {
+    t = 'conn';
+  }
+  return t;
+}
 
 /** 开机自启控件状态：{ checked, disabled, note }（extra = 操作后的附加说明，如「已开启」）。 */
 export function autostartView(st, extra) {

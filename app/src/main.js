@@ -21,7 +21,8 @@ import { collapseChain as foldChain, aggExpandIds } from './fold.js';
 import { bigBoardAgg, chunkList, EVENT_BATCH } from './perf.js';
 import { EV_PAGE, newEventState, syncEvents, mergeOlderPage, olderCursor, evFooter } from './drawer-events.js';
 import { IB_KINDS, ibScopedItems, ibFilterItems, ibCounts, ibItemHtml, ibPendingHtml } from './inbox-view.js';
-import { autostartView, versionLine } from './settings-view.js';
+import { autostartView, versionLine, localOnlySection, resolveSettingsTab } from './settings-view.js';
+import { projectMatch, projectFieldLabel } from './project-pick.js';
 import { proposalPrompt, parseProposal, PROPOSAL_REQ_MAX } from './proposal.js';
 import { VIEWS_KEY, WATCH_KEY, parseViews, cleanView, viewSummary, watchKey, parseWatch, cleanWatch, flattenRows, searchRows, upsertWatch, removeWatch } from './views.js';
 import { buildTimeline, barPct } from './timeline.js';
@@ -3539,11 +3540,6 @@ function setNewMode(m) {
   else if (isR) setTimeout(() => { const t = $('#newReqText'); if (t) t.focus(); }, 40);
   else setTimeout(() => { const t = $('#newTaskTitle'); if (t) t.focus(); }, 40);
 }
-function projectMatch(text) {
-  const t = (text || '').trim().toLowerCase();
-  if (!t) return null;
-  return (projects || []).find(p => (p.id || '').toLowerCase() === t || (p.slug || '').trim().toLowerCase() === t || (p.name || '').trim().toLowerCase() === t) || null;
-}
 function fillProjectList() {
   const dl = $('#newTaskProjectList');
   if (dl) dl.innerHTML = (projects || []).map(p => '<option value="' + esc(p.name || p.slug || p.id) + '"></option>').join('');
@@ -3554,15 +3550,14 @@ function updateAgentCtx() {
   const a = selA ? selA.value : '';
   const roster = selA ? [...selA.options].map(o => o.value).filter(Boolean) : [];
   const raw = (($('#newTaskProject') || {}).value || '').trim();
-  const m = raw ? projectMatch(raw) : null;
-  const pLabel = raw ? (m ? (m.name || m.slug || m.id) : raw + '（新项目，提交时新建）') : '不关联';
+  const pLabel = projectFieldLabel(raw, projects);
   ctx.textContent = '指令里点名的负责人 / 项目优先；没点名就用下面选的：负责人 ' + (a || '不指派') + ' · 项目 ' + pLabel + '。可选负责人：' + roster.join('、');
 }
 async function resolveProjectInput() {
   const inp = $('#newTaskProject');
   const raw = (inp && inp.value || '').trim();
   if (!raw) return { id: null, created: false, name: '', slug: '' };
-  const m = projectMatch(raw);
+  const m = projectMatch(raw, projects);
   if (m) return { id: m.id, created: false, name: m.name || m.slug || m.id, slug: m.slug || '' };
   const r = await invoke('ensure_project', { board: st.board, name: raw });
   if (r && r.id && !(projects || []).some(p => p.id === r.id)) {
@@ -3826,7 +3821,7 @@ async function generateProposal(feedback) {
   const model = k > 0 ? val.slice(k + 1) : null;
   const roster = [...$('#newTaskAssignee').options].map(o => o.value).filter(Boolean);
   const projRaw = (($('#newTaskProject') || {}).value || '').trim();
-  const pm = projRaw ? projectMatch(projRaw) : null;
+  const pm = projRaw ? projectMatch(projRaw, projects) : null;
   const prompt = proposalPrompt({ req: reqText, prev: REQ.prev, assignees: roster, board: st.board, project: pm ? (pm.name || pm.slug || pm.id) : projRaw });
   REQ.busy = true;
   const b1 = $('#newReqGen'), b2 = $('#newReqAgain');
@@ -4105,7 +4100,7 @@ async function saveConn() {
 /* ---------- 设置 · 通知（告警外发 webhook） ---------- */
 let settingsTab = 'conn';
 /* 只有「当前已保存的是本机模式」且「草稿没切到远程」才显示通知区（后端 notify_set/notify_test/notify_send 都有本机模式守卫） */
-function notifySectionAllowed() { return CUR_MODE !== 'remote' && connMode !== 'remote'; }
+function notifySectionAllowed() { return localOnlySection(CUR_MODE, connMode); }
 function ntMsg(text, ok) {
   const el = $('#ntMsg'); if (!el) return;
   if (!text) { el.hidden = true; el.className = 'testres'; el.textContent = ''; return; }
@@ -4239,11 +4234,7 @@ async function testNotify() {
   finally { btn.disabled = false; }
 }
 function setSettingsTab(tab) {
-  tab = normalizeSettingsTab(tab);
-  if (tab === 'notify' && !notifySectionAllowed()) tab = 'conn';
-  if (tab === 'brief' && !briefSectionAllowed()) tab = 'conn';
-  if (tab === 'audit' && !notifySectionAllowed()) tab = 'conn';
-  if (tab === 'advanced' && (CUR_MODE === 'remote' || connMode === 'remote')) tab = 'conn';
+  tab = resolveSettingsTab(tab, { mode: CUR_MODE, connMode });
   settingsTab = tab;
   document.querySelectorAll('#connModal .stab').forEach(b => {
     const on = b.dataset.stab === tab;
@@ -4314,7 +4305,7 @@ let BRIEF_LAST = parseBriefLast(localStorage.getItem(BRIEF_LAST_KEY));
 let BRIEF_HIST = [];
 try { BRIEF_HIST = parseBriefHist(localStorage.getItem(BRIEF_HIST_KEY)); } catch (e) { BRIEF_HIST = []; }
 let briefBusy = false, briefLastMinute = -1;
-function briefSectionAllowed() { return CUR_MODE !== 'remote' && connMode !== 'remote'; }
+function briefSectionAllowed() { return localOnlySection(CUR_MODE, connMode); }
 function syncBriefVisibility() {
   const show = briefSectionAllowed();
   const stab = $('#stabBrief'); if (stab) stab.style.display = show ? '' : 'none';

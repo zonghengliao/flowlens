@@ -680,8 +680,8 @@ test('新建任务：负责人/项目选择保留为默认；指令优先；项�
   assert.ok(html.includes('<input id="newTaskProject" list="newTaskProjectList"'));
   assert.ok(html.includes('<datalist id="newTaskProjectList"></datalist>'));
   assert.ok(html.includes('id="newAgentCtx" hidden'));
-  // 前端：输入框文字先匹配已有项目，否则 ensure_project 新建
-  assert.ok(js.includes('function projectMatch'));
+  // 前端：输入框文字先匹配已有项目（纯匹配在 project-pick.js，行为单测见 project-pick.test.mjs），否则 ensure_project 新建
+  assert.ok(js.includes("from './project-pick.js'") && js.includes('projectFieldLabel(raw, projects)'), '项目输入匹配走 project-pick.js 纯函数');
   assert.ok(js.includes('async function resolveProjectInput'));
   assert.ok(js.includes("invoke('ensure_project', { board: st.board, name: raw })"));
   assert.ok(js.includes("invoke('agent_create_task', { board: st.board, instruction, model, provider, assignees, projects: projectsRef, defaultAssignee, defaultProject: rp.id || null })"));
@@ -983,7 +983,6 @@ test('回归：刷新频率控制接线（fl.poll / 统一调度器 / 顶栏刷�
   const js = fs.readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
   const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
   const css = fs.readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
-  const poll = fs.readFileSync(new URL('../src/poll.js', import.meta.url), 'utf8');
   assert.ok(js.includes("from './poll.js'"), 'main.js 引入 poll.js（纯函数 + 调度器）');
   assert.ok(js.includes('pollMs: DEFAULT_POLL_MS'), 'st.pollMs 默认保持原间隔 1.5s');
   assert.ok(js.includes('localStorage.getItem(POLL_KEY)'), '启动时从本机 fl.poll 读刷新间隔');
@@ -1006,7 +1005,6 @@ test('回归：刷新频率控制接线（fl.poll / 统一调度器 / 顶栏刷�
   assert.ok(html.includes('id="pollBtn"') && html.includes('id="pollTxt"'), '顶栏有刷新频率按钮');
   assert.ok(html.includes('id="refreshBtn"'), '顶栏有「立即刷新」按钮（⟳）');
   assert.ok(html.includes('fl.poll'), '帮助 / title 里点明存本机 fl.poll');
-  assert.ok(poll.includes('刷新已暂停'), '暂停文案在 poll.js（按钮文字「刷新已暂停」）');
   assert.ok(css.includes('.topbar .pollbtn.paused') && css.includes('body.poll-paused .upd i'), '暂停态有可见样式（按钮 + 顶栏同步点）');
 });
 
@@ -1018,8 +1016,6 @@ test('回归：每日 / 每周简报接线（fl.brief / fl.brief.last / 落盘 +
   const brief = fs.readFileSync(new URL('../src/brief.js', import.meta.url), 'utf8');
   // 纯函数模块
   assert.ok(js.includes("from './brief.js'"), 'main.js 引入 brief.js');
-  assert.ok(brief.includes('export function buildBrief('), 'brief.js 导出 buildBrief');
-  assert.ok(brief.includes("BRIEF_KEY = 'fl.brief'") && brief.includes("BRIEF_LAST_KEY = 'fl.brief.last'"), 'localStorage 键 fl.brief / fl.brief.last');
   assert.ok(!/https?:\/\//.test(brief), '简报配置里没有任何 webhook 地址（推送复用 notify_send 的 Rust 侧配置）');
   // 设置弹窗「简报」区
   assert.ok(html.includes('data-stab="brief"') && html.includes('id="stabBrief"'), '设置弹窗有「简报」tab');
@@ -1036,7 +1032,7 @@ test('回归：每日 / 每周简报接线（fl.brief / fl.brief.last / 落盘 +
   assert.ok(js.includes('isBriefDue(BRIEF, nowMs, BRIEF_LAST)'), '定时检查走 isBriefDue 纯函数');
   assert.ok(js.includes('maybeAutoBrief()'), '轮询 tick 里每分钟检查');
   assert.ok(js.includes("invoke('save_text_export', { text: md, fileName })"), '落盘复用现有 save_text_export（fileName 走文件名）');
-  assert.ok(js.includes('briefFileName(nowMs)') && brief.includes("'FlowLens-简报-'"), '文件名 FlowLens-简报-YYYYMMDD.md');
+  assert.ok(js.includes('briefFileName(nowMs)'), '文件名走 briefFileName（格式行为见 brief.test.mjs）');
   assert.ok(js.includes("invoke('notify_send', { title: BRIEF_TITLE, text: briefPushText(md) })"), '勾选推送时复用 notify_send（截 3000 字符）');
   assert.ok(js.includes("$('#bfNow').addEventListener('click'"), '「立即生成简报」按钮接线');
   assert.ok(js.includes("$('#bfSave').addEventListener('click', saveBriefCfg)"), '保存按钮接线');
@@ -1045,7 +1041,7 @@ test('回归：每日 / 每周简报接线（fl.brief / fl.brief.last / 落盘 +
   assert.ok(js.includes('e.key === BRIEF_KEY') && js.includes('e.key === BRIEF_LAST_KEY'), 'storage 事件跨窗同步简报设置与记录');
   // 远程模式只读：整块隐藏 + 链路拒绝
   assert.ok(js.includes('function briefSectionAllowed()'), '有本机模式判定');
-  assert.ok(js.includes("if (tab === 'brief' && !briefSectionAllowed()) tab = 'conn'"), 'setSettingsTab 挡住远程模式进入简报 tab');
+  assert.ok(js.includes('resolveSettingsTab(tab, { mode: CUR_MODE, connMode })'), 'setSettingsTab 用纯函数路由挡住远程模式进入简报 tab（行为见 settings-view.test.mjs）');
   assert.ok(js.includes("if (stab) stab.style.display = show ? '' : 'none'"), '远程模式隐藏「简报」tab');
   assert.ok(js.includes('远程模式不支持生成简报'), '远程模式生成简报直接拒绝');
   assert.ok(js.includes('syncBriefVisibility()'), 'syncConnMode 时同步简报区可见性');
