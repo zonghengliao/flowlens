@@ -352,69 +352,12 @@ function openAlerts() {
 }
 function closeAlerts(stay) { const m = $('#alertMask'); if (m) m.hidden = true; if (!stay) backFromPage('activity'); }
 
-/* ---------- 项目总览（跨项目，已并入指挥中心「项目总览」范围；弹窗保留兼容） ---------- */
-let portLoading = false;
-function closePortfolio() { const m = $('#portMask'); if (m) m.hidden = true; }
+/* ---------- 项目总览（跨项目）：已并入指挥中心「项目总览」范围（O 键 / 项目菜单入口） ---------- */
 async function openPortfolio() {
   closeMenu();
   cmdScope = 'portfolio';
   if (currentPage === 'command') renderCommandCenter();
   else navigate('command', { scope: 'portfolio' });
-}
-async function loadPortfolio() {
-  if (portLoading) return;
-  portLoading = true;
-  const body = $('#portBody');
-  body.innerHTML = '<div class="iempty">正在读取 ' + projects.length + ' 个项目…</div>';
-  try {
-    const rows = await Promise.all(projects.map(async p => {
-      try { return { p, d: await invoke('get_flow', { board: st.board, project: p.id }) }; }
-      catch (e) { return { p, err: String(e && e.message ? e.message : e) }; }
-    }));
-    let tot = 0, sumDone = 0, sumRun = 0, sumBlk = 0, sumRev = 0, fail = 0;
-    for (const r of rows) {
-      if (r.err) { fail++; continue; }
-      for (const n of (r.d.nodes || [])) {
-        if (n.boundary || n.status === 'archived') continue;
-        tot++;
-        if (n.status === 'done') sumDone++;
-        else if (n.status === 'running') sumRun++;
-        else if (n.status === 'blocked') sumBlk++;
-        else if (n.status === 'review') sumRev++;
-      }
-    }
-    body.innerHTML = '<div class="psum"><b>合计</b> 完成 ' + sumDone + '/' + tot + '（' + Math.round(tot ? sumDone / tot * 100 : 0) + '%） · 执行中 ' + sumRun + ' · 阻塞 ' + sumBlk + ' · 待审 ' + sumRev + (fail ? ' · 读取失败 ' + fail + ' 个项目' : '') + '</div>' +
-      rows.map(({ p, d, err }) => {
-      if (err) return '<div class="prow"><div class="pname"><b>' + esc(p.name) + '</b><span>' + esc(p.slug || p.id) + '</span></div><span class="perr">读取失败：' + esc(err) + '</span></div>';
-      const ns = (d.nodes || []).filter(n => !n.boundary);
-      const c = {};
-      for (const n of ns) c[n.status] = (c[n.status] || 0) + 1;
-      const arch = c.archived || 0;
-      const total = ns.length - arch;
-      const done = c.done || 0, run = c.running || 0, blk = c.blocked || 0, rev = c.review || 0;
-      const pend = (c.ready || 0) + (c.todo || 0) + (c.scheduled || 0) + (c.triage || 0);
-      const pct = v => (total ? (v / total * 100) : 0).toFixed(1) + '%';
-      const segs = ['done', 'cancelled', 'running', 'blocked', 'review', 'ready', 'todo', 'scheduled', 'triage'].filter(k => c[k]).map(k => '<i class="' + k + '" style="width:' + pct(c[k]) + '"></i>').join('');
-      const tags = [];
-      if (run) tags.push(run + ' 执行中');
-      if (blk) tags.push(blk + ' 阻塞');
-      if (rev) tags.push(rev + ' 待审');
-      if (pend) tags.push(pend + ' 待办');
-      const cur = p.id === st.project;
-      return '<button class="prow' + (cur ? ' cur' : '') + '" data-pid="' + esc(p.id) + '">' +
-        '<div class="pname"><b>' + esc(p.name) + '</b><span>' + esc(p.slug || p.id) + '</span></div>' +
-        '<div class="pprog"><div class="obar">' + segs + '</div><span class="pmeta">' + done + '/' + total + ' · ' + Math.round(total ? done / total * 100 : 0) + '%</span></div>' +
-        '<span class="pmeta">' + esc(tags.join(' · ') || '—') + '</span>' +
-        (cur ? '<span class="ptag">当前</span>' : '') + '</button>';
-    }).join('') || '<div class="iempty">这个看板下没有注册项目</div>';
-    $$('#portBody .prow[data-pid]').forEach(b => b.addEventListener('click', () => {
-      const id = b.dataset.pid;
-      closePortfolio();
-      if (id !== st.project) switchProject(id);
-    }));
-  } catch (e) {
-    body.innerHTML = '<div class="iempty">读取失败：' + esc(String(e && e.message ? e.message : e)) + '</div>';
-  } finally { portLoading = false; }
 }
 
 const nowS = () => Date.now() / 1000;
@@ -2564,9 +2507,6 @@ function bind() {
     const tog = e.target.closest('[data-tog]');
     if (tog) { RULES = RULES.map(r => r.id === tog.dataset.tog ? { ...r, enabled: !r.enabled } : r); saveRules(); renderRules(); }
   });
-  $('#portX').addEventListener('click', closePortfolio);
-  $('#portReload').addEventListener('click', loadPortfolio);
-  $('#portMask').addEventListener('pointerdown', e => { if (e.target === $('#portMask')) closePortfolio(); });
   updateBell();
   const tv = $('#tableview');
   if (tv) tv.addEventListener('click', e => {
@@ -2889,7 +2829,6 @@ function bind() {
       else if (!$('#connMask').hidden && currentPage === 'settings') closeConn();
       else if (!$('#gsMask').hidden) closeGlobalSearch();
       else if (!$('#watchMask').hidden) closeWatch();
-      else if (!$('#portMask').hidden) closePortfolio();
       else if ($('#filterPop') && !$('#filterPop').hidden) closeFilterPop();
       else if (menuEl) closeMenu();
       else if (RP.on && currentPage === 'tasks') exitReplay();

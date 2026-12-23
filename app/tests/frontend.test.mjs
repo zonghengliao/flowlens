@@ -1148,3 +1148,19 @@ test('任务页工具条：两行分组 + 窄屏自动换行（所有按钮保�
   assert.ok(css.includes('.taskbar .fb-row{') && css.includes('flex-wrap:wrap') && css.includes('.taskbar .fb-query{'), '任务页工具条窄屏应自动换行而不是裁切');
   assert.ok(css.includes('.taskbar .qtip{') && css.includes('.taskbar [hidden]{display:none!important}'), '搜索提示与 hidden 控件应有明确隐藏/定位规则');
 });
+
+test('跨看板项目总览已无遗留弹层：O 键 / 菜单仍进指挥中心「项目总览」范围（死代码清理回归）', () => {
+  const fs = require('node:fs');
+  const read = p => fs.readFileSync(new URL(p, import.meta.url), 'utf8');
+  const html = read('../index.html');
+  const js = read('../src/main.js');
+  const css = read('../src/styles.css');
+  for (const dead of ['portMask', 'portBody', 'portReload', 'portX', 'portSub']) {
+    assert.ok(!html.includes(dead) && !js.includes(dead), '遗留弹层应彻底移除：仍有 ' + dead + ' 引用');
+  }
+  assert.ok(!js.includes('loadPortfolio') && !js.includes('closePortfolio'), '旧弹层加载/关闭函数应已删除');
+  assert.ok(!css.includes('.modal.port{') && !css.includes('.psum{') && !css.includes('.pprog{'), '旧弹层样式应已清理');
+  assert.ok(js.includes("else if (e.key === 'o' || e.key === 'O') { openPortfolio(); }"), 'O 键仍打开跨看板总览');
+  const fn = js.slice(js.indexOf('async function openPortfolio()'));
+  assert.ok(fn.includes("cmdScope = 'portfolio'") && fn.includes("navigate('command', { scope: 'portfolio' })"), 'openPortfolio 应路由到指挥中心「项目总览」范围而不是弹窗');
+});

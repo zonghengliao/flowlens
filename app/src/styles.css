@@ -587,7 +587,6 @@ input:focus-visible{outline:none}
 .alertbtn b{display:inline-flex;align-items:center;justify-content:center;min-width:16px;height:16px;padding:0 4px;border-radius:8px;background:var(--st-blocked);color:#fff;font:700 10px var(--mono)}
 .alertbtn b[hidden]{display:none}
 .modal.alerts{width:min(560px,calc(100vw - 32px))}
-.modal.port{width:min(640px,calc(100vw - 32px))}
 .modal.alerts .mb{max-height:56vh;overflow:auto;padding:4px 10px 10px}
 .aset{display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:10px 18px 8px;border-bottom:1px solid var(--border);font-size:11.5px;color:var(--text-2)}
 .acheck{display:inline-flex;align-items:center;gap:6px;cursor:pointer;user-select:none}
@@ -605,20 +604,7 @@ input:focus-visible{outline:none}
 .arow>div{min-width:0;flex:1}
 .atxt{font-size:12px;line-height:1.45;color:var(--text);word-break:break-word}
 .ameta{font-size:10.5px;color:var(--text-3);margin-top:2px}
-.modal.port .mb{max-height:60vh;overflow:auto;padding:8px}
 .phdr{display:flex;align-items:center;gap:8px}
-.prow{display:flex;align-items:center;gap:10px;width:100%;padding:11px 12px;border:1px solid transparent;border-radius:10px;background:transparent;color:var(--text);cursor:pointer;text-align:left}
-.prow:hover{background:var(--subtle);border-color:var(--border)}
-.prow.cur{background:var(--subtle)}
-.pname{min-width:0;flex:1}
-.pname b{display:block;font-size:12.5px;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.pname span{font:10.5px var(--mono);color:var(--text-3)}
-.pprog{display:flex;align-items:center;gap:8px;width:180px;flex:none}
-.pprog .obar{flex:1;min-width:60px}
-.pmeta{font:10.5px var(--mono);color:var(--text-2);white-space:nowrap}
-.ptag{font-size:10px;padding:1px 6px;border-radius:6px;background:var(--st-running-bg,var(--subtle-2));color:var(--accent);flex:none}
-.perr{font-size:11px;color:var(--st-blocked-ink)}
-@media (max-width:560px){.pprog{width:110px}.pmeta{display:none}}
 
 .alertbtn.hasunread{border-color:color-mix(in srgb,var(--accent) 55%,var(--border));color:var(--accent)}
 
@@ -693,8 +679,6 @@ input:focus-visible{outline:none}
 .lbtn.on{color:var(--brand);border-color:var(--brand);background:color-mix(in srgb,var(--brand) 10%,var(--panel));font-weight:650}
 .lbtn.link{background:var(--panel)}
 .lbtn.link::before{content:'↗ ';color:var(--text-3)}
-.psum{margin:0 0 8px;padding:6px 9px;border:1px solid var(--border);border-radius:7px;background:var(--subtle);font-size:11.5px;color:var(--text-2)}
-.psum b{color:var(--text);margin-right:3px}
 
 /* ---------- 抽屉底部「操作」区（任务轻操作，仅本机模式显示） ---------- */
 .dfoot{flex:none;border-top:1px solid var(--border);background:var(--panel);padding:9px 14px 11px;max-height:64%;overflow:auto}
