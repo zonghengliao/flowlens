@@ -377,12 +377,16 @@ mod tests {
     fn write_status_and_remove_in_temp_dir() {
         let dir = tmp("basic");
         let path = dir.join(PLIST_NAME);
+        // 启动目标必须真实存在（跨平台：不写死 /usr/bin/open，Windows 上不存在）
+        let target = dir.join("FlowLens");
+        std::fs::write(&target, "").unwrap();
+        let program = target.to_string_lossy().to_string();
         let before = status_at(&path, true, String::new(), false);
         assert!(!before.enabled);
         let st = set_with(
             &path,
             true,
-            "/usr/bin/open",
+            &program,
             &[
                 "-g".into(),
                 "-a".into(),
@@ -395,7 +399,7 @@ mod tests {
         assert!(path.exists());
         let after = status_at(&path, true, String::new(), false);
         assert!(after.enabled);
-        let off = set_with(&path, false, "/usr/bin/open", &[], false).unwrap();
+        let off = set_with(&path, false, &program, &[], false).unwrap();
         assert!(!off.enabled);
         assert!(!path.exists());
         let unsupported = status_at(Path::new(""), false, "no".into(), false);
@@ -429,16 +433,19 @@ mod tests {
         let dir = tmp("legacy");
         let path = dir.join(PLIST_NAME);
         let legacy = dir.join(LEGACY_PLIST_NAME);
-        let old_xml = plist_xml("/usr/bin/open", &[]).replace(LABEL, LEGACY_LABEL);
+        let target = dir.join("FlowLens");
+        std::fs::write(&target, "").unwrap();
+        let program = target.to_string_lossy().to_string();
+        let old_xml = plist_xml(&program, &[]).replace(LABEL, LEGACY_LABEL);
         std::fs::write(&legacy, old_xml).unwrap();
         let st = status_at(&path, true, String::new(), false);
         assert!(!st.enabled);
         assert!(st.note.contains(LEGACY_PLIST_NAME), "{}", st.note);
-        let on = set_with(&path, true, "/usr/bin/open", &[], false).unwrap();
+        let on = set_with(&path, true, &program, &[], false).unwrap();
         assert!(on.enabled);
         assert!(!legacy.exists(), "启用后应清理旧版登录项");
         std::fs::write(&legacy, "x").unwrap();
-        let off = set_with(&path, false, "/usr/bin/open", &[], false).unwrap();
+        let off = set_with(&path, false, &program, &[], false).unwrap();
         assert!(!off.enabled);
         assert!(!path.exists() && !legacy.exists(), "关闭后两份都应移除");
         let _ = std::fs::remove_dir_all(&dir);

@@ -61,24 +61,29 @@ fn to_val<T: serde::Serialize>(x: &T) -> Result<Value, String> {
 }
 
 /// 写路径 e2e 双保险：必须显式 FLOWLENS_E2E_WRITE=1，且 FLOWLENS_HOME 指向临时目录（不能是真实 ~/.hermes）。
-fn e2e_write_allowed() -> bool {
-    if std::env::var("FLOWLENS_E2E_WRITE")
-        .map(|s| s == "1")
-        .unwrap_or(false)
-    {
+/// 纯函数，便于单测锁死「开关必须为 1 才放行」的方向。
+fn write_allowed(
+    flag: Option<&str>,
+    flowlens_home: Option<&str>,
+    real_hermes: &std::path::Path,
+) -> bool {
+    if flag != Some("1") {
         return false;
     }
-    let Ok(home) = std::env::var("FLOWLENS_HOME") else {
+    let Some(home) = flowlens_home.filter(|s| !s.trim().is_empty()) else {
         return false;
     };
-    let home = std::path::PathBuf::from(&home);
-    if home.as_os_str().is_empty() {
-        return false;
-    }
-    let real = std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".hermes");
-    let h = std::fs::canonicalize(&home).unwrap_or(home.clone());
-    let r = std::fs::canonicalize(&real).unwrap_or(real);
+    let home = std::path::PathBuf::from(home);
+    let h = std::fs::canonicalize(&home).unwrap_or(home);
+    let r = std::fs::canonicalize(real_hermes).unwrap_or_else(|_| real_hermes.to_path_buf());
     h != r && !h.starts_with(&r)
+}
+
+fn e2e_write_allowed() -> bool {
+    let flag = std::env::var("FLOWLENS_E2E_WRITE").ok();
+    let home = std::env::var("FLOWLENS_HOME").ok();
+    let real = std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".hermes");
+    write_allowed(flag.as_deref(), home.as_deref(), &real)
 }
 
 fn dispatch(cmd: &str, a: &Value) -> Result<Value, String> {
@@ -320,5 +325,33 @@ fn main() {
         };
         let _ = writeln!(out, "{}", resp);
         let _ = out.flush();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::write_allowed;
+    use std::path::Path;
+
+    #[test]
+    fn write_allowed_requires_flag_and_sandbox_home() {
+        let real = Path::new("/home/u/.hermes");
+        let tmp = std::env::temp_dir().join("flowlens-write-allowed-probe");
+        let tmp_s = tmp.to_string_lossy().to_string();
+        // 开关必须是显式 "1"
+        assert!(!write_allowed(None, Some(&tmp_s), real));
+        assert!(!write_allowed(Some("0"), Some(&tmp_s), real));
+        assert!(!write_allowed(Some("true"), Some(&tmp_s), real));
+        // 必须指到临时 home，且不能是真实 ~/.hermes 或其子目录
+        assert!(!write_allowed(Some("1"), None, real));
+        assert!(!write_allowed(Some("1"), Some(""), real));
+        assert!(!write_allowed(Some("1"), Some("/home/u/.hermes"), real));
+        assert!(!write_allowed(
+            Some("1"),
+            Some("/home/u/.hermes/kanban"),
+            real
+        ));
+        // 双条件齐备才放行
+        assert!(write_allowed(Some("1"), Some(&tmp_s), real));
     }
 }
