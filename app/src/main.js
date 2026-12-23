@@ -22,6 +22,7 @@ import { bigBoardAgg, chunkList, EVENT_BATCH } from './perf.js';
 import { EV_PAGE, newEventState, syncEvents, mergeOlderPage, olderCursor, evFooter } from './drawer-events.js';
 import { IB_KINDS, ibScopedItems, ibFilterItems, ibCounts, ibItemHtml, ibPendingHtml } from './inbox-view.js';
 import { autostartView, versionLine, localOnlySection, resolveSettingsTab } from './settings-view.js';
+import { harnessListHtml, hStateText, hStateCls, auditRowsHtml, briefHistHtml } from './settings-panes.js';
 import { projectMatch, projectFieldLabel } from './project-pick.js';
 import { proposalPrompt, parseProposal, PROPOSAL_REQ_MAX } from './proposal.js';
 import { VIEWS_KEY, WATCH_KEY, parseViews, cleanView, viewSummary, watchKey, parseWatch, cleanWatch, flattenRows, searchRows, upsertWatch, removeWatch } from './views.js';
@@ -61,7 +62,7 @@ import { sigCopyText } from './errorsig.js';
 import { buildTimeline as buildReplayTimeline, replayRange, snapshotAt, recentAt, replaySummary, nextSpeed, fmtClock as fmtReplayClock, tToPos, posToT, blockedEdges as replayBlockedEdges } from './replay.js';
 import { QUERY_TARGETS, queryTemplates, queryTemplate, querySummary, queryErrorText, queryCsv, queryCsvName, queryHint, queryColKind, queryHistAdd } from './query.js';
 import { parseSearch, matchSearch, searchSummary, searchSuggest } from './searchops.js';
-import { auditSummary, auditRow, auditCsv, auditCsvName } from './audit.js';
+import { auditSummary, auditCsv, auditCsvName } from './audit.js';
 import { parseHits, appendHits, hitRuleLabel, repushText, HITS_KEY } from './rulehist.js';
 import { BRIEF_HIST_KEY, BRIEF_HIST_MAX, BRIEF_TEXT_MAX, weekCompare, parseBriefHist, pushBriefHist, briefHistText } from './weekcmp.js';
 import { buildUsageBreakdown } from './usageinsight.js';
@@ -4117,15 +4118,7 @@ async function loadAudit() {
   if (!Array.isArray(list)) list = [];
   AUDIT_LIST = list;
   const statEl = $('#auditStat'); if (statEl) statEl.textContent = auditSummary(list);
-  tb.innerHTML = list.slice(0, 50).map(e => {
-    const r = auditRow(e);
-    return '<tr class="' + (r.ok ? '' : 'bad') + '">'
-      + '<td class="t">' + esc(r.time) + '</td>'
-      + '<td>' + esc(r.act) + '</td>'
-      + '<td class="tg">' + esc(r.target) + '</td>'
-      + '<td class="r">' + esc(r.result) + '</td>'
-      + '<td class="n" title="' + esc(r.note) + '">' + esc(r.note) + '</td></tr>';
-  }).join('');
+  tb.innerHTML = auditRowsHtml(list, 50);
   const empty = $('#auditEmpty'); if (empty) empty.hidden = list.length > 0;
   const wrap = $('.auditwrap'); if (wrap) wrap.classList.toggle('none', !list.length);
   if (statEl) statEl.title = list.length > 50 ? '表格只显示最近 50 条，导出含全部 ' + list.length + ' 条' : '';
@@ -4337,10 +4330,7 @@ function saveBriefHist() {
 }
 function renderBriefHist() {
   const el = $('#bfHist'); if (!el) return;
-  if (!BRIEF_HIST.length) { el.innerHTML = '<span class="iempty">还没有简报历史（每次生成会记一条，最多 ' + BRIEF_HIST_MAX + ' 条）</span>'; return; }
-  el.innerHTML = '<span>历史</span>' + BRIEF_HIST.map(r => r.text
-    ? '<details class="bhitem"><summary title="' + esc((r.board || '') + ' / ' + (r.project || '') + (r.path ? ' · ' + r.path : '')) + '">' + esc(briefHistText(r)) + '</summary><pre>' + esc(r.text) + '</pre></details>'
-    : '<span class="shitem" title="' + esc((r.board || '') + ' / ' + (r.project || '') + (r.path ? ' · ' + r.path : '')) + '">' + esc(briefHistText(r)) + '</span>').join('');
+  el.innerHTML = briefHistHtml(BRIEF_HIST);
 }
 function briefFormDraft() {
   return {
@@ -4471,15 +4461,6 @@ let hProbeTimer = 0, hProbing = false;
 function adapterOf(id) {
   return hStatus && hStatus.adapters ? hStatus.adapters.find(a => a.id === id) : null;
 }
-function hStateText(a, on) {
-  if (!on) return '未启用';
-  if (!a) return '检测中…';
-  return a.detail || '';
-}
-function hStateCls(a, on) {
-  if (!on) return 'off';
-  return a && a.ok ? 'ok' : 'warn';
-}
 function updateHarnessStatus() {
   if (!hDraft) return;
   const pairs = [['codex', hDraft.codexEnabled], ['deepseek', hDraft.deepseekEnabled], ['local', hDraft.localEnabled], ['hermes', true]];
@@ -4497,34 +4478,8 @@ function updateHarnessStatus() {
 }
 function renderHarness() {
   const list = $('#harnessList');
-  if (!hDraft) { list.innerHTML = '<div class="hempty">正在检测适配器…</div>'; return; }
-  const c = adapterOf('codex'), d = adapterOf('deepseek'), l = adapterOf('local'), hm = adapterOf('hermes');
-  const st = (id, a, on) => '<span class="hst ' + hStateCls(a, on) + '" data-hst="' + id + '">' + esc(hStateText(a, on)) + '</span>';
-  list.innerHTML =
-    '<div class="hcard">' +
-      '<div class="hrow"><label class="hsw"><input type="checkbox" id="hCodexEn"' + (hDraft.codexEnabled ? ' checked' : '') + '><b>Codex / OpenAI</b></label>' +
-      st('codex', c, hDraft.codexEnabled) + '</div>' +
-      '<div class="hdesc">' + esc(c ? c.rules : '') + '</div>' +
-      '<div class="hfield"><span>会话目录</span><input id="hCodexDir" value="' + esc(hDraft.codexDir || '') + '" placeholder="~/.codex/sessions（留空用默认）" spellcheck="false" autocomplete="off"></div>' +
-      '<div class="hpath" title="' + esc(c ? c.path : '') + '">来源：' + esc(c ? c.path : '') + '</div>' +
-    '</div>' +
-    '<div class="hcard">' +
-      '<div class="hrow"><label class="hsw"><input type="checkbox" id="hDeepEn"' + (hDraft.deepseekEnabled ? ' checked' : '') + '><b>DeepSeek</b></label>' +
-      st('deepseek', d, hDraft.deepseekEnabled) + '</div>' +
-      '<div class="hdesc">' + esc(d ? d.rules : '') + '</div>' +
-      '<div class="hfield"><span>模型关键词</span><input id="hDeepKeys" value="' + esc(hDraft.deepseekKeywords || '') + '" placeholder="deepseek（逗号分隔）" spellcheck="false" autocomplete="off"></div>' +
-    '</div>' +
-    '<div class="hcard slim">' +
-      '<div class="hrow"><label class="hsw"><input type="checkbox" id="hLocalEn"' + (hDraft.localEnabled ? ' checked' : '') + '><b>本地模型</b></label>' +
-      st('local', l, hDraft.localEnabled) + '</div>' +
-      '<div class="hdesc">' + esc(l ? l.rules : '') + '</div>' +
-    '</div>' +
-    '<div class="hcard slim">' +
-      '<div class="hrow"><label class="hsw"><input type="checkbox" checked disabled><b>Hermes</b></label>' +
-      st('hermes', hm, true) + '</div>' +
-      '<div class="hdesc">' + esc(hm ? hm.rules : '') + '</div>' +
-    '</div>';
-  bindHarnessInputs();
+  list.innerHTML = harnessListHtml(hDraft, hStatus && hStatus.adapters);
+  if (hDraft) bindHarnessInputs();
 }
 function bindHarnessInputs() {
   const c = $('#hCodexEn'), dk = $('#hDeepEn'), lo = $('#hLocalEn');

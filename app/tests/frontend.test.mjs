@@ -11,6 +11,7 @@ import { parseViews, cleanView, viewSummary, parseWatch, flattenRows, searchRows
 import { computeTrends, makeSnapshot, parseSnapshots, pushSnapshot, snapshotsFor, diffSnapshot, sameMetrics } from '../src/trends.js';
 import { collapseChain, aggExpandIds } from '../src/fold.js';
 import { parseRules, upsertRule, removeRule, matchRules, ruleText, RULES_KEY } from '../src/rules.js';
+import { harnessListHtml } from '../src/settings-panes.js';
 
 const NOW = 1_800_000_000_000;
 const H = 3600_000;
@@ -567,7 +568,9 @@ test('设置页：连接 Hermes + Harness 接入（Codex / DeepSeek），且不�
   assert.ok(html.includes('data-stab="harness"') && html.includes('id="paneHarness"'));
   assert.ok(html.includes('id="harnessList"') && html.includes('id="harnessSave"') && html.includes('id="harnessProbe"'));
   for (const cmd of ['get_harness_settings', 'probe_harness', 'save_harness_settings']) assert.ok(js.includes(cmd), cmd);
-  assert.ok(js.includes('hCodexEn') && js.includes('hDeepKeys') && js.includes('hLocalEn'));
+  assert.ok(harnessListHtml({ codexEnabled: true, codexDir: '', deepseekEnabled: true, deepseekKeywords: 'deepseek', localEnabled: true }, []).includes('id="hCodexEn"'), 'Harness 面板含 Codex 开关');
+  assert.ok(harnessListHtml({ codexEnabled: true, codexDir: '', deepseekEnabled: true, deepseekKeywords: 'deepseek', localEnabled: true }, []).includes('id="hDeepKeys"'), 'Harness 面板含 DeepSeek 关键词');
+  assert.ok(harnessListHtml({ codexEnabled: true, codexDir: '', deepseekEnabled: true, deepseekKeywords: 'deepseek', localEnabled: true }, []).includes('id="hLocalEn"'), 'Harness 面板含本地模型开关');
   // 切片只到 Harness 面板结束：其后是「通知」面板（webhook URL 按需求用密码框，不属于 Harness 的 API Key）
   const pane = html.slice(html.indexOf('id="paneHarness"'), html.indexOf('id="paneNotify"'));
   assert.ok(!/<input[^>]*type="password"/.test(pane), 'Harness 面板不得收集口令 / API Key');
