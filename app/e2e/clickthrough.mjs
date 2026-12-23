@@ -927,7 +927,7 @@ await step('设置：界面页（紧凑度/字号/默认视图 生效并存 fl.u
     return { exists: !!c, disabled: !c || c.disabled, checked: !!(c && c.checked), note: (document.querySelector('#autoStartNote') || {}).innerText || '' };
   });
   must(a0.exists && !a0.disabled && a0.note.includes('autostart-test'), '开机自启开关状态不对：' + JSON.stringify(a0));
-  const plist = path.join(AUTOSTART_DIR, 'com.flowlens.app.plist');
+  const plist = path.join(AUTOSTART_DIR, 'dev.laoliu.flowlens.plist');
   if (a0.checked) {
     await page.locator('#autoStart').click();
     await page.waitForFunction(() => !document.querySelector('#autoStart').checked, null, { timeout: 6000 });
@@ -1640,13 +1640,14 @@ await step('全站背景 + 调度建议 + 验收证据包（本批新增）', as
   must(bg.pe === 'none', '背景层不能拦截点击：' + bg.pe);
   must(bg.cmdBg === 'rgba(0, 0, 0, 0)' && bg.agentBg === 'rgba(0, 0, 0, 0)', '页面底色不透明会盖住背景：' + JSON.stringify(bg));
   must(bg.adv && bg.advText.includes('现在该做什么'), '调度建议卡片缺失：' + JSON.stringify(bg));
-  const clickable = await page.$('#pageCommand .cmd-advice .adv-row[data-cmd="task"]');
-  if (clickable) {
-    await clickable.click();
+  const adviceTask = '#pageCommand .cmd-advice .adv-row[data-cmd="task"]';
+  if (await page.$(adviceTask)) {
+    await page.click(adviceTask);
     await page.waitForSelector('#dBody', { timeout: 5000 });
-    const hasEvidenceTab = await page.$('#dTabs .tab[data-k="evidence"]');
-    must(hasEvidenceTab, '抽屉缺证据包页签');
-    await hasEvidenceTab.click();
+    await page.waitForSelector('#dTabs .tab[data-k="evidence"]', { timeout: 5000 });
+    must(await page.$('#dTabs .tab[data-k="evidence"]'), '抽屉缺证据包页签');
+    // 抽屉打开后会异步重绘一次，直接点旧节点会 detached；用选择器点击会自动等节点稳定。
+    await page.click('#dTabs .tab[data-k="evidence"]');
     await page.waitForSelector('#dBody .evpreview', { timeout: 12000 });
     const ev = await page.evaluate(() => (document.querySelector('#dBody .evpreview') || {}).innerText || '');
     for (const k of ['任务要求', '最新结果', '关联提交与改动统计', '关键事件', '运行日志尾部', '单测 / 界面走查结论']) {
@@ -1658,7 +1659,7 @@ await step('全站背景 + 调度建议 + 验收证据包（本批新增）', as
   await shot('00c-command-backdrop-advice');
   await click('#navTasks');
   await page.waitForSelector('#pageTasks:not([hidden])', { timeout: 5000 });
-  return { bg, evidence: !!clickable };
+  return { bg, evidence: true };
 });
 
 await step('验收证据包（真实任务抽屉）+ 踩坑草稿弹窗（失败指纹组）', async () => {

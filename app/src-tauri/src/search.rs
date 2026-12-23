@@ -280,6 +280,12 @@ pub fn search_conn(
             if matched_in.is_empty() {
                 matched_in.push("任务".into());
             }
+            if !pname.is_empty()
+                && contains(&pname, &needle)
+                && !matched_in.iter().any(|f| f == "项目")
+            {
+                matched_in.push("项目".into());
+            }
             GlobalHit {
                 board: board.to_string(),
                 project: m.project,
@@ -298,20 +304,47 @@ pub fn search_conn(
         })
         .collect();
 
-    let exact = |h: &GlobalHit| h.id.to_lowercase() == needle;
-    out.sort_by(|a, b| {
-        exact(b)
-            .cmp(&exact(a))
+    sort_hits(&mut out, q);
+    out.truncate(limit);
+    Ok(out)
+}
+
+/// 相关性打分：编号完全匹配 > 编号前缀 > 标题 > 负责人/项目名 > 正文/评论/事件/运行记录。
+/// 用于抵消「只按时间排序」把精确命中挤出前 80 条的问题。
+fn relevance(h: &GlobalHit, needle_lower: &str) -> u8 {
+    let id = h.id.to_lowercase();
+    if id == needle_lower {
+        return 5;
+    }
+    if !id.is_empty() && id.starts_with(needle_lower) {
+        return 4;
+    }
+    if h.title.to_lowercase().contains(needle_lower) {
+        return 3;
+    }
+    if h.assignee.to_lowercase().contains(needle_lower)
+        || h.project_name.to_lowercase().contains(needle_lower)
+        || h.matched_in.iter().any(|f| f == "负责人" || f == "项目")
+    {
+        return 2;
+    }
+    1
+}
+
+fn sort_hits(hits: &mut [GlobalHit], needle: &str) {
+    let needle_lower = needle.trim().to_lowercase();
+    hits.sort_by(|a, b| {
+        relevance(b, &needle_lower)
+            .cmp(&relevance(a, &needle_lower))
             .then(a.archived.cmp(&b.archived))
             .then(
                 b.completed_at
                     .max(b.created_at)
                     .cmp(&a.completed_at.max(a.created_at)),
             )
+            .then(a.board.cmp(&b.board))
             .then(a.id.cmp(&b.id))
     });
-    out.truncate(limit);
-    Ok(out)
 }
 
 /// 全看板 + 归档检索：遍历本机全部 kanban 看板，返回合并结果（最多 `limit` 条）。
@@ -334,23 +367,12 @@ pub fn global_search(q: &str, limit: u32) -> Result<Vec<GlobalHit>, String> {
                 pnames.insert(p.id, if p.name.is_empty() { p.slug } else { p.name });
             }
         }
-        if let Ok(mut hits) = search_conn(&con, &b.slug, &pnames, needle, cap) {
+        // 不能先按 cap 截断单个看板：否则某个看板里排在 cap 之外的精确编号命中永远进不了全局前 cap。
+        if let Ok(mut hits) = search_conn(&con, &b.slug, &pnames, needle, usize::MAX) {
             all.append(&mut hits);
         }
     }
-    let exact = |h: &GlobalHit| h.id.to_lowercase() == needle.to_lowercase();
-    all.sort_by(|a, b| {
-        exact(b)
-            .cmp(&exact(a))
-            .then(a.archived.cmp(&b.archived))
-            .then(
-                b.completed_at
-                    .max(b.created_at)
-                    .cmp(&a.completed_at.max(a.created_at)),
-            )
-            .then(a.board.cmp(&b.board))
-            .then(a.id.cmp(&b.id))
-    });
+    sort_hits(&mut all, needle);
     all.truncate(cap);
     Ok(all)
 }
@@ -426,5 +448,61 @@ mod tests {
         assert_eq!(hits.first().map(|h| h.id.as_str()), Some("t_arch"));
         let one = search_conn(&con, "dev", &projects(), "结账", 1).unwrap();
         assert_eq!(one.len(), 1);
+    }
+
+    #[test]
+    fn relevance_beats_recency_and_archived_penalty() {
+        let con = fixture();
+        // 新建一条最新但只在正文命中的任务，精确编号命中仍须排第一
+        con.execute(
+            "INSERT INTO tasks VALUES ('t_new','无关标题','正文里也有结账','manong','done',2,'cloudpivot',9999,9999,'','')",
+            [],
+        )
+        .unwrap();
+        let hits = search_conn(&con, "dev", &projects(), "t_active", 10).unwrap();
+        assert_eq!(hits.first().map(|h| h.id.as_str()), Some("t_active"));
+        // 搜索「结账」：标题/正文都有多个，但排序必须稳定且归档靠后
+        let hits = search_conn(&con, "dev", &projects(), "结账", 10).unwrap();
+        let arch_idx = hits.iter().position(|h| h.archived).unwrap();
+        assert!(
+            hits[..arch_idx].iter().all(|h| !h.archived),
+            "归档必须排非归档之后"
+        );
+        // 标题命中优先于仅正文命中
+        let hits = search_conn(&con, "dev", &projects(), "修复账务导出", 10).unwrap();
+        assert_eq!(hits.first().map(|h| h.id.as_str()), Some("t_active"));
+    }
+
+    #[test]
+    fn relevance_order_is_id_prefix_then_title_then_other() {
+        let mk = |id: &str, title: &str, assignee: &str, project_name: &str| GlobalHit {
+            board: "dev".into(),
+            project: "p".into(),
+            project_name: project_name.into(),
+            id: id.into(),
+            title: title.into(),
+            status: "done".into(),
+            assignee: assignee.into(),
+            priority: 0,
+            created_at: 10,
+            completed_at: 0,
+            archived: false,
+            matched_in: vec![],
+            snippet: String::new(),
+        };
+        let mut hits = vec![
+            mk("t_other", "正文无关", "", "未归属项目"),
+            mk("foo99", "标题无关", "", "未归属项目"),
+            mk("foo", "标题无关", "", "未归属项目"),
+            mk("t_zzz", "包含 foo 的标题", "", "未归属项目"),
+            mk("t_aaa", "无关", "foo-owner", "未归属项目"),
+        ];
+        sort_hits(&mut hits, "foo");
+        let ids: Vec<&str> = hits.iter().map(|h| h.id.as_str()).collect();
+        assert_eq!(ids[0], "foo", "编号完全匹配优先：{ids:?}");
+        assert_eq!(ids[1], "foo99", "编号前缀优先：{ids:?}");
+        assert_eq!(ids[2], "t_zzz", "标题命中优先于负责人：{ids:?}");
+        assert_eq!(ids[3], "t_aaa", "负责人命中优先于正文：{ids:?}");
+        assert_eq!(ids[4], "t_other");
     }
 }

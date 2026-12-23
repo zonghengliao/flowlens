@@ -1,10 +1,11 @@
 // 指挥中心只读数据模型（阶段 1）：从现有 flow / live / alerts 组装一屏指标，不写库、不编造。
 import { toMs } from './alerts.js';
 
-export const DASH_ORDER = ['done', 'running', 'review', 'blocked', 'scheduled', 'ready', 'todo', 'triage', 'archived'];
+export const DASH_ORDER = ['done', 'cancelled', 'running', 'review', 'blocked', 'scheduled', 'ready', 'todo', 'triage', 'archived'];
 export const DASH_LABELS = {
   triage: '待分诊', todo: '待办', scheduled: '已排期', ready: '就绪',
-  running: '执行中', blocked: '阻塞', review: '待审', done: '已完成', archived: '已归档'
+  running: '执行中', blocked: '阻塞', review: '待审', done: '已完成',
+  cancelled: '已取消', archived: '已归档'
 };
 
 function pad(n) { return n < 10 ? '0' + n : String(n); }

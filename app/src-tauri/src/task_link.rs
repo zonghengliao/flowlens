@@ -35,7 +35,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::task_action::{fail_message, truncate_chars, valid_task_id, ERR_MAX};
-use crate::task_create::{hermes_bin, valid_board};
+use crate::task_create::{hermes_bin, prepare_cli_env, valid_board};
 
 const RUN_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -155,6 +155,7 @@ fn run_inner(board: &str, parent_id: &str, child_id: &str, remove: bool) -> Resu
     let child = child_id.trim();
     let bin = hermes_bin();
     let mut cmd = Command::new(&bin);
+    prepare_cli_env(&mut cmd);
     cmd.args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

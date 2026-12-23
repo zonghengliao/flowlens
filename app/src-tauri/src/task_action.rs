@@ -34,7 +34,7 @@
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use crate::task_create::{hermes_bin, valid_board};
+use crate::task_create::{hermes_bin, prepare_cli_env, valid_board};
 
 pub const REASON_MAX: usize = 500;
 pub const MODEL_MAX: usize = 160;
@@ -382,7 +382,9 @@ fn run_inner(
     let args = build_args(action, board, task_id, payload)?;
     let action = action.trim();
     let bin = hermes_bin();
-    let mut child = Command::new(&bin)
+    let mut cmd = Command::new(&bin);
+    prepare_cli_env(&mut cmd);
+    let mut child = cmd
         .args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

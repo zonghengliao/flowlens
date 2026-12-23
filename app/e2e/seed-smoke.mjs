@@ -222,7 +222,7 @@ await step('指挥中心 tokens：本机全部口径 + 缓存写未上报', asyn
 });
 
 await step('设置 · 开机自启：测试目录切换并写/删登录项', async () => {
-  const plist = path.join(AUTOSTART_DIR, 'com.flowlens.app.plist');
+  const plist = path.join(AUTOSTART_DIR, 'dev.laoliu.flowlens.plist');
   await page.locator('#connBtn').first().click();
   await page.waitForSelector('#connModal:not([hidden])', { timeout: 5000 });
   await page.locator('#connModal .stab[data-stab="ui"]').click();
@@ -240,7 +240,7 @@ await step('设置 · 开机自启：测试目录切换并写/删登录项', asy
   }, null, { timeout: 6000 });
   must(existsSync(plist), '开启后没有写入登录项 plist：' + plist);
   const onNote = await text('#autoStartNote');
-  must(onNote.includes('com.flowlens.app.plist'), '开启后未显示登录项路径：' + onNote);
+  must(onNote.includes('dev.laoliu.flowlens.plist'), '开启后未显示登录项路径：' + onNote);
   await page.locator('#autoStart').click();
   await page.waitForFunction(() => {
     const c = document.querySelector('#autoStart');

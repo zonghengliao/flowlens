@@ -181,6 +181,26 @@ pub fn parse_created(out: &str) -> Result<CreatedTask, String> {
     })
 }
 
+/// 本机 Hermes CLI 子进程环境（写路径共用）：
+/// - 剥掉 worker 身份变量（否则 CLI 会按 worker 身份拒绝改动）；
+/// - FLOWLENS_HOME 有覆盖时，把 HERMES_KANBAN_HOME 指到同一个根，避免 CLI 写回真实 ~/.hermes。
+pub fn prepare_cli_env(cmd: &mut Command) {
+    for k in [
+        "HERMES_KANBAN_TASK",
+        "HERMES_KANBAN_DB",
+        "HERMES_DELEGATED_CHILD_CONTEXT",
+        "HERMES_KANBAN_BOARD",
+    ] {
+        cmd.env_remove(k);
+    }
+    if let Ok(v) = std::env::var("FLOWLENS_HOME") {
+        let v = v.trim();
+        if !v.is_empty() {
+            cmd.env("HERMES_KANBAN_HOME", v);
+        }
+    }
+}
+
 /// 找本机 hermes 可执行文件（Finder 启动的 App PATH 很干净，不能只靠 `hermes`）。
 pub fn hermes_bin() -> PathBuf {
     if let Ok(v) = std::env::var("FLOWLENS_HERMES_BIN") {
@@ -218,7 +238,9 @@ fn create_inner(
 ) -> Result<CreatedTask, String> {
     let args = build_args(board, title, body, assignee, project, model, provider)?;
     let bin = hermes_bin();
-    let mut child = Command::new(&bin)
+    let mut cmd = Command::new(&bin);
+    prepare_cli_env(&mut cmd);
+    let mut child = cmd
         .args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

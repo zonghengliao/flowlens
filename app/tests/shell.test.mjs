@@ -175,6 +175,6 @@ test('契约：index.html 含侧栏 / 页面容器 / 页面化弹窗 / Agent 页
   assert.ok(js.includes('function showPage(') && js.includes('function renderCommandCenter('));
   assert.ok(js.includes('buildDashboard('), 'main.js 应调用 buildDashboard');
   assert.ok(css.includes('.sidebar') && css.includes('.page-shell'));
-  assert.equal(DASH_ORDER.length, 9);
+  assert.equal(DASH_ORDER.length, 10);
   assert.equal(DASH_LABELS.review, '待审');
 });

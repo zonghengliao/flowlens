@@ -17,9 +17,9 @@ export const DEFAULT_BRIEF = Object.freeze({
 // 状态中文名与顺序（与主界面状态色一致的口径；只影响简报文字，不参与逻辑）
 const STATUS_LABELS = Object.freeze({
   blocked: '阻塞', running: '执行中', review: '待审', ready: '就绪',
-  scheduled: '已排期', todo: '待办', triage: '待分诊', done: '已完成'
+  scheduled: '已排期', todo: '待办', triage: '待分诊', done: '已完成', cancelled: '已取消'
 });
-const STATUS_ORDER = ['blocked', 'running', 'review', 'ready', 'scheduled', 'todo', 'triage', 'done'];
+const STATUS_ORDER = ['blocked', 'running', 'review', 'ready', 'scheduled', 'todo', 'triage', 'done', 'cancelled'];
 const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 
 /* ---------- 配置规整 ---------- */

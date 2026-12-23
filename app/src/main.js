@@ -79,7 +79,8 @@ const DET = parseDetached(location.search);
 
 const STATUS = {
   triage: ['待分诊', '◇'], todo: ['待办', '○'], scheduled: ['已排期', '◔'], ready: ['就绪', '▶'],
-  running: ['执行中', '●'], blocked: ['阻塞', '⊘'], review: ['待审', '◎'], done: ['已完成', '✓'], archived: ['已归档', '⊟']
+  running: ['执行中', '●'], blocked: ['阻塞', '⊘'], review: ['待审', '◎'], done: ['已完成', '✓'],
+  cancelled: ['已取消', '✕'], archived: ['已归档', '⊟']
 };
 
 /* ---------- state ---------- */
@@ -387,7 +388,7 @@ async function loadPortfolio() {
       const done = c.done || 0, run = c.running || 0, blk = c.blocked || 0, rev = c.review || 0;
       const pend = (c.ready || 0) + (c.todo || 0) + (c.scheduled || 0) + (c.triage || 0);
       const pct = v => (total ? (v / total * 100) : 0).toFixed(1) + '%';
-      const segs = ['done', 'running', 'blocked', 'review', 'ready', 'todo', 'scheduled', 'triage'].filter(k => c[k]).map(k => '<i class="' + k + '" style="width:' + pct(c[k]) + '"></i>').join('');
+      const segs = ['done', 'cancelled', 'running', 'blocked', 'review', 'ready', 'todo', 'scheduled', 'triage'].filter(k => c[k]).map(k => '<i class="' + k + '" style="width:' + pct(c[k]) + '"></i>').join('');
       const tags = [];
       if (run) tags.push(run + ' 执行中');
       if (blk) tags.push(blk + ' 阻塞');
@@ -491,7 +492,7 @@ function buildTop() {
   const total = c.total - (c.archived || 0);
   const done = c.done || 0, running = c.running || 0;
   const pct = v => (total ? (v / total * 100) : 0).toFixed(1) + '%';
-  const segs = ['done', 'running', 'blocked', 'review', 'todo'].filter(k => c[k]).map(k => '<i class="' + k + '" style="width:' + pct(c[k]) + '"></i>').join('');
+  const segs = ['done', 'cancelled', 'running', 'blocked', 'review', 'ready', 'scheduled', 'todo', 'triage'].filter(k => c[k]).map(k => '<i class="' + k + '" style="width:' + pct(c[k]) + '"></i>').join('');
   $('#overview').innerHTML =
     '<div class="obar" title="项目进度（不含归档）">' + segs + '</div>' +
     '<span class="otext"><b>' + done + '</b> / ' + total + ' 已完成</span>' +
@@ -611,7 +612,7 @@ async function openBoardWindow(board, project) {
 
 /* ---------- chips ---------- */
 function buildChips() {
-  const order = ['done', 'running', 'review', 'blocked', 'scheduled', 'ready', 'todo', 'triage', 'archived'];
+  const order = ['done', 'cancelled', 'running', 'review', 'blocked', 'scheduled', 'ready', 'todo', 'triage', 'archived'];
   const c = D.counts;
   const present = order.filter(k => c[k]);
   $('#chips').innerHTML = present.map(k => {

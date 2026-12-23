@@ -99,25 +99,45 @@ export function flattenRows(board, projects, flows) {
   return rows;
 }
 
+function hitScore(n, id, title, assignee, needle) {
+  const idl = String(id || '').toLowerCase();
+  if (idl === needle) return 5;
+  if (idl && idl.startsWith(needle)) return 4;
+  if (String(title || '').toLowerCase().includes(needle)) return 3;
+  if (String(assignee || '').toLowerCase().includes(needle)) return 2;
+  return 1;
+}
+
 export function searchRows(rows, q, limit) {
   const needle = str(q).trim().toLowerCase();
   const cap = limit || 80;
   if (!needle) return [];
-  const hits = [];
+  const scored = [];
   for (const r of (rows || [])) {
     const n = r && r.node;
     if (!n) continue;
-    const hay = [n.title, n.id, n.assignee, n.sessionTitle];
+    const hay = [n.title, n.id, n.assignee, n.sessionTitle, r.projectName];
     for (const c of (n.comments || [])) if (c) hay.push(c.body, c.author);
     for (const e of (n.events || [])) if (e) hay.push(e.label, e.detail, e.kind);
-    for (const r of (n.runs || [])) if (r) hay.push(r.summary, r.error, r.profile);
+    for (const run of (n.runs || [])) if (run) hay.push(run.summary, run.error, run.profile);
     const text = hay.map(x => String(x == null ? '' : x).toLowerCase());
     if (text.some(x => x.includes(needle))) {
-      hits.push(r);
-      if (hits.length >= cap) break;
+      scored.push({
+        r,
+        score: hitScore(n, n.id, n.title, n.assignee, needle),
+        archived: !!n.archived || n.status === 'archived',
+        time: Number(n.completed_at) || Number(n.created_at) || 0,
+        id: String(n.id || ''),
+      });
     }
   }
-  return hits;
+  // 先按相关性排序再截断：相关性高的命中不能被靠前的时间顺序挤出上限。
+  scored.sort((a, b) =>
+    (b.score - a.score) ||
+    ((a.archived ? 1 : 0) - (b.archived ? 1 : 0)) ||
+    (b.time - a.time) ||
+    a.id.localeCompare(b.id));
+  return scored.slice(0, cap).map(x => x.r);
 }
 
 export function upsertWatch(list, item) {

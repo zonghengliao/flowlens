@@ -3,10 +3,10 @@
 // 本地模式没有 name 字段）+ 逐看板 list_projects({ board }) 的项目数。
 
 // 状态展示顺序：先看「正在发生的事」，再看待办与已完成
-export const BOARD_STATUS_ORDER = ['running', 'blocked', 'todo', 'ready', 'review', 'done', 'archived', 'triage', 'scheduled'];
+export const BOARD_STATUS_ORDER = ['running', 'blocked', 'todo', 'ready', 'review', 'done', 'cancelled', 'archived', 'triage', 'scheduled'];
 export const BOARD_STATUS_LABEL = {
   running: '执行中', blocked: '阻塞', todo: '待办', ready: '就绪', review: '待审',
-  done: '已完成', archived: '已归档', triage: '待分诊', scheduled: '已排期'
+  done: '已完成', cancelled: '已取消', archived: '已归档', triage: '待分诊', scheduled: '已排期'
 };
 
 const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));

@@ -38,7 +38,7 @@ export function globalSearchLoadingText(native) {
 
 export function globalSearchEmptyText(native, projectCount, indexedCount) {
   return native
-    ? '输入关键词搜索全部看板的全部任务（含已归档），匹配标题 / 编号 / 责任人 / 正文 / 评论 / 事件 / 运行记录；最多返回 80 条，编号完全匹配优先。'
+    ? '输入关键词搜索全部看板的全部任务（含已归档），匹配标题 / 编号 / 责任人 / 正文 / 评论 / 事件 / 运行记录；最多返回 80 条，编号完全匹配优先，标题与责任人优先于正文。'
     : `输入关键词搜索当前看板 ${Number(projectCount) || 0} 个项目的任务（标题 / 编号 / 责任人 / 评论 / 事件 / 运行记录）。共索引 ${Number(indexedCount) || 0} 个任务。`;
 }
 

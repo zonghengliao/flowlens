@@ -35,7 +35,7 @@ export const MODEL_CLEAR = 'none';
 /* 与 main.js 的 STATUS 文案一致：用于禁用提示里的「当前：执行中」 */
 export const STATUS_TEXT = {
   triage: '待分诊', todo: '待办', scheduled: '已排期', ready: '就绪', running: '执行中',
-  blocked: '阻塞', review: '待审', done: '已完成', archived: '已归档'
+  blocked: '阻塞', review: '待审', done: '已完成', cancelled: '已取消', archived: '已归档'
 };
 
 export const BLOCK_KIND_OPTIONS = [
@@ -66,6 +66,7 @@ export function gateFor(action, node) {
   if (st === 'archived') return NO('已归档：不再支持其它操作');
   /* 已完成：只留归档 */
   if (st === 'done') return NO('已完成的任务只保留「归档」');
+  if (st === 'cancelled') return NO('已取消的任务只保留「归档」');
 
   switch (action) {
     case 'unblock':

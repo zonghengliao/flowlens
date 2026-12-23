@@ -19,7 +19,8 @@ const TITLE_MAX = 36, REASON_MAX = 60, ERR_MAX = 80;
 /* 状态展示顺序（与体检 / 概览同一组状态；未知状态排在后面按字典序） */
 const STATUS_ORDER = [
   ['done', '完成'], ['running', '执行中'], ['blocked', '阻塞'], ['review', '待审'],
-  ['ready', '就绪'], ['todo', '待办'], ['scheduled', '已排期'], ['triage', '待分诊']
+  ['ready', '就绪'], ['todo', '待办'], ['scheduled', '已排期'], ['triage', '待分诊'],
+  ['cancelled', '已取消']
 ];
 
 function oneLine(s) { return String(s == null ? '' : s).replace(/\s+/g, ' ').trim(); }

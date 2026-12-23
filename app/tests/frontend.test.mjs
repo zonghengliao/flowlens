@@ -424,6 +424,24 @@ test('全局搜索：命中评论 / 事件 / 运行记录 / 会话标题', () =>
   assert.equal(searchRows(rows, '不存在的词').length, 0);
 });
 
+test('远程 searchRows：先按相关性排序再截断，精确编号不会被 newer 正文命中挤出', () => {
+  const rows = [
+    { projectName: '云枢', node: { id: 't_new', title: '无关', body: 'x', created_at: 999 } },
+    { projectName: '云枢', node: { id: 't_exact', title: '无关标题', created_at: 1 } },
+    { projectName: '云枢', node: { id: 't_zother', title: 't_exact 在标题里', created_at: 500 } },
+  ];
+  // 关键：正文命中字段也包含 needle；t_exact 作为 id 完全匹配必须排第一
+  const hits = searchRows(rows, 't_exact', 1);
+  assert.deepEqual(hits.map(r => r.node.id), ['t_exact']);
+  // 标题命中优先于仅正文/其它字段命中
+  const rows2 = [
+    { projectName: '云枢', node: { id: 't_b', title: '普通任务', created_at: 999 } },
+    { projectName: '云枢', node: { id: 't_a', title: '支付回调修复', created_at: 1 } },
+  ];
+  rows2[0].node.sessionTitle = '支付相关';
+  assert.deepEqual(searchRows(rows2, '支付', 1).map(r => r.node.id), ['t_a']);
+});
+
 
 test('趋势：近 7 天完成吞吐与负责人负载统计', () => {
   const now = new Date(2026, 11, 20, 15, 0, 0).getTime();

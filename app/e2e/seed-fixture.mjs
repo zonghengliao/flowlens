@@ -1,6 +1,6 @@
 // 可重复的走查种子数据：生成一个临时 HERMES_HOME（看板 / 项目 / 会话 / 归档 / 跨看板），
 // 给 CI 的 seed-smoke 用；所有时间相对当前时刻，确保近 7 天 / 当天统计稳定。
-import { mkdirSync, rmSync } from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -13,6 +13,14 @@ export function buildSeedHome(root) {
   const boardDir2 = path.join(home, 'kanban/boards/ops');
   const profDir = path.join(home, 'profiles/laoliu');
   for (const d of [home, config, out, boardDir, boardDir2, profDir]) mkdirSync(d, { recursive: true });
+  // 真实 hermes kanban 以 board.json 判断看板是否存在；写路径（真实 CLI）没有它会报 board does not exist。
+  const nowSec = Math.floor(Date.now() / 1000);
+  for (const [slug, name] of [['dev', 'Dev'], ['ops', 'Ops']]) {
+    writeFileSync(path.join(home, 'kanban/boards', slug, 'board.json'), JSON.stringify({
+      slug, name, description: '', icon: '', color: '', default_workdir: '',
+      project_id: null, created_at: nowSec, archived: false,
+    }, null, 2));
+  }
   const stateDb = path.join(profDir, 'state.db');
   const now = Math.floor(Date.now() / 1000);
   const D = n => now - Math.round(n * 86400);
