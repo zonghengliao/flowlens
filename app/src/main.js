@@ -54,6 +54,7 @@ import { aiModelOptions, aiSummaryArgs, aiBriefAllowed } from './aibrief.js';
 import { stallSummary, stallChipText, stallRecoverCmd, stallPrefsGet, stallPrefsSet, stallAutoGet, stallAutoSet, stallScanArgs } from './stall.js';
 import { stallInnerHtml as stallViewInnerHtml, stallRowHtml as stallViewRowHtml, stallModalInnerHtml as stallViewModalInnerHtml } from './stall-view.js';
 import { failsigInnerHtml as failsigViewInnerHtml, failsigSectionHtml as failsigViewSectionHtml } from './failsig-view.js';
+import { lightSectionHtml as drawerLightSectionHtml, depSectionHtml as drawerDepSectionHtml, tabCommandsHtml as drawerTabCommandsHtml, tabRunsHtml as drawerTabRunsHtml, evRowHtml as drawerEvRowHtml } from './drawer-view.js';
 import { sigCopyText } from './errorsig.js';
 import { buildTimeline as buildReplayTimeline, replayRange, snapshotAt, recentAt, replaySummary, nextSpeed, fmtClock as fmtReplayClock, tToPos, posToT, blockedEdges as replayBlockedEdges } from './replay.js';
 import { QUERY_TARGETS, queryTemplates, queryTemplate, querySummary, queryErrorText, queryCsv, queryCsvName, queryHint, queryColKind, queryHistAdd } from './query.js';
@@ -1410,13 +1411,6 @@ function closeDrawer() {
   $('#drawer').classList.remove('open');
   document.body.classList.remove('drawer-open');
 }
-function spillCls(outcome) {
-  if (outcome === 'completed') return ['s-ok', '完成'];
-  if (outcome === 'running') return ['s-run', '执行中'];
-  if (outcome === 'review_requested') return ['s-warn', '待审'];
-  if (['rate_limited', 'blocked', 'reclaimed', 'scheduled'].indexOf(outcome) >= 0) return ['s-warn', outcome];
-  return ['s-bad', outcome || '失败'];
-}
 function renderDrawer() {
   const n = NM.get(st.selected); if (!n) return;
   if (OP && OP.taskId !== n.id) OP = null;          /* 换了任务：上一张卡的操作表单作废 */
@@ -2017,92 +2011,22 @@ function tabOverview(n) {
   }
   return h;
 }
-function fileUrl(p) {
-  return 'file://' + String(p || '').split('/').map(encodeURIComponent).join('/');
-}
+/* 任务抽屉的 HTML 渲染已抽到 drawer-view.js（纯函数，有单测）；这里只传运行时上下文
+ * （看板 / 连接模式 / 时间格式函数），并保留原有函数名以免动调用点。 */
 function lightSection(n) {
-  const board = D.board || st.board || 'default';
-  const safe = String(board).replace(/[^A-Za-z0-9._-]/g, '');
-  const bid = safe || 'default';
-  const cmds = [
-    { label: '查看任务', cmd: 'hermes kanban --board ' + bid + ' show ' + n.id },
-    { label: '跟随日志', cmd: 'hermes kanban --board ' + bid + ' tail ' + n.id }
-  ];
-  if (n.status === 'running' || n.orphan) cmds.push({ label: '解除占用', cmd: 'hermes kanban --board ' + bid + ' reclaim ' + n.id });
-  let h = '<div class="sec lightsec"><h4>轻干预 <em>只复制命令 / 打开链接，不自动执行</em></h4><div class="lcmds">' +
-    cmds.map(c => '<button class="lbtn" data-cmd="' + esc(c.cmd) + '" title="' + esc(c.cmd) + '">复制 · ' + esc(c.label) + '</button>').join('') +
-    '</div><div class="llinks">';
-  if (connMode === 'local' && n.workspace) h += '<button class="lbtn link" data-open="' + esc(fileUrl(n.workspace)) + '" title="' + esc(n.workspace) + '">打开工作区</button>';
-  h += '<button class="lbtn link" data-open="https://hermes-agent.nousresearch.com/docs">Hermes 文档</button></div></div>';
-  return h;
+  return drawerLightSectionHtml(n, { connMode, board: D.board || st.board || 'default' });
 }
 function depSection(n) {
-  const ins = [], outs = [];
-  for (const e of (D.edges || [])) {
-    if (e.target === n.id) { const x = NM.get(e.source); if (x) ins.push(x); }
-    if (e.source === n.id) { const x = NM.get(e.target); if (x) outs.push(x); }
-  }
-  const pending = ins.filter(x => x.status !== 'done' && x.status !== 'archived');
-  let h = '';
-  if (n.orphan || n.status === 'blocked') {
-    const bad = (n.events || []).filter(e => e && (e.tone === 'bad' || /block|gave_up|crash|fail|timeout|lost|reclaim/i.test(e.kind || '')));
-    const ev = bad.length ? bad[bad.length - 1] : null;
-    const reason = ev ? ((ev.label || ev.kind || '阻塞') + (ev.detail ? '：' + ev.detail : '')) : (n.orphan ? '任务仍显示执行中，但当前 run 已结束（僵尸认领）' : '等待处理');
-    const ts = ev ? ev.ts : (n.startedAt || n.createdAt);
-    h += '<div class="sec"><h4>卡点</h4><div class="quote" style="border-left-color:var(--st-blocked)">' + esc(reason) +
-      (ts ? ' <span style="color:var(--text-3);font-size:11px">· ' + rel(ts) + '</span>' : '') + '</div></div>';
-  } else if (pending.length) {
-    h += '<div class="sec"><h4>等待上游</h4><div class="quote" style="border-left-color:var(--st-running)">还有 ' + pending.length +
-      ' 个上游任务未完成：' + pending.map(x => esc(x.id)).join('、') + '</div></div>';
-  }
-  if (ins.length || outs.length) {
-    h += '<div class="sec"><h4>依赖关系</h4>';
-    if (ins.length) h += depRow('上游', ins);
-    if (outs.length) h += depRow('下游', outs);
-    h += '</div>';
-  }
-  return h;
-}
-function depRow(label, arr) {
-  return '<div class="deprow"><label>' + label + ' <b>' + arr.length + '</b></label><div class="deps">' + arr.map(x =>
-    '<button class="depchip" data-dep="' + esc(x.id) + '" style="--dc:var(--st-' + (x.orphan ? 'archived' : x.status) + ')" title="' + esc(x.title) + '">' +
-    '<i></i><b>' + (label === '上游' ? '↑ ' : '↓ ') + esc(x.id) + '</b><span>' + esc(statusLabel(x)) + '</span></button>'
-  ).join('') + '</div></div>';
+  return drawerDepSectionHtml(n, { edges: D.edges || [], nm: NM, rel, statusLabel });
 }
 function tabCommands() {
-  const items = ACT.items.slice().reverse();
-  let h = '<div style="font-size:11px;color:var(--text-3);margin-bottom:8px">run #' + ACT.runId + ' · 来自 worker 会话（' + String(ACT.db || '').split('/').slice(-3, -1).join('/') + '/state.db）· 倒序 · 实时刷新</div>';
-  h += items.map(it => {
-    if (it.kind === 'note') {
-      return '<div class="cmd note"><div class="crow"><span class="cic">❝</span><span class="csum">工作说明</span><span class="cdur">' + abs(it.ts) + '</span></div><div class="ntext">' + esc(it.full || it.text) + '</div></div>';
-    }
-    const ic = it.status === 'ok' ? '✓' : (it.status === 'failed' ? '✕' : '<span class="spin"></span>');
-    let tail = '';
-    if (it.info && it.info.tail) tail = '<pre>'+ esc(it.info.tail) + '</pre>';
-    else if (it.tool === 'patch' && it.info && (it.info.added || it.info.removed)) {
-      tail = '<div class="cfold" style="padding-left:21px;display:block;margin-top:3px"><span class="add" style="color:var(--ac-ok-ink)">+' + it.info.added + '</span> <span class="rem" style="color:var(--ac-fail-ink)">−' + it.info.removed + '</span> <span style="color:var(--text-3)">行</span></div>';
-    }
-    return '<div class="cmd ' + it.status + '"><div class="crow"><span class="cic">' + ic + '</span><span class="csum' + (it.kind === 'tool' ? ' mono' : '') + '">' + esc(it.summary || it.tool) + '</span>' +
-      (it.dur != null ? '<span class="cdur">' + itemDur(it.dur) + '</span>' : '') + '</div>' + tail + '</div>';
-  }).join('');
-  return h;
+  return drawerTabCommandsHtml(ACT, { abs, itemDur });
 }
 function tabRuns(n) {
-  if (!n.runs.length) return '<div class="empty">这个任务还没有 run 记录</div>';
-  const now = nowS();
-  return n.runs.slice().reverse().map(r => {
-    const [cls, lab] = spillCls(r.outcome || r.status);
-    const dur = (r.startedAt && r.endedAt) ? fmtDur(r.endedAt - r.startedAt) : (r.startedAt ? '已运行 ' + fmtClock(now - r.startedAt) : '');
-    return '<div class="runlog"><div class="rrow"><span class="roid">#' + r.id + '</span><span class="spill ' + cls + '"><i></i>' + esc(lab) + '</span><span class="rdur">' + esc(dur) + '</span></div>' +
-      (r.summary ? '<div class="rsum">' + esc(r.summary) + '</div>' : '') +
-      (r.error ? '<div class="rsum err">' + esc(r.error) + '</div>' : '') +
-      '<div class="rtime">' + (r.startedAt ? abs(r.startedAt) : '') + (r.endedAt ? (' → ' + abs(r.endedAt)) : '') + '</div></div>';
-  }).join('');
+  return drawerTabRunsHtml(n, { nowS, abs, fmtDur, fmtClock });
 }
 function evRowHtml(e) {
-  return '<div class="ev t-' + e.tone + '"><span class="edot"></span><span><span class="elab">' + esc(e.label) + '</span>' +
-    (e.detail ? '<span class="edet">' + esc(e.detail) + '</span>' : '') + (e.runId ? '<span class="edet">run #' + e.runId + '</span>' : '') + '</span>' +
-    '<span class="ets" title="' + abs(e.ts) + '">' + rel(e.ts) + '</span></div>';
+  return drawerEvRowHtml(e, { abs, rel });
 }
 let EV_TOK = 0;
 const EV = newEventState();
