@@ -40,6 +40,7 @@ pub mod tasklog;
 pub mod templates;
 pub mod text;
 pub mod usage;
+pub mod web_probe;
 pub mod window_state;
 
 use model::{BoardInfo, Flow, LiveData, ProjectInfo, TaskEventsPage};
@@ -1585,7 +1586,8 @@ pub fn run() {
             save_text_export,
             open_external_link,
             system_notify,
-            set_tray_title
+            set_tray_title,
+            web_probe::web_probe_report
         ])
         .setup(|app| {
             // 启动参数 --island：直接进入灵动岛形态（等价于在主窗口点「灵动岛」按钮）
@@ -1607,6 +1609,10 @@ pub fn run() {
             }
             // FlowLens-51：注册原生通知 delegate 并申请授权（非 .app 运行自动跳过）
             macnotify::init(&app.handle().clone());
+            // 真实 WKWebView CSP 逐页核查探针：只在 FLOWLENS_WEB_PROBE 设置时才开隐藏窗口
+            if let Err(e) = web_probe::spawn_probe_window(app) {
+                eprintln!("创建 CSP 探针窗口失败：{e}");
+            }
             Ok(())
         })
         // 主窗口红叉 = 真正退出（灵动岛窗口隐藏时否则进程会挂着，Dock 点不开）
