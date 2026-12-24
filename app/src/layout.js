@@ -63,46 +63,9 @@ function groupByLayer(list, layer) {
   return { groups, keys };
 }
 
-/* ---------- 链式：原有算法照搬（每层单节点 → 蛇形折行；否则退回自顶向下分层） ---------- */
-function layoutChain(list, es, size) {
-  const layer = topoLayers(list.map(n => n.id), es);
-  const { groups, keys } = groupByLayer(list, layer);
-  const chain = keys.every(k => groups.get(k).length === 1);
-  const pos = {};
-  let W = 0, H = 0;
-
-  if (chain) {
-    const seq = keys.map(k => groups.get(k)[0]);
-    const rows = [];
-    for (let i = 0; i < seq.length; i += CHAIN_PER) rows.push(seq.slice(i, i + CHAIN_PER));
-    const colW = Array(CHAIN_PER).fill(0);
-    rows.forEach((row, ri) => {
-      const odd = ri % 2 === 1, start = odd ? CHAIN_PER - row.length : 0;
-      row.forEach((n, ci) => {
-        const col = odd ? start + (row.length - 1 - ci) : ci;
-        colW[col] = Math.max(colW[col], size.get(n.id).w);
-      });
-    });
-    const colX = []; let x = PX;
-    for (let c = 0; c < CHAIN_PER; c++) { colX[c] = x; x += colW[c] + CHAIN_GX; }
-    W = x - CHAIN_GX + PX;
-    let y = PY;
-    rows.forEach((row, ri) => {
-      const odd = ri % 2 === 1, start = odd ? CHAIN_PER - row.length : 0;
-      const rowH = Math.max.apply(null, row.map(n => size.get(n.id).h));
-      row.forEach((n, ci) => {
-        const col = odd ? start + (row.length - 1 - ci) : ci;
-        const s = size.get(n.id);
-        pos[n.id] = { x: colX[col], y: y, w: s.w, h: s.h, row: ri, dir: odd ? -1 : 1 };
-      });
-      y += rowH + CHAIN_GY;
-    });
-    H = y - CHAIN_GY + PY;
-    return { w: W, h: H, pos, mode: 'chain' };
-  }
-
-  // 自顶向下分层（沿用原有 fallback）
-  let y = PY;
+/* ---------- 链式：纵向排会又高又窄时蛇形折行铺满画布；否则退回自顶向下分层 ---------- */
+function layoutLayeredFallback(groups, keys, size, pos) {
+  let W = 0, H = 0, y = PY;
   keys.forEach(k => {
     const row = groups.get(k);
     const rowH = Math.max.apply(null, row.map(n => size.get(n.id).h));
@@ -116,7 +79,60 @@ function layoutChain(list, es, size) {
     y += rowH + LAYERED_GY;
   });
   H = y - LAYERED_GY + PY;
-  return { w: W, h: H, pos, mode: 'layered' };
+  return { w: W, h: H };
+}
+
+function layoutChain(list, es, size) {
+  const layer = topoLayers(list.map(n => n.id), es);
+  const { groups, keys } = groupByLayer(list, layer);
+  const pos = {};
+
+  // 先算自顶向下的分层结果；只有纵向堆出来又高又窄（高 ≥ 2 倍宽，画布宽度大量闲置）时才改蛇形折行。
+  // 纯线性链恒为蛇形（以前的行为），分叉图则按画布利用率决定，不再把 68 张卡排成一条 6000+px 的单列。
+  const stacked = {};
+  const lay = layoutLayeredFallback(groups, keys, size, stacked);
+  const pureChain = keys.every(k => groups.get(k).length === 1);
+  const tallThin = lay.h >= lay.w * 2;
+  if (!pureChain && !tallThin) {
+    return { w: lay.w, h: lay.h, pos: stacked, mode: 'layered' };
+  }
+
+  let W = 0, H = 0;
+  // 按层顺序把节点装进每行最多 CHAIN_PER 个，同层节点保持相邻（不拆层，除非整层超宽）
+  const rows = [];
+  let cur = [];
+  for (const k of keys) {
+    const g = groups.get(k);
+    if (cur.length && cur.length + g.length > CHAIN_PER) { rows.push(cur); cur = []; }
+    g.forEach(n => cur.push(n));
+    if (cur.length >= CHAIN_PER) { rows.push(cur); cur = []; }
+  }
+  if (cur.length) rows.push(cur);
+  const cols = rows.reduce((m, r) => Math.max(m, r.length), 0);
+  const colW = Array(cols).fill(0);
+  rows.forEach((row, ri) => {
+    const odd = ri % 2 === 1, start = odd ? cols - row.length : 0;
+    row.forEach((n, ci) => {
+      const col = odd ? start + (row.length - 1 - ci) : ci;
+      colW[col] = Math.max(colW[col], size.get(n.id).w);
+    });
+  });
+  const colX = []; let x = PX;
+  for (let c = 0; c < cols; c++) { colX[c] = x; x += colW[c] + CHAIN_GX; }
+  W = x - CHAIN_GX + PX;
+  let y = PY;
+  rows.forEach((row, ri) => {
+    const odd = ri % 2 === 1, start = odd ? cols - row.length : 0;
+    const rowH = Math.max.apply(null, row.map(n => size.get(n.id).h));
+    row.forEach((n, ci) => {
+      const col = odd ? start + (row.length - 1 - ci) : ci;
+      const s = size.get(n.id);
+      pos[n.id] = { x: colX[col], y: y, w: s.w, h: s.h, row: ri, dir: odd ? -1 : 1 };
+    });
+    y += rowH + CHAIN_GY;
+  });
+  H = y - CHAIN_GY + PY;
+  return { w: W, h: H, pos, mode: 'chain' };
 }
 
 /* ---------- 分层：longest-path 深度分层，层间垂直间距、层内水平均布 ---------- */

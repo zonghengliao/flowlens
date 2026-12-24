@@ -146,6 +146,29 @@ test('chain：原有算法照搬（线性链每行 6 个蛇形折行，坐标与
   assert.equal(L2.pos.c.x, 46 + L2.pos.b.w + 30);
 });
 
+test('chain：以链为主的分叉图也蛇形折行（不再塌成一条单列），明显宽分叉才退回分层', () => {
+  // 第 0 层两个根节点 → 合并成一条长链：层数 10，单节点层 9/10 ≥ 75% → 蛇形
+  const nodes = [N('r1', 'todo'), N('r2', 'todo')];
+  const edges = [];
+  for (let i = 0; i < 7; i++) {
+    nodes.push(N('c' + i, 'ready'));
+    if (i === 0) edges.push({ source: 'r1', target: 'c0' }, { source: 'r2', target: 'c0' });
+    else edges.push({ source: 'c' + (i - 1), target: 'c' + i });
+  }
+  const L = computeLayout(nodes, edges, { mode: 'chain', width: 1400, height: 900 });
+  assert.equal(L.mode, 'chain', '以链为主的图应仍走链式蛇形');
+  const row0 = nodes.filter(n => L.pos[n.id].y === L.pos.r1.y);
+  assert.equal(row0.length, 6, '第一行应排满 6 个');
+  assert.equal(L.pos.r1.row, 0);
+  assert.equal(L.pos.r2.row, 0);
+  assert.ok(L.pos.r1.x < L.pos.r2.x, '同层节点保持相邻且按序从左到右');
+  const next = nodes.map(n => L.pos[n.id]).filter(p => p.row === 1);
+  assert.equal(next.length, 3);
+  assert.equal(next[0].dir, -1, '第二行反向（蛇形）');
+  assert.ok(L.h < 400, '8 层链应压成 2 行，高度别再上千：' + L.h);
+  assert.ok(L.w > 1200, '宽度应用起来：' + L.w);
+});
+
 test('tree：按 longest-path 深度分层，层间垂直、层内水平均布', () => {
   const { nodes, edges } = fixture();
   const L = computeLayout(nodes, edges, { mode: 'tree', width: 1400, height: 900 });
