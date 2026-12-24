@@ -17,7 +17,7 @@ import { computeTrends, cycleStats, backlogSeries, makeSnapshot, parseSnapshots,
 import { buildDaily, remainingCount, forecastEta, regressScan, REG_BASE_DAYS } from './forecast.js';
 import { doctorDigest } from './digest.js';
 import { RULES_KEY, parseRules, upsertRule, removeRule, matchRules, ruleText } from './rules.js';
-import { collapseChain as foldChain, aggExpandIds } from './fold.js';
+import { collapseDoneRuns as foldRuns, aggExpandIds } from './fold.js';
 import { bigBoardAgg, chunkList, EVENT_BATCH } from './perf.js';
 import { EV_PAGE, newEventState, syncEvents, mergeOlderPage, olderCursor, evFooter } from './drawer-events.js';
 import { IB_KINDS, ibScopedItems, ibFilterItems, ibCounts, ibItemHtml, ibPendingHtml } from './inbox-view.js';
@@ -579,12 +579,16 @@ function buildChips() {
     relayout(true);
   }));
   const cc = $('#collapseChip');
-  if (cc) cc.addEventListener('click', () => {
-    if (!st.collapseDone) { st.collapseDone = true; st.expandedRuns.clear(); }
-    else if (st.expandedRuns.size) st.expandedRuns.clear();
-    else { st.collapseDone = false; st.expandedRuns.clear(); }
-    saveState(); relayout(true);
-  });
+  // buildChips 每次刷新都会跑；开关是静态节点，监听只能绑一次，否则点一下会翻转多次（开关看着没反应）
+  if (cc && !cc.dataset.bound) {
+    cc.dataset.bound = '1';
+    cc.addEventListener('click', () => {
+      if (!st.collapseDone) { st.collapseDone = true; st.expandedRuns.clear(); }
+      else if (st.expandedRuns.size) st.expandedRuns.clear();
+      else { st.collapseDone = false; st.expandedRuns.clear(); }
+      saveState(); relayout(true);
+    });
+  }
   updateFilterUi();
 }
 
@@ -879,9 +883,9 @@ function placeEdgeDeletes() {
     g.appendChild(del);
   });
 }
-/* ---------- 折叠已完成区段（仅线性链） ---------- */
+/* ---------- 折叠已完成区段（任意 DAG 里的线性连续区段） ---------- */
 function collapseChain(vis, es) {
-  return foldChain(vis, es, { enabled: st.collapseDone, expanded: st.expandedRuns });
+  return foldRuns(vis, es, { enabled: st.collapseDone, expanded: st.expandedRuns });
 }
 function aggHTML(n) {
   const label = n.status === 'archived' ? '已归档' : '已完成';

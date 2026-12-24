@@ -9,7 +9,7 @@ import { diffAlerts, mergeAlerts, fmtAgo } from '../src/alerts.js';
 import { liveGroupsHtml } from '../src/live-ui.js';
 import { parseViews, cleanView, viewSummary, parseWatch, flattenRows, searchRows, upsertWatch, removeWatch, watchKey, WATCH_KEY } from '../src/views.js';
 import { computeTrends, makeSnapshot, parseSnapshots, pushSnapshot, snapshotsFor, diffSnapshot, sameMetrics } from '../src/trends.js';
-import { collapseChain, aggExpandIds } from '../src/fold.js';
+import { collapseChain, collapseDoneRuns, aggExpandIds } from '../src/fold.js';
 import { parseRules, upsertRule, removeRule, matchRules, ruleText, RULES_KEY } from '../src/rules.js';
 import { harnessListHtml } from '../src/settings-panes.js';
 
@@ -555,6 +555,47 @@ test('折叠：连续已完成区段整段收起，点击聚合节点整段展�
   const vis3 = [mk('a', 'done'), mk('b', 'done'), mk('c', 'done')];
   const es3 = [{ source: 'a', target: 'b' }, { source: 'a', target: 'c' }];
   assert.equal(collapseChain(vis3, es3, { expanded: new Set() }), null);
+});
+
+test('折叠：任意 DAG 里的线性已完成区段也折叠（不要求整张图是单链）', () => {
+  const mk = (id, status) => ({ id, title: id, status, boundary: false });
+  // todo →（done → done → done）→ running，另有一条旁支 todo → running
+  const vis = [mk('a', 'todo'), mk('b', 'done'), mk('c', 'done'), mk('d', 'done'), mk('r', 'running'), mk('s', 'running')];
+  const es = [
+    { source: 'a', target: 'b' }, { source: 'b', target: 'c' }, { source: 'c', target: 'd' },
+    { source: 'd', target: 'r' }, { source: 'a', target: 's' }
+  ];
+  const c = collapseDoneRuns(vis, es, { expanded: new Set() });
+  assert.ok(c, '带分叉的看板也要能把连续已完成区段折起来');
+  assert.equal(c.collapsed, 3);
+  assert.deepEqual(c.nodes.map(n => n.id), ['a', 'agg:b', 'r', 's']);
+  const agg = c.nodes.find(n => n.agg);
+  assert.deepEqual(aggExpandIds(agg), ['b', 'c', 'd']);
+  // 边改挂：a→agg、agg→r，旁支 a→s 保留
+  assert.deepEqual(c.edges.map(e => e.source + '>' + e.target).sort(), ['a>agg:b', 'a>s', 'agg:b>r']);
+
+  // 段里任一节点被展开 → 整段还原，其它段照旧
+  const vis2 = [mk('x', 'done'), mk('y', 'done'), mk('p', 'running'), mk('m', 'done'), mk('n', 'done')];
+  const es2 = [
+    { source: 'x', target: 'y' }, { source: 'y', target: 'p' },
+    { source: 'p', target: 'm' }, { source: 'm', target: 'n' }
+  ];
+  const c2 = collapseDoneRuns(vis2, es2, { expanded: new Set(['m']) });
+  assert.deepEqual(c2.nodes.map(n => n.id), ['agg:x', 'p', 'm', 'n']);
+  assert.equal(c2.collapsed, 2);
+
+  // 开关关闭时一律不折
+  assert.equal(collapseDoneRuns(vis, es, { enabled: false, expanded: new Set() }), null);
+
+  // 段中有分叉出边的节点是段尾：b 还有一条出边到 z，于是 a→b 折成聚合节点，出边改挂到 c 与 z，c 单独不成段
+  const vis4 = [mk('a', 'done'), mk('b', 'done'), mk('c', 'done'), mk('z', 'todo')];
+  const es4 = [
+    { source: 'a', target: 'b' }, { source: 'b', target: 'c' },
+    { source: 'b', target: 'z' }
+  ];
+  const c4 = collapseDoneRuns(vis4, es4, { expanded: new Set() });
+  assert.deepEqual(c4.nodes.map(n => n.id), ['agg:a', 'c', 'z']);
+  assert.deepEqual(aggExpandIds(c4.nodes[0]), ['a', 'b']);
 });
 
 test('回归：卡片内动态行的类名不得撞上左侧活动会话侧栏 .live', () => {
