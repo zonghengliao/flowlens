@@ -7,9 +7,9 @@
 //!   GET /api/plugins/kanban/tasks/{id}?board=X
 //!   GET /api/plugins/kanban/stats?board=X
 //!   GET /api/sessions/{id}
-//!   GET /api/sessions/{id}/messages?limit=500&order=oldest
+//!   GET /api/sessions/{id}/messages?limit=500&order=latest（取最新 500 条后按时间正序还原）
 //!   GET /api/profiles/sessions?profile=all&order=recent&limit=200&archived=exclude&exclude_sources=cron
-use crate::activity::{build_items, MsgRow};
+use crate::activity::{build_items, MsgRow, ACTIVITY_MESSAGE_LIMIT};
 use crate::model::*;
 use crate::text::{ev_detail, trim_chars};
 use serde::Serialize;
@@ -31,37 +31,95 @@ const ERROR_WINDOW_SECS: i64 = 24 * 3600;
 /// 复评 P2-3：明文 http 会把 Bearer 令牌放在网络上传，只允许两类场景——
 /// 本机回环（http://127.0.0.1 / localhost / [::1]）或用户显式勾选「允许明文连接」。
 ///
-/// 从地址里取主机名（小写，去掉 userinfo、端口与 IPv6 方括号）。
+/// 用标准 URL 解析取主机名（小写，去掉 userinfo、端口与 IPv6 方括号）。
 pub fn url_host(base: &str) -> String {
     let b = base.trim();
-    let after = match b.find("://") {
-        Some(i) => &b[i + 3..],
-        None => b,
-    };
-    let authority = after.split(['/', '?', '#']).next().unwrap_or("");
-    let hostport = authority.rsplit('@').next().unwrap_or("");
-    if let Some(rest) = hostport.strip_prefix('[') {
-        return rest.split(']').next().unwrap_or("").to_ascii_lowercase();
+    if b.is_empty() {
+        return String::new();
     }
-    hostport
-        .split(':')
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase()
+    let parsed = url::Url::parse(b).ok().or_else(|| {
+        if b.contains("://") {
+            None
+        } else {
+            url::Url::parse(&format!("http://{b}")).ok()
+        }
+    });
+    match parsed.and_then(|u| u.host_str().map(str::to_string)) {
+        Some(h) => h
+            .trim_matches(|c| c == '[' || c == ']')
+            .to_ascii_lowercase(),
+        None => String::new(),
+    }
 }
 
-/// 主机名是否本机回环（localhost / *.localhost / 127.0.0.0-8 / ::1）。
+/// 主机名是否本机回环：仅 localhost / *.localhost、合法 127.0.0.0/8 IPv4、::1。
+/// 用标准 IP 解析判断，域名不能靠 `127.` 前缀冒充（`127.evil.com` 不算回环）。
 pub fn is_loopback_host(host: &str) -> bool {
-    let h = host
-        .trim_matches(|c| c == '[' || c == ']')
-        .to_ascii_lowercase();
-    h == "localhost" || h.ends_with(".localhost") || h == "::1" || h.starts_with("127.")
+    let mut h = host.trim().to_ascii_lowercase();
+    if h.starts_with('[') && h.ends_with(']') && h.len() >= 2 {
+        h = h[1..h.len() - 1].to_string();
+    }
+    if h == "localhost" || h.ends_with(".localhost") {
+        return true;
+    }
+    match h.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(ip)) => ip.is_loopback(),
+        Ok(std::net::IpAddr::V6(ip)) => ip.is_loopback(),
+        Err(_) => false,
+    }
 }
 
 /// 明文 http 且主机不是本机回环 → 需要用户显式确认风险（UI 勾选后传 `allow_insecure=true`）。
 pub fn needs_insecure_ack(base: &str) -> bool {
-    let b = base.trim().to_ascii_lowercase();
-    b.starts_with("http://") && !is_loopback_host(&url_host(base))
+    let b = base.trim();
+    let is_http = url::Url::parse(b)
+        .map(|u| u.scheme() == "http")
+        .unwrap_or_else(|_| b.to_ascii_lowercase().starts_with("http://"));
+    is_http && !is_loopback_host(&url_host(b))
+}
+
+/// URL origin（scheme + host + port，已归一化：scheme/host 小写、默认端口省略）。
+/// 非 http(s) 或解析失败返回空串；用于把已保存的 Bearer 令牌绑定到原服务器。
+pub fn url_origin(base: &str) -> String {
+    let Ok(u) = url::Url::parse(base.trim()) else {
+        return String::new();
+    };
+    if !matches!(u.scheme(), "http" | "https") {
+        return String::new();
+    }
+    u.origin().ascii_serialization()
+}
+
+/// 两个地址是否同一 origin（scheme + host + port）；任一方无效都返回 false。
+pub fn same_origin(a: &str, b: &str) -> bool {
+    let oa = url_origin(a);
+    !oa.is_empty() && oa == url_origin(b)
+}
+
+/// 试连时选择访问令牌：显式输入优先；留空时仅当目标与已保存 URL 同 origin 才复用已保存令牌，
+/// 否则拒绝并提示重新输入（绝不把旧服务器的 Bearer 发给新 origin）。
+pub fn token_for_test(
+    url: &str,
+    input: Option<&str>,
+    saved_url: &str,
+    saved_token: &str,
+) -> Result<String, String> {
+    if let Some(t) = input.map(str::trim).filter(|t| !t.is_empty()) {
+        return Ok(t.to_string());
+    }
+    let saved = saved_token.trim();
+    if saved.is_empty() {
+        return Ok(String::new());
+    }
+    if same_origin(url, saved_url) {
+        Ok(saved.to_string())
+    } else {
+        Err(format!(
+            "目标地址（{}）与原保存地址（{}）不同源，不能复用已保存的访问令牌；请重新输入令牌后再测试",
+            url_origin(url),
+            url_origin(saved_url)
+        ))
+    }
 }
 
 /// 校验地址的明文风险：未确认时拒绝并给出可操作提示。
@@ -394,6 +452,48 @@ struct Detail {
     children: Vec<String>,
 }
 
+/// 远程详情请求的最大并发（线程 / 连接）数：看板任务数再多也不会打爆本机或 Hermes。
+const DETAIL_FETCH_CONCURRENCY: usize = 4;
+
+/// 有界并发抓取一批任务详情：最多 `DETAIL_FETCH_CONCURRENCY` 个 worker 共享同一个
+/// `Remote`（reqwest blocking Client 连接池复用），返回结果严格按 `ids` 原顺序排列。
+/// 单个请求失败保留该任务的 Err（不在这里吞掉），交给调用方按原错误语义处理。
+fn fetch_details_bounded(r: &Remote, board: &str, ids: &[String]) -> Vec<Result<Detail, String>> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
+
+    if ids.is_empty() {
+        return Vec::new();
+    }
+    let workers = DETAIL_FETCH_CONCURRENCY.min(ids.len()).max(1);
+    let next = AtomicUsize::new(0);
+    let slots: Vec<Mutex<Option<Result<Detail, String>>>> =
+        (0..ids.len()).map(|_| Mutex::new(None)).collect();
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| loop {
+                let i = next.fetch_add(1, Ordering::Relaxed);
+                if i >= ids.len() {
+                    break;
+                }
+                let res = fetch_detail(r, board, &ids[i]);
+                if let Ok(mut slot) = slots[i].lock() {
+                    *slot = Some(res);
+                }
+            });
+        }
+    });
+    slots
+        .into_iter()
+        .map(|m| {
+            m.into_inner()
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| Err("远程详情请求未返回结果".to_string()))
+        })
+        .collect()
+}
+
 fn fetch_detail(r: &Remote, board: &str, task_id: &str) -> Result<Detail, String> {
     let v = r.get(
         &format!(
@@ -470,29 +570,24 @@ fn payload_obj(v: Option<&Value>) -> serde_json::Map<String, Value> {
     }
 }
 
-fn build_remote_activity(
-    r: &Remote,
-    sid: &str,
-    profile: &str,
-    db: &str,
-    task_id: &str,
-    run_id: i64,
-    workspace: &str,
-) -> Result<Activity, String> {
-    let pq = if profile.is_empty() {
-        String::new()
-    } else {
-        format!("profile={}&", enc(profile))
-    };
-    let msgs = r.get(
-        &format!(
-            "/api/sessions/{}/messages?{}limit=500&order=oldest",
-            enc(sid),
-            pq
-        ),
-        None,
-    )?;
-    let rows: Vec<MsgRow> = msgs
+fn remote_messages_path(sid: &str, profile: &str, limit: usize) -> String {
+    let mut q = String::new();
+    if !profile.is_empty() {
+        q.push_str("profile=");
+        q.push_str(&enc(profile));
+        q.push('&');
+    }
+    q.push_str(&format!("limit={limit}&order=latest"));
+    format!("/api/sessions/{}/messages?{q}", enc(sid))
+}
+
+/// 把远程响应还原成时间正序的最近 `limit` 条消息行。
+///
+/// `order=latest` 的响应可能按最新在前返回；`build_items` 依赖助手 `tool_calls`
+/// 先出现、随后 `role=tool` 才能把结果关联到对应调用，因此这里先按时间/ID 升序
+/// 排序，再防御性地只保留最新 `limit` 条（服务端忽略 limit 时也不丢最新窗口）。
+fn recent_rows_from_payload(v: &Value, limit: usize) -> Vec<MsgRow> {
+    let mut rows: Vec<MsgRow> = v
         .get("messages")
         .and_then(|m| m.as_array())
         .map(|a| {
@@ -519,6 +614,27 @@ fn build_remote_activity(
                 .collect()
         })
         .unwrap_or_default();
+    rows.sort_by(|a, b| a.ts.total_cmp(&b.ts).then_with(|| a.mid.cmp(&b.mid)));
+    if rows.len() > limit {
+        rows = rows.split_off(rows.len() - limit);
+    }
+    rows
+}
+
+fn build_remote_activity(
+    r: &Remote,
+    sid: &str,
+    profile: &str,
+    db: &str,
+    task_id: &str,
+    run_id: i64,
+    workspace: &str,
+) -> Result<Activity, String> {
+    let msgs = r.get(
+        &remote_messages_path(sid, profile, ACTIVITY_MESSAGE_LIMIT),
+        None,
+    )?;
+    let rows = recent_rows_from_payload(&msgs, ACTIVITY_MESSAGE_LIMIT);
     let (items, stats) = build_items(rows, workspace);
     let total = items.len();
 
@@ -627,13 +743,14 @@ pub fn get_flow(r: &Remote, board: &str, project_id: &str) -> Result<Flow, Strin
     let mut boundary_ids: BTreeSet<String> = BTreeSet::new();
     let ids: BTreeSet<String> = trows.iter().map(|t| t.id.clone()).collect();
 
-    // 详情：项目内任务全取（runs/events/comments/links）；边界节点单独补齐
+    // 详情：项目内任务全取（runs/events/comments/links）；边界节点单独补齐。
+    // 远程逐个请求是本机看板列表之外最大的串行开销：用有界并发抓取，再按任务原顺序归并，
+    // 保证边 / 边界节点 / 错误上报顺序与旧串行实现一致。
+    let detail_ids: Vec<String> = trows.iter().map(|t| t.id.clone()).collect();
+    let fetched = fetch_details_bounded(r, board, &detail_ids);
     let mut details: HashMap<String, Detail> = HashMap::new();
-    for t in &trows {
-        if !t.has_links {
-            // 没有链接的子任务也仍需要 runs/events/comments → 一样取详情，但数据量小
-        }
-        match fetch_detail(r, board, &t.id) {
+    for (t, res) in trows.iter().zip(fetched) {
+        match res {
             Ok(d) => {
                 for p in &d.parents {
                     let pi = ids.contains(p);
@@ -1454,6 +1571,9 @@ mod tests {
         assert_eq!(url_host("http://user:pw@10.0.0.5:80"), "10.0.0.5");
         assert_eq!(url_host("http://[::1]:59894"), "::1");
         assert_eq!(url_host("http://[fe80::1]/"), "fe80::1");
+        assert_eq!(url_host("http://127.evil.com"), "127.evil.com");
+        assert_eq!(url_host("http://127.0.0.1@evil.com:80"), "evil.com");
+        assert_eq!(url_host("192.168.1.10:59894"), "192.168.1.10");
         assert_eq!(url_host(""), "");
     }
 
@@ -1462,10 +1582,13 @@ mod tests {
         for h in [
             "localhost",
             "LOCALHOST",
+            "dev.localhost",
             "127.0.0.1",
             "127.1.2.3",
+            "127.255.255.254",
             "::1",
             "[::1]",
+            "0:0:0:0:0:0:0:1",
         ] {
             assert!(is_loopback_host(h), "{h} 应算回环");
         }
@@ -1474,6 +1597,17 @@ mod tests {
             "10.0.0.1",
             "example.com",
             "localhost.evil.com",
+            "localhost.",
+            "127.evil.com",
+            "127.0.0.1.evil.com",
+            "127.0.0.1.evil.com:80",
+            "127.0.0.256",
+            "127.0.0.01",
+            "127.0.0.1.2",
+            "127.1",
+            "127",
+            "::2",
+            "::ffff:127.0.0.1",
             "0.0.0.0",
         ] {
             assert!(!is_loopback_host(h), "{h} 不该算回环");
@@ -1486,10 +1620,112 @@ mod tests {
         assert!(!needs_insecure_ack("http://127.0.0.1:59894"));
         assert!(!needs_insecure_ack("http://localhost:59894/"));
         assert!(!needs_insecure_ack("http://[::1]:59894"));
+        assert!(!needs_insecure_ack("http://dev.localhost:59894"));
+        assert!(!needs_insecure_ack("http://user@127.0.0.1:59894"));
         assert!(needs_insecure_ack("http://192.168.1.10:59894"));
         assert!(needs_insecure_ack("http://flowlens.lan:59894"));
+        assert!(needs_insecure_ack("http://127.evil.com:59894"));
+        assert!(needs_insecure_ack("http://127.0.0.1.evil.com"));
+        assert!(needs_insecure_ack("http://localhost.evil.com:59894"));
+        assert!(needs_insecure_ack("http://127.0.0.1@evil.com:59894"));
         /* 缺 scheme 的地址不在这里判，交给 Remote::new 的 scheme 检查 */
         assert!(!needs_insecure_ack("192.168.1.10:59894"));
+    }
+
+    #[test]
+    fn url_origin_normalizes_scheme_host_and_default_port() {
+        assert_eq!(
+            url_origin("http://127.0.0.1:59894/api"),
+            "http://127.0.0.1:59894"
+        );
+        assert_eq!(url_origin("HTTPS://Example.COM/x"), "https://example.com");
+        assert_eq!(
+            url_origin("https://example.com:443/x"),
+            "https://example.com"
+        );
+        assert_eq!(url_origin("http://[::1]:59894/"), "http://[::1]:59894");
+        assert_eq!(
+            url_origin("http://user:pw@10.0.0.5:80/a"),
+            "http://10.0.0.5"
+        );
+        assert_eq!(
+            url_origin("http://127.0.0.1:59894/a"),
+            url_origin("http://127.0.0.1:59894/b")
+        );
+        assert_eq!(url_origin("ftp://host/x"), "");
+        assert_eq!(url_origin("not a url"), "");
+        assert!(same_origin(
+            "http://127.0.0.1:59894/a",
+            "http://127.0.0.1:59894/b"
+        ));
+        assert!(!same_origin(
+            "http://127.0.0.1:59894",
+            "http://127.0.0.1:60000"
+        ));
+        assert!(!same_origin(
+            "http://127.0.0.1:59894",
+            "https://127.0.0.1:59894"
+        ));
+        assert!(!same_origin(
+            "http://localhost:59894",
+            "http://127.0.0.1:59894"
+        ));
+        assert!(!same_origin("", ""));
+    }
+
+    #[test]
+    fn test_token_reuses_saved_only_for_same_origin() {
+        // 显式输入优先，即使换了 origin 也用新令牌
+        assert_eq!(
+            token_for_test(
+                "http://new.example.com:59894",
+                Some("  tok-new  "),
+                "http://old.example.com:59894",
+                "tok-old"
+            )
+            .unwrap(),
+            "tok-new"
+        );
+        // 同 origin 改路径 / 主机大小写 / 默认端口 → 复用
+        assert_eq!(
+            token_for_test(
+                "http://127.0.0.1:59894/other",
+                None,
+                "http://127.0.0.1:59894/api",
+                "saved"
+            )
+            .unwrap(),
+            "saved"
+        );
+        assert_eq!(
+            token_for_test(
+                "HTTP://LOCALHOST:80/x",
+                Some(""),
+                "http://localhost/y",
+                "saved"
+            )
+            .unwrap(),
+            "saved"
+        );
+        // 端口 / 主机 / scheme 任一变 → 拒绝复用并提示重新输入
+        for (url, saved_url) in [
+            ("http://127.0.0.1:60000", "http://127.0.0.1:59894"),
+            ("http://localhost:59894", "http://127.0.0.1:59894"),
+            ("http://192.168.1.10:59894", "https://192.168.1.10:59894"),
+            ("http://127.evil.com:59894", "http://127.0.0.1:59894"),
+        ] {
+            let err = token_for_test(url, Some(""), saved_url, "saved").unwrap_err();
+            assert!(
+                err.contains("不同源") && err.contains("令牌"),
+                "{url} vs {saved_url}: {err}"
+            );
+            assert!(!err.contains("saved"), "错误文案不能泄漏旧令牌");
+        }
+        // 没有已保存令牌：空令牌继续（兼容无鉴权 / 由服务端返回 401）
+        assert_eq!(
+            token_for_test("http://192.168.1.10:59894", None, "", "").unwrap(),
+            ""
+        );
     }
 
     #[test]
@@ -1509,5 +1745,339 @@ mod tests {
         };
         assert!(e.contains("允许明文连接"), "{e}");
         assert!(Remote::new("http://127.0.0.1:59894", "t", false).is_ok());
+    }
+
+    #[test]
+    fn remote_messages_request_uses_latest_window() {
+        assert_eq!(
+            remote_messages_path("s 1", "backend dev", ACTIVITY_MESSAGE_LIMIT),
+            "/api/sessions/s%201/messages?profile=backend%20dev&limit=500&order=latest"
+        );
+        assert_eq!(
+            remote_messages_path("sid", "", ACTIVITY_MESSAGE_LIMIT),
+            "/api/sessions/sid/messages?limit=500&order=latest"
+        );
+    }
+
+    #[test]
+    fn remote_latest_messages_over_500_restore_chronological_tool_links() {
+        // 模拟服务端 order=latest 返回 620 条（最新在前）：客户端应只保留最新 500 条
+        // （250 组 assistant tool_call + tool 结果）并按时间正序还原，保证工具关联不丢。
+        let mut messages = Vec::new();
+        for id in (1..=620).rev() {
+            if id % 2 == 1 {
+                let cid = format!("c{id}");
+                messages.push(serde_json::json!({
+                    "id": id,
+                    "role": "assistant",
+                    "active": true,
+                    "content": null,
+                    "tool_calls": [{
+                        "call_id": cid,
+                        "function": {"name": "terminal", "arguments": "{\"command\":\"echo ok\"}"}
+                    }],
+                    "timestamp": 1_700_000_000.0 + id as f64,
+                }));
+            } else {
+                let cid = format!("c{}", id - 1);
+                messages.push(serde_json::json!({
+                    "id": id,
+                    "role": "tool",
+                    "active": true,
+                    "tool_call_id": cid,
+                    "content": "{\"exit_code\":0,\"output\":\"ok\"}",
+                    "timestamp": 1_700_000_000.0 + id as f64,
+                }));
+            }
+        }
+        let payload = serde_json::json!({ "messages": messages });
+        let rows = recent_rows_from_payload(&payload, ACTIVITY_MESSAGE_LIMIT);
+        assert_eq!(rows.len(), 500);
+        assert_eq!(rows.first().map(|r| r.mid), Some(121));
+        assert_eq!(rows.last().map(|r| r.mid), Some(620));
+        assert!(rows.windows(2).all(|w| w[0].mid < w[1].mid));
+        assert!(rows.windows(2).all(|w| w[0].ts <= w[1].ts));
+
+        let (items, stats) = build_items(rows, "/ws");
+        assert_eq!(items.len(), 250);
+        assert_eq!(stats.ok, 250);
+        assert_eq!(stats.running, 0);
+        assert!(items.iter().all(|it| it.status == "ok"));
+        assert_eq!(
+            items.first().and_then(|it| it.tool.as_deref()),
+            Some("terminal")
+        );
+    }
+
+    #[test]
+    fn remote_recent_rows_sorts_any_server_order_and_keeps_latest_window() {
+        // 服务端即便按时间正序（或乱序）返回，也只保留最新 limit 条并恢复时间正序；
+        // 最新消息不会被更早的消息挤掉，也不要求服务端额外理解客户端排序。
+        let payload = serde_json::json!({ "messages": [
+            { "id": 1, "role": "assistant", "active": true, "content": "old-1", "timestamp": 10.0 },
+            { "id": 3, "role": "assistant", "active": true, "content": "old-3", "timestamp": 30.0 },
+            { "id": 2, "role": "assistant", "active": true, "content": "old-2", "timestamp": 20.0 },
+            { "id": 5, "role": "assistant", "active": true, "content": "latest-5", "timestamp": 50.0 },
+            { "id": 4, "role": "assistant", "active": true, "content": "latest-4", "timestamp": 40.0 },
+        ]});
+        let rows = recent_rows_from_payload(&payload, 3);
+        assert_eq!(
+            rows.iter().map(|r| r.mid).collect::<Vec<_>>(),
+            vec![3, 4, 5],
+            "只留最新 3 条并按时间正序"
+        );
+        assert_eq!(
+            rows.last().and_then(|r| r.content.as_deref()),
+            Some("latest-5")
+        );
+        // 同时间戳按消息 id 稳定排序，避免时间戳精度不足造成乱序。
+        let tie = serde_json::json!({ "messages": [
+            { "id": 9, "role": "assistant", "active": true, "content": "n9", "timestamp": 100.0 },
+            { "id": 7, "role": "assistant", "active": true, "content": "n7", "timestamp": 100.0 },
+            { "id": 8, "role": "assistant", "active": true, "content": "n8", "timestamp": 100.0 },
+        ]});
+        assert_eq!(
+            recent_rows_from_payload(&tie, 10)
+                .iter()
+                .map(|r| r.mid)
+                .collect::<Vec<_>>(),
+            vec![7, 8, 9]
+        );
+    }
+
+    /// 极简本地 HTTP 测试服务器（每个连接独立线程）：只处理 GET，handler 返回 (状态码, JSON 文本)。
+    struct TestServer {
+        base: String,
+        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        join: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl TestServer {
+        fn start<F>(handler: F) -> TestServer
+        where
+            F: Fn(&str) -> (u16, String) + Send + Sync + 'static,
+        {
+            use std::io::{Read, Write};
+            use std::sync::atomic::{AtomicBool, Ordering};
+            use std::sync::Arc;
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let stop = Arc::new(AtomicBool::new(false));
+            let stop_t = stop.clone();
+            let handler = Arc::new(handler);
+            let join = std::thread::spawn(move || {
+                while !stop_t.load(Ordering::Relaxed) {
+                    match listener.accept() {
+                        Ok((mut stream, _)) => {
+                            let h = handler.clone();
+                            std::thread::spawn(move || {
+                                // macOS 上 accept 出来的 socket 可能继承监听端的非阻塞标志；
+                                // 先切回阻塞模式，否则请求字节尚未到达时 read 会立刻 WouldBlock。
+                                let _ = stream.set_nonblocking(false);
+                                let _ = stream
+                                    .set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                                let mut buf = Vec::new();
+                                let mut chunk = [0u8; 1024];
+                                while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                                    match stream.read(&mut chunk) {
+                                        Ok(0) | Err(_) => break,
+                                        Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                                    }
+                                    if buf.len() > 64 * 1024 {
+                                        break;
+                                    }
+                                }
+                                let req = String::from_utf8_lossy(&buf);
+                                let path = req
+                                    .lines()
+                                    .next()
+                                    .and_then(|l| l.split_whitespace().nth(1))
+                                    .unwrap_or("/")
+                                    .to_string();
+                                let (code, body) = h(&path);
+                                let reason = if code == 200 { "OK" } else { "ERR" };
+                                let resp = format!(
+                                    "HTTP/1.1 {code} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                                    body.len()
+                                );
+                                let _ = stream.write_all(resp.as_bytes());
+                                let _ = stream.flush();
+                            });
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(std::time::Duration::from_millis(2));
+                        }
+                        Err(_) => {
+                            // 非阻塞 accept 的瞬时错误（EINTR / 排队连接被对端关闭等）不能让
+                            // 测试服务器退出，否则后续请求会变成「无法连接」造成偶发失败。
+                            if stop_t.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(2));
+                        }
+                    }
+                }
+            });
+            TestServer {
+                base: format!("http://{addr}"),
+                stop,
+                join: Some(join),
+            }
+        }
+    }
+
+    impl Drop for TestServer {
+        fn drop(&mut self) {
+            self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            if let Some(j) = self.join.take() {
+                let _ = j.join();
+            }
+        }
+    }
+
+    fn test_board_json(task_ids: &[&str]) -> String {
+        let tasks: Vec<Value> = task_ids
+            .iter()
+            .map(|id| {
+                serde_json::json!({
+                    "id": id,
+                    "title": format!("任务 {id}"),
+                    "status": "done",
+                    "project_id": "p1",
+                    "created_at": 100,
+                    "link_counts": {"parents": 0, "children": 0}
+                })
+            })
+            .collect();
+        serde_json::json!({ "columns": [{ "tasks": tasks }] }).to_string()
+    }
+
+    fn test_projects_json() -> String {
+        serde_json::json!({
+            "projects": [{
+                "id": "p1", "slug": "p1", "name": "项目一", "primary_path": "", "profile": "dev"
+            }]
+        })
+        .to_string()
+    }
+
+    fn test_boards_json() -> String {
+        serde_json::json!({ "boards": [{ "slug": "dev" }, { "slug": "dev2" }] }).to_string()
+    }
+
+    fn task_id_from_detail_path(path: &str) -> String {
+        path.trim_start_matches("/api/plugins/kanban/tasks/")
+            .split('?')
+            .next()
+            .unwrap_or("")
+            .to_string()
+    }
+
+    #[test]
+    fn remote_get_flow_bounds_detail_concurrency_and_keeps_results() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, Condvar, Mutex};
+        let ids: Vec<&str> = vec!["t_1", "t_2", "t_3", "t_4", "t_5", "t_6", "t_7", "t_8"];
+        // (当前在途数, 历史峰值)：第一个到达的详情请求最多等 400ms 看是否真有第二个并发，
+        // 避免调度抖动时在 1 个请求内测不出并发；若实现退化成串行则每次超时且峰值=1。
+        let gate = Arc::new((Mutex::new((0usize, 0usize)), Condvar::new()));
+        let detail_hits = Arc::new(AtomicUsize::new(0));
+        let (gate_h, hits_h) = (gate.clone(), detail_hits.clone());
+        let boards = ids.clone();
+        let srv = TestServer::start(move |path| {
+            if path.starts_with("/api/plugins/kanban/projects") {
+                return (200, test_projects_json());
+            }
+            if path == "/api/plugins/kanban/boards" {
+                return (200, test_boards_json());
+            }
+            if path.starts_with("/api/plugins/kanban/board?") {
+                return (200, test_board_json(&boards));
+            }
+            if path.starts_with("/api/plugins/kanban/tasks/") {
+                let tid = task_id_from_detail_path(path);
+                hits_h.fetch_add(1, Ordering::SeqCst);
+                let (lock, cv) = &*gate_h;
+                let mut g = lock.lock().unwrap();
+                g.0 += 1;
+                if g.0 > g.1 {
+                    g.1 = g.0;
+                }
+                if g.1 < 2 {
+                    let (g2, _) = cv
+                        .wait_timeout_while(g, std::time::Duration::from_millis(400), |s| s.1 < 2)
+                        .unwrap();
+                    g = g2;
+                } else {
+                    cv.notify_all();
+                }
+                g.0 -= 1;
+                drop(g);
+                let body = serde_json::json!({
+                    "id": tid, "runs": [], "events": [], "comments": [],
+                    "links": {"parents": [], "children": []}
+                })
+                .to_string();
+                return (200, body);
+            }
+            (404, "{}".to_string())
+        });
+        let r = Remote::new(&srv.base, "", false).unwrap();
+        let flow = get_flow(&r, "dev", "p1").unwrap();
+        assert_eq!(flow.nodes.len(), 8);
+        assert_eq!(detail_hits.load(Ordering::SeqCst), 8);
+        let peak = gate.0.lock().unwrap().1;
+        assert!(
+            peak >= 2,
+            "详情请求应并发抓取（至少 2 个同时在途），实际峰值 {peak}"
+        );
+        assert!(
+            peak <= DETAIL_FETCH_CONCURRENCY,
+            "详情并发不得超过上限 {DETAIL_FETCH_CONCURRENCY}，实际峰值 {peak}"
+        );
+        let mut got: Vec<&str> = flow.nodes.iter().map(|n| n.id.as_str()).collect();
+        got.sort_unstable();
+        assert_eq!(got, ids);
+    }
+
+    #[test]
+    fn remote_get_flow_keeps_detail_error_semantics() {
+        let srv = TestServer::start(|path| {
+            if path.starts_with("/api/plugins/kanban/projects") {
+                return (200, test_projects_json());
+            }
+            if path == "/api/plugins/kanban/boards" {
+                return (200, test_boards_json());
+            }
+            if path.starts_with("/api/plugins/kanban/board?") {
+                if path.contains("board=dev2") {
+                    return (200, test_board_json(&["t_ok", "t_auth"]));
+                }
+                return (200, test_board_json(&["t_ok", "t_bad"]));
+            }
+            if path.starts_with("/api/plugins/kanban/tasks/") {
+                let tid = task_id_from_detail_path(path);
+                return match tid.as_str() {
+                    "t_bad" => (500, r#"{"error":"boom"}"#.to_string()),
+                    "t_auth" => (401, r#"{"error":"no token"}"#.to_string()),
+                    _ => (
+                        200,
+                        r#"{"runs":[],"events":[],"comments":[],"links":{"parents":[],"children":[]}}"#
+                            .to_string(),
+                    ),
+                };
+            }
+            (404, "{}".to_string())
+        });
+        let r = Remote::new(&srv.base, "", false).unwrap();
+        // 单个任务 500：不阻断整图，该节点仍在下钻数据缺失（runs/events 为空）。
+        let ok = get_flow(&r, "dev", "p1").unwrap();
+        assert_eq!(ok.nodes.len(), 2);
+        let bad = ok.nodes.iter().find(|n| n.id == "t_bad").unwrap();
+        assert!(bad.runs.is_empty() && bad.events.is_empty());
+        // 401：整图请求直接失败并上抛鉴权错误（与旧串行实现一致）。
+        let err = get_flow(&r, "dev2", "p1").unwrap_err();
+        assert!(err.contains("401"), "应保留 401 错误语义：{err}");
     }
 }

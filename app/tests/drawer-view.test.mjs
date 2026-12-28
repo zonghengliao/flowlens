@@ -7,6 +7,38 @@ test('fileUrl 逐段编码路径里的空格、中文与井号', () => {
   assert.equal(fileUrl(''), 'file://');
 });
 
+test('fileUrl Unix 行为保持不变（反斜杠只是文件名里的普通字符）', () => {
+  assert.equal(fileUrl('/Users/me/proj'), 'file:///Users/me/proj');
+  assert.equal(fileUrl('/Users/me/a b/c#d?e'), 'file:///Users/me/a%20b/c%23d%3Fe');
+  assert.equal(fileUrl('/tmp/a\\b'), 'file:///tmp/a%5Cb');
+  assert.equal(fileUrl('relative/path'), 'file://relative/path');
+});
+
+test('fileUrl Windows 盘符路径生成合法 file URL（盘符冒号不编码）', () => {
+  assert.equal(fileUrl('C:\\work\\repo'), 'file:///C:/work/repo');
+  assert.equal(fileUrl('D:\\my work\\任务#1'), 'file:///D:/my%20work/%E4%BB%BB%E5%8A%A1%231');
+  assert.equal(fileUrl('c:/work/repo'), 'file:///c:/work/repo');
+  // 根目录 / 尾部反斜杠 / 混合分隔符
+  assert.equal(fileUrl('C:\\'), 'file:///C:/');
+  assert.equal(fileUrl('C:\\work\\repo\\'), 'file:///C:/work/repo/');
+  assert.equal(fileUrl('C:\\work/repo\\sub'), 'file:///C:/work/repo/sub');
+  // 不再是旧实现生成的 file://C%3A%5Cwork%5Crepo
+  assert.notEqual(fileUrl('C:\\work\\repo'), 'file://C%3A%5Cwork%5Crepo');
+});
+
+test('fileUrl Windows UNC 路径映射到 file://host/share/...', () => {
+  assert.equal(fileUrl('\\\\server\\share\\repo'), 'file://server/share/repo');
+  assert.equal(fileUrl('\\\\fileserver\\团队 共享\\my work\\repo#1'), 'file://fileserver/%E5%9B%A2%E9%98%9F%20%E5%85%B1%E4%BA%AB/my%20work/repo%231');
+  assert.equal(fileUrl('\\\\server\\share'), 'file://server/share');
+});
+
+test('lightSectionHtml 在工作区是 Windows 路径时输出合法 data-open', () => {
+  const n = { id: 'T9', status: 'running', workspace: 'C:\\work\\repo' };
+  const h = lightSectionHtml(n, { connMode: 'local', board: 'dev' });
+  assert.match(h, /data-open="file:\/\/\/C:\/work\/repo"/);
+  assert.ok(!h.includes('%3A'), '盘符冒号不应被编码');
+});
+
 test('spillCls 已知结局给对应样式与中文，未知结局落 s-bad', () => {
   assert.deepEqual(spillCls('completed'), ['s-ok', '完成']);
   assert.deepEqual(spillCls('running'), ['s-run', '执行中']);
@@ -129,4 +161,22 @@ test('evRowHtml：事件行带语气类、标签、详情与时间，并转义',
   assert.match(h, /a&amp;b/);
   assert.match(h, /run #9/);
   assert.match(h, /2 分钟前/);
+});
+
+test('tabCommandsHtml：act.db 路径 HTML 转义，<img> 输入不产生原始标签', () => {
+  const evil = '/tmp/x/<img src=x onerror=alert(1)>/state.db';
+  const h = tabCommandsHtml({ runId: 9, db: evil, items: [] }, { abs: () => '', itemDur: () => '' });
+  assert.ok(!/<img/i.test(h), '不得出现原始 <img> 标签');
+  assert.match(h, /&lt;img src=x onerror=alert\(1\)&gt;/);
+  assert.match(h, /\/state\.db/);
+});
+
+test('depSectionHtml：依赖 chip 的 status 属性值转义且 CSS 变量收紧，<img> 输入不产生原始标签', () => {
+  const bad = { id: 'B', title: 'x', status: '"><img src=x onerror=alert(1)>' };
+  const nm = new Map([['B', bad]]);
+  const edges = [{ source: 'A', target: 'B' }];
+  const h = depSectionHtml({ id: 'A', status: 'todo', events: [] }, { edges, nm, rel: () => '', statusLabel: x => x.status });
+  assert.ok(!/<img/i.test(h), '不得出现原始 <img> 标签');
+  assert.match(h, /&lt;img/);
+  assert.match(h, /var\(--st-unknown\)/, '非法状态键不得拼进 CSS 变量');
 });

@@ -17,6 +17,30 @@
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard};
+
+/// 进程内串行化 settings.json 的读改写：多窗口同时保存连接 / Harness / 通知时，
+/// 避免基于旧快照写回而丢字段，也避免共用固定 .tmp 造成 rename 冲突。
+static SETTINGS_WRITE_LOCK: Mutex<()> = Mutex::new(());
+
+fn write_guard() -> MutexGuard<'static, ()> {
+    SETTINGS_WRITE_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
+/// 同目录唯一临时文件名（rename 原子替换）；跨进程并发也不会抢同一个 .tmp。
+fn unique_tmp_path(p: &std::path::Path) -> PathBuf {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let n = SEQ.fetch_add(1, Ordering::Relaxed);
+    let name = p
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "settings.json".to_string());
+    let dir = p.parent().unwrap_or_else(|| std::path::Path::new("."));
+    dir.join(format!(".{name}.{}.{n}.tmp", std::process::id()))
+}
 
 const KC_SERVICE: &str = "dev.laoliu.flowlens.remote";
 #[cfg(target_os = "macos")]
@@ -33,6 +57,57 @@ pub(crate) fn env_lookup(key: &str) -> Option<String> {
 /// 去空白后非空才算设置了（路径类环境变量的统一口径）。
 pub(crate) fn non_empty(v: Option<String>) -> Option<String> {
     v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+/// 按平台顺序解析用户主目录（纯函数，便于单测）：
+/// - Windows：优先 `USERPROFILE`，没有（或空白）再用 `HOME`；
+/// - Unix（macOS / Linux）：优先 `HOME`，没有（或空白）再用 `USERPROFILE`。
+///
+/// `windows` 由调用方注入（生产传 `cfg!(target_os = "windows")`），这样同一个函数可以在任何平台上
+/// 单测两种顺序；两个输入值也由调用方注入（生产读进程 env，测试传假值）。
+pub(crate) fn home_from_values(
+    windows: bool,
+    userprofile: Option<&str>,
+    home: Option<&str>,
+) -> Option<PathBuf> {
+    let (first, second) = if windows {
+        (userprofile, home)
+    } else {
+        (home, userprofile)
+    };
+    [first, second]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|s| !s.is_empty())
+        .map(PathBuf::from)
+}
+
+/// 用注入的环境读取器解析主目录（测试传假 map，不改进程 env）。
+pub(crate) fn home_with(env: EnvLookup) -> Option<PathBuf> {
+    let userprofile = env("USERPROFILE");
+    let home = env("HOME");
+    home_from_values(
+        cfg!(target_os = "windows"),
+        userprofile.as_deref(),
+        home.as_deref(),
+    )
+}
+
+/// 当前进程主目录：Windows 优先 USERPROFILE、Unix 优先 HOME；两者都缺失时返回 None。
+/// 所有需要 `~` / `~/xxx` / `%USERPROFILE%` 的数据路径都走这里，避免 Windows 上只找 HOME。
+pub fn home_dir() -> Option<PathBuf> {
+    home_with(&env_lookup)
+}
+
+/// 是否为可接受的本机绝对路径写法（纯函数，便于跨平台单测）：
+/// `/abs`、`~/x`、`~\x`、Windows 盘符绝对路径（`C:\x` / `C:/x`）与 UNC（`\\server\share`）。
+pub(crate) fn is_absolute_user_path(p: &str) -> bool {
+    if p.starts_with('/') || p.starts_with("~/") || p.starts_with("~\\") || p.starts_with("\\\\") {
+        return true;
+    }
+    let b = p.as_bytes();
+    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/')
 }
 
 fn kc_service_from(env: EnvLookup) -> String {
@@ -99,6 +174,24 @@ fn keychain_set(service: &str, token: &str) -> Result<(), String> {
 
 #[cfg(not(target_os = "macos"))]
 fn keychain_set(_service: &str, _token: &str) -> Result<(), String> {
+    Ok(())
+}
+
+/// 清掉 Keychain 里的远程令牌（origin 变更后旧令牌不得再被配对到新地址）。
+/// 条目本来就不存在视为成功；删除后仍能读到旧值才算失败。
+#[cfg(target_os = "macos")]
+fn keychain_clear(service: &str) -> Result<(), String> {
+    let _ = std::process::Command::new("/usr/bin/security")
+        .args(["delete-generic-password", "-s", service, "-a", KC_ACCOUNT])
+        .output();
+    if keychain_get(service).is_some() {
+        return Err("清理 macOS Keychain 中的旧远程令牌失败".to_string());
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn keychain_clear(_service: &str) -> Result<(), String> {
     Ok(())
 }
 
@@ -172,8 +265,11 @@ pub fn normalize_harness(cfg: HarnessCfg) -> Result<HarnessCfg, String> {
     if dir.chars().count() > 400 {
         return Err("Codex 会话目录路径太长".to_string());
     }
-    if !dir.is_empty() && !(dir.starts_with('/') || dir.starts_with("~/")) {
-        return Err("Codex 会话目录要填绝对路径，例如 ~/.codex/sessions".to_string());
+    if !dir.is_empty() && !is_absolute_user_path(&dir) {
+        return Err(
+            "Codex 会话目录要填绝对路径，例如 ~/.codex/sessions 或 C:\\Users\\you\\.codex\\sessions"
+                .to_string(),
+        );
     }
     Ok(HarnessCfg {
         codex_enabled: cfg.codex_enabled,
@@ -310,9 +406,8 @@ pub(crate) fn config_dir_with(env: EnvLookup) -> PathBuf {
     }
     #[cfg(target_os = "macos")]
     {
-        let home = env("HOME").unwrap_or_else(|| "/".into());
-        PathBuf::from(home)
-            .join("Library")
+        let home = home_with(env).unwrap_or_else(|| PathBuf::from("/"));
+        home.join("Library")
             .join("Application Support")
             .join("dev.laoliu.flowlens")
     }
@@ -323,8 +418,8 @@ pub(crate) fn config_dir_with(env: EnvLookup) -> PathBuf {
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        let home = env("HOME").unwrap_or_else(|| "/".into());
-        let base = env("XDG_CONFIG_HOME").unwrap_or_else(|| format!("{home}/.config"));
+        let home = home_with(env).unwrap_or_else(|| PathBuf::from("/"));
+        let base = env("XDG_CONFIG_HOME").unwrap_or_else(|| format!("{}/.config", home.display()));
         PathBuf::from(base).join("flowlens")
     }
 }
@@ -375,6 +470,13 @@ impl Store {
     }
 
     fn load(&self) -> Settings {
+        // 读也拿同一把锁：可与 save 的读改写串行，避免读到正在迁移 Keychain 的中间态。
+        let _guard = write_guard();
+        self.load_unlocked()
+    }
+
+    /// 调用方必须已持有 `SETTINGS_WRITE_LOCK`（save* 与 load 都走这里，避免重入死锁）。
+    fn load_unlocked(&self) -> Settings {
         let Ok(raw) = std::fs::read_to_string(&self.path) else {
             return Settings::default();
         };
@@ -412,12 +514,22 @@ impl Store {
             if !(url.starts_with("http://") || url.starts_with("https://")) {
                 return Err("远程地址必须以 http:// 或 https:// 开头".to_string());
             }
+            if crate::remote::url_origin(&url).is_empty() {
+                return Err(
+                    "远程地址格式不合法，请填写完整地址（如 https://host:port）".to_string()
+                );
+            }
             crate::remote::check_insecure_ack(&url, allow_insecure)?;
         }
-        let prev = self.load();
+        let _guard = write_guard();
+        let prev = self.load_unlocked();
+        // 令牌按 origin（scheme + host + port）绑定：留空时仅同 origin 才沿用旧令牌；
+        // 本地模式不发远程请求，保留已存令牌。
         let token = match token.map(|t| t.trim()) {
             Some(t) if !t.is_empty() => t.to_string(),
-            _ => prev.remote.token.clone(),
+            _ if mode != "remote" => prev.remote.token.clone(),
+            _ if crate::remote::same_origin(&url, &prev.remote.url) => prev.remote.token.clone(),
+            _ => String::new(),
         };
         let s = Settings {
             mode,
@@ -429,52 +541,69 @@ impl Store {
             harness: prev.harness,
             notify: prev.notify,
         };
-        if self.keychain && !s.remote.token.is_empty() {
-            keychain_set(&self.kc_service, &s.remote.token)?;
+        if self.keychain {
+            if !s.remote.token.is_empty() {
+                keychain_set(&self.kc_service, &s.remote.token)?;
+            } else {
+                // origin 变更后不沿用旧令牌：同时清掉 Keychain 旧条目，避免下次 load 又把旧令牌配给新地址。
+                keychain_clear(&self.kc_service)?;
+            }
         }
         self.write(&s)?;
         Ok(s)
     }
 
     fn save_harness(&self, cfg: HarnessCfg) -> Result<Settings, String> {
-        let mut s = self.load();
-        s.harness = normalize_harness(cfg)?;
+        let cfg = normalize_harness(cfg)?;
+        let _guard = write_guard();
+        let mut s = self.load_unlocked();
+        s.harness = cfg;
         self.write(&s)?;
         Ok(s)
     }
 
     /// 保存通知配置：只动 notify 字段，其余（连接 / Harness / Keychain 令牌）原样保留。
     fn save_notify(&self, cfg: NotifyCfg) -> Result<Settings, String> {
-        let mut s = self.load();
-        s.notify = normalize_notify(cfg)?;
+        let cfg = normalize_notify(cfg)?;
+        let _guard = write_guard();
+        let mut s = self.load_unlocked();
+        s.notify = cfg;
         self.write(&s)?;
         Ok(s)
     }
 
+    /// 写盘（调用方必须已持有 `SETTINGS_WRITE_LOCK`）。
     fn write(&self, s: &Settings) -> Result<(), String> {
         use std::io::Write;
         let p = &self.path;
         if let Some(dir) = p.parent() {
             std::fs::create_dir_all(dir).map_err(|e| format!("创建配置目录失败：{e}"))?;
         }
-        let tmp = p.with_extension("json.tmp");
+        let tmp = unique_tmp_path(p);
         let mut persisted = s.clone();
         if self.keychain {
             persisted.remote.token.clear();
         }
         let body = serde_json::to_string_pretty(&persisted).map_err(|e| e.to_string())?;
-        {
-            let mut f = std::fs::File::create(&tmp).map_err(|e| format!("写配置失败：{e}"))?;
-            f.write_all(body.as_bytes())
-                .map_err(|e| format!("写配置失败：{e}"))?;
-            f.sync_all().ok();
+        let res: Result<(), String> = (|| {
+            {
+                let mut f = std::fs::File::create(&tmp).map_err(|e| format!("写配置失败：{e}"))?;
+                f.write_all(body.as_bytes())
+                    .map_err(|e| format!("写配置失败：{e}"))?;
+                f.sync_all().ok();
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+            }
+            std::fs::rename(&tmp, p).map_err(|e| format!("保存配置失败：{e}"))?;
+            Ok(())
+        })();
+        if res.is_err() {
+            let _ = std::fs::remove_file(&tmp);
         }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
-        }
-        std::fs::rename(&tmp, p).map_err(|e| format!("保存配置失败：{e}"))?;
+        res?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -498,7 +627,8 @@ pub fn load() -> Settings {
 
 /// 校验并保存。`token`:
 /// - Some(非空) → 用新令牌
-/// - Some("") / None → 沿用已存令牌（用户只改地址时不强制重填）
+/// - Some("") / None → 仅当 URL origin（scheme + host + port）未变时沿用已存令牌；
+///   换了服务器 / 端口 / 协议则清空，绝不把旧 Bearer 发给新 origin
 pub fn save(
     mode: &str,
     url: &str,
@@ -565,9 +695,9 @@ mod tests {
         let l = st.load();
         assert_eq!(l.mode, "remote");
         assert_eq!(l.remote.token, "tok-abc");
-        // 改地址不重填令牌 → 沿用
+        // 同一 origin 下改路径不重填令牌 → 沿用（端口/主机/scheme 变更不得沿用，见单独测试）
         let s2 = st
-            .save("remote", "http://127.0.0.1:60000", Some(""), false)
+            .save("remote", "http://127.0.0.1:59894/api", Some(""), false)
             .unwrap();
         assert_eq!(s2.remote.token, "tok-abc");
         // 非法地址
@@ -606,6 +736,98 @@ mod tests {
         // 再保存连接设置不会冲掉 Harness 配置
         let s5 = st.save("local", "", None, false).unwrap();
         assert_eq!(s5.harness.deepseek_keywords, "deepseek, foo");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 令牌按 origin 绑定：同 origin 改路径沿用；端口 / 主机 / scheme 变化清空；
+    /// 显式输入新令牌优先；本地模式保留令牌但清空远程地址，再次远程需重填。
+    #[test]
+    fn token_reuse_is_origin_bound() {
+        let dir = tmp_dir("token_origin");
+        let st = Store::for_test(&dir.join("settings.json"), false, "");
+        st.save("remote", "http://127.0.0.1:59894/api", Some("tok-a"), false)
+            .unwrap();
+
+        // 同 origin 改路径（查询串 / 子路径）→ 沿用
+        let same = st
+            .save("remote", "http://127.0.0.1:59894/v2?x=1", Some(""), false)
+            .unwrap();
+        assert_eq!(same.remote.token, "tok-a");
+
+        // 默认端口与主机大小写归一后同 origin → 沿用
+        st.save("remote", "https://Example.COM/api", Some("tok-b"), false)
+            .unwrap();
+        let same2 = st
+            .save("remote", "https://example.com:443/other", None, false)
+            .unwrap();
+        assert_eq!(same2.remote.token, "tok-b");
+
+        // 端口变 → 清空
+        let port = st
+            .save("remote", "https://example.com:8443/other", None, false)
+            .unwrap();
+        assert_eq!(port.remote.token, "");
+        assert!(!st.load().view().has_token);
+
+        // 主机变 → 清空
+        st.save(
+            "remote",
+            "https://example.com:8443/other",
+            Some("tok-c"),
+            false,
+        )
+        .unwrap();
+        let host = st
+            .save(
+                "remote",
+                "https://other.example.com:8443/other",
+                Some(""),
+                false,
+            )
+            .unwrap();
+        assert_eq!(host.remote.token, "");
+
+        // scheme 变（http/https）→ 清空，且明文内网需显式确认
+        st.save(
+            "remote",
+            "https://other.example.com:8443/other",
+            Some("tok-d"),
+            false,
+        )
+        .unwrap();
+        let scheme = st
+            .save(
+                "remote",
+                "http://other.example.com:8443/other",
+                Some(""),
+                true,
+            )
+            .unwrap();
+        assert_eq!(scheme.remote.token, "");
+
+        // 显式输入新令牌 → 用新的，即使 origin 变了
+        let fresh = st
+            .save(
+                "remote",
+                "http://other.example.com:8443/other",
+                Some("tok-new"),
+                true,
+            )
+            .unwrap();
+        assert_eq!(fresh.remote.token, "tok-new");
+
+        // 切回本地：保留令牌（不发远程请求），但远程地址已清空；再次远程需重填
+        let local = st.save("local", "", None, false).unwrap();
+        assert_eq!(local.remote.token, "tok-new");
+        let remote_again = st
+            .save("remote", "http://other.example.com:8443/other", None, true)
+            .unwrap();
+        assert_eq!(remote_again.remote.token, "");
+
+        // 非法地址不落盘
+        assert!(st.save("remote", "http://", Some("t"), false).is_err());
+        assert!(st.save("remote", "not a url", Some("t"), false).is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -658,6 +880,95 @@ mod tests {
         assert!(!keychain_enabled_from(&e));
     }
 
+    /// 跨平台 home 解析顺序（纯函数注入两个环境值，不受运行平台影响）：
+    /// Windows 优先 USERPROFILE 再 HOME；Unix 优先 HOME 再 USERPROFILE；空白按未设置处理。
+    #[test]
+    fn home_resolution_order_windows_and_unix() {
+        // Windows：两边都有 → USERPROFILE
+        assert_eq!(
+            home_from_values(true, Some("  C:\\Users\\me  "), Some("D:\\unix-home")),
+            Some(PathBuf::from("C:\\Users\\me"))
+        );
+        // Windows：USERPROFILE 空白 / 缺失 → 回退 HOME
+        assert_eq!(
+            home_from_values(true, Some("   "), Some("D:\\unix-home")),
+            Some(PathBuf::from("D:\\unix-home"))
+        );
+        assert_eq!(
+            home_from_values(true, None, Some("D:\\unix-home")),
+            Some(PathBuf::from("D:\\unix-home"))
+        );
+
+        // Unix：两边都有 → HOME
+        assert_eq!(
+            home_from_values(false, Some("C:\\Users\\me"), Some("  /home/me  ")),
+            Some(PathBuf::from("/home/me"))
+        );
+        // Unix：HOME 空白 / 缺失 → 回退 USERPROFILE
+        assert_eq!(
+            home_from_values(false, Some("C:\\Users\\me"), Some("\t")),
+            Some(PathBuf::from("C:\\Users\\me"))
+        );
+        assert_eq!(
+            home_from_values(false, Some("C:\\Users\\me"), None),
+            Some(PathBuf::from("C:\\Users\\me"))
+        );
+
+        // 两个都没有 / 全空白 → None
+        assert_eq!(home_from_values(true, Some(" "), Some("\t")), None);
+        assert_eq!(home_from_values(false, None, None), None);
+    }
+
+    /// 注入环境读取器的 home 解析：按当前编译平台选顺序，且不改进程 env。
+    #[test]
+    fn home_with_uses_platform_order() {
+        let e = fake_env(&[("HOME", " /home/me "), ("USERPROFILE", " C:\\Users\\me ")]);
+        let expect = if cfg!(target_os = "windows") {
+            PathBuf::from("C:\\Users\\me")
+        } else {
+            PathBuf::from("/home/me")
+        };
+        assert_eq!(home_with(&e), Some(expect));
+
+        // 只有 USERPROFILE（典型 Windows 安装 / Git Bash 未设置 HOME）也能解析
+        let e = fake_env(&[("USERPROFILE", "C:\\Users\\only")]);
+        assert_eq!(home_with(&e), Some(PathBuf::from("C:\\Users\\only")));
+
+        // 空串 / 空白 / 都没设 → None
+        let e = fake_env(&[("HOME", "  "), ("USERPROFILE", "")]);
+        assert_eq!(home_with(&e), None);
+        let e = fake_env(&[]);
+        assert_eq!(home_with(&e), None);
+    }
+
+    /// Codex 会话目录校验：除 Unix 绝对路径 / `~/` 外，也要接受 Windows 盘符、UNC 与 `~\`。
+    #[test]
+    fn codex_dir_accepts_cross_platform_absolute_paths() {
+        let ok = |dir: &str| {
+            normalize_harness(HarnessCfg {
+                codex_dir: dir.into(),
+                ..HarnessCfg::default()
+            })
+            .is_ok()
+        };
+        for good in [
+            "/Users/me/.codex/sessions",
+            "~/.codex/sessions",
+            "~\\.codex\\sessions",
+            "C:\\Users\\me\\.codex\\sessions",
+            "D:/codex/sessions",
+            "\\\\server\\share\\codex\\sessions",
+        ] {
+            assert!(ok(good), "应接受：{good}");
+        }
+        for bad in ["relative/dir", "./codex", "C:relative", "foo", "~user/x"] {
+            assert!(!ok(bad), "应拒绝：{bad}");
+        }
+        assert!(is_absolute_user_path("C:\\x"));
+        assert!(!is_absolute_user_path("C:"));
+        assert!(!is_absolute_user_path("1:\\x"));
+    }
+
     /// 真 Keychain 路径（macOS）：令牌落独立 service、settings.json 不留明文。
     /// 不改进程 env；以本轮唯一 service 名隔离，与其他测试 / 多次运行互不踩。
     #[cfg(target_os = "macos")]
@@ -689,6 +1000,14 @@ mod tests {
         let raw = std::fs::read_to_string(dir.join("settings.json")).unwrap();
         assert!(!raw.contains("tok-kc"), "settings.json 不应含令牌明文");
         assert_eq!(st.load().remote.token, "tok-kc");
+
+        // 换 origin 且未输入新令牌：旧 Keychain 条目也必须清掉，load 不能把旧令牌配给新地址
+        let changed = st
+            .save("remote", "http://127.0.0.1:59996", None, false)
+            .unwrap();
+        assert_eq!(changed.remote.token, "");
+        assert_eq!(st.load().remote.token, "");
+
         let _ = std::process::Command::new("/usr/bin/security")
             .args(["delete-generic-password", "-s", &svc, "-a", KC_ACCOUNT])
             .output();
@@ -908,5 +1227,56 @@ mod tests {
             .save("remote", "https://flowlens.example.com", Some("tok"), false)
             .unwrap();
         assert!(!ok3.remote.allow_insecure);
+    }
+
+    #[test]
+    fn concurrent_settings_saves_keep_other_sections_and_no_tmp_leftovers() {
+        let dir = tmp_dir("concurrent");
+        let path = dir.join("settings.json");
+        let st = std::sync::Arc::new(Store::for_test(&path, false, ""));
+        st.save("remote", "http://127.0.0.1:59894", Some("tok"), false)
+            .unwrap();
+        let mut handles = Vec::new();
+        for i in 0..16 {
+            let st = st.clone();
+            handles.push(std::thread::spawn(move || {
+                if i % 2 == 0 {
+                    st.save_harness(HarnessCfg {
+                        codex_dir: format!("/tmp/h{i}"),
+                        ..HarnessCfg::default()
+                    })
+                    .unwrap();
+                } else {
+                    st.save_notify(NotifyCfg {
+                        enabled: false,
+                        url: format!("http://127.0.0.1:9/hook/{i}"),
+                        ..NotifyCfg::default()
+                    })
+                    .unwrap();
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        let s = st.load();
+        // 并发读改写若丢更新：后写的 Harness 快照会把 notify 冲回默认，反之亦然
+        assert_eq!(s.mode, "remote");
+        assert_eq!(s.remote.url, "http://127.0.0.1:59894");
+        assert!(
+            !s.harness.codex_dir.is_empty(),
+            "并发保存后 Harness 配置不应丢失"
+        );
+        assert!(!s.notify.url.is_empty(), "并发保存后通知配置不应丢失");
+        let raw = std::fs::read_to_string(&path).unwrap();
+        let parsed: Settings = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed.mode, "remote");
+        let leftovers: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n.ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "不应残留临时文件：{leftovers:?}");
     }
 }

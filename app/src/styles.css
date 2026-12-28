@@ -364,6 +364,8 @@ body.tauri input,body.tauri .dbody,body.tauri .cmd pre,body.tauri .ntext{-webkit
 .topbar .crumb { min-width: 0; overflow: hidden; }
 .filterbar .btn { flex: 0 0 auto; white-space: nowrap; }
 .filterbar .search { flex: 0 1 212px; min-width: 150px; }
+/* 独立窗口只读：不暴露新建任务入口（.iconbtn / .btn 的 display 会覆盖 [hidden]，必须显式隐藏） */
+body.detached #newTaskTop, body.detached #newTaskBtn { display: none !important; }
 /* 窄窗口：顶栏按优先级收起次要信息（「只读·同步」→ 品牌名），核心按钮始终完整显示 */
 @media (max-width: 1460px) { .topbar #upd { display: none; } }
 @media (max-width: 1320px) { .topbar .brand-name { display: none; } }

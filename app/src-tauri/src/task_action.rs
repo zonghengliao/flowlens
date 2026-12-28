@@ -25,14 +25,14 @@
 //! 所有参数以 argv 数组传给子进程、绝不经过 shell；30 秒超时；成功返回 stdout 摘要，
 //! 失败返回 stderr 截断（整条 ≤500 字）。
 //!
-//! 子进程环境原样继承（与 `task_create` 一致，这里不擅自去掉 Hermes 的围栏变量）。
-//! 注意：如果 FlowLens 是从一个「worker 壳」里起的（环境里带着 `HERMES_DELEGATED_CHILD_CONTEXT`、
-//! `HERMES_KANBAN_TASK`、`HERMES_KANBAN_DB`），Hermes CLI 会按 worker 身份拒绝改动
-//! （`delegate_task child contexts cannot mutate…` / `worker is scoped to task …`），
-//! 错误会原样透给前端。正常从桌面 / 普通终端启动 App 不会带这些变量。
+//! 子进程环境统一经过 `task_create::prepare_cli_env`：剥掉继承来的 worker 身份变量
+//! （`HERMES_DELEGATED_CHILD_CONTEXT` / `HERMES_KANBAN_TASK` / `HERMES_KANBAN_DB` /
+//! `HERMES_KANBAN_BOARD`），并在 `FLOWLENS_HOME` 有覆盖时同步设置 `HERMES_KANBAN_HOME`，
+//! 避免 FlowLens 从 worker 壳启动时被 Hermes CLI 拒绝，或写回真实 `~/.hermes`。
 
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use crate::cli::{self, CliError};
+use std::process::Command;
+use std::time::Duration;
 
 use crate::task_create::{hermes_bin, prepare_cli_env, valid_board};
 
@@ -371,7 +371,8 @@ pub fn fail_message(action: &str, stderr: &str, stdout: &str) -> String {
     truncate_chars(&format!("Hermes 执行失败（{action}）：{msg}"), ERR_MAX)
 }
 
-/// 真正执行一次任务操作：起 hermes 子进程，最多等 30 秒（与 task_create 同一套写法）。
+/// 真正执行一次任务操作：起 hermes 子进程，最多等 30 秒（统一走 `cli::run`：
+/// 并发读管道、超时清理整个子进程树）。
 /// 成功返回 stdout 摘要，失败返回 stderr 截断（≤500 字）。
 fn run_inner(
     board: &str,
@@ -384,38 +385,19 @@ fn run_inner(
     let bin = hermes_bin();
     let mut cmd = Command::new(&bin);
     prepare_cli_env(&mut cmd);
-    let mut child = cmd
-        .args(&args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("无法启动 Hermes（{}）：{e}", bin.display()))?;
-
-    let start = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) => {
-                if start.elapsed() > RUN_TIMEOUT {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(format!("Hermes 执行超时（30 秒）：{action}"));
-                }
-                std::thread::sleep(Duration::from_millis(25));
-            }
-            Err(e) => return Err(format!("等待 Hermes 失败：{e}")),
-        }
+    cmd.args(&args);
+    let out = cli::run(&mut cmd, RUN_TIMEOUT).map_err(|e| match e {
+        CliError::Spawn(e) => format!("无法启动 Hermes（{}）：{e}", bin.display()),
+        CliError::Wait(e) => format!("等待 Hermes 失败：{e}"),
+        CliError::Read(e) => format!("读取 Hermes 输出失败：{e}"),
+    })?;
+    if out.timed_out {
+        return Err(format!("Hermes 执行超时（30 秒）：{action}"));
     }
-    let out = child
-        .wait_with_output()
-        .map_err(|e| format!("读取 Hermes 输出失败：{e}"))?;
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    if out.status.success() {
-        Ok(stdout_summary(&stdout))
+    if out.success {
+        Ok(stdout_summary(&out.stdout))
     } else {
-        Err(fail_message(action, &stderr, &stdout))
+        Err(fail_message(action, &out.stderr, &out.stdout))
     }
 }
 
@@ -954,14 +936,14 @@ mod tests {
         let bin = hermes_bin();
         for (action, payload) in cases {
             let a = build_args(action, "flowlens", id, &payload).unwrap();
-            let out = Command::new(&bin)
-                .args(&a)
-                .output()
-                .expect("应能启动本机 hermes");
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            let stdout = String::from_utf8_lossy(&out.stdout);
+            let mut cmd = Command::new(&bin);
+            prepare_cli_env(&mut cmd);
+            cmd.args(&a);
+            let out = cli::run(&mut cmd, RUN_TIMEOUT).expect("应能启动本机 hermes");
+            let stderr = out.stderr.as_str();
+            let stdout = out.stdout.as_str();
             assert!(
-                !out.status.success(),
+                !out.success,
                 "{action} 打不存在的任务应该失败，实际 stdout={stdout}"
             );
             for bad in ["unrecognized arguments", "error: argument", "usage:"] {

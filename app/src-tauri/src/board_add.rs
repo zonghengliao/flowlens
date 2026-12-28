@@ -6,11 +6,12 @@
 //!
 //! 仅本地模式可用（远程模式没有写权限/接口）。
 
+use crate::cli::{self, CliError};
 use serde::Serialize;
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::Command;
+use std::time::Duration;
 
-use crate::task_create::hermes_bin;
+use crate::task_create::{hermes_bin, prepare_cli_env};
 
 pub const SLUG_MAX: usize = 40;
 pub const NAME_MAX: usize = 60;
@@ -113,37 +114,24 @@ pub fn parse_created(slug: &str, name: &str) -> CreatedBoard {
 fn create_inner(slug: &str, name: &str) -> Result<CreatedBoard, String> {
     let args = build_args(slug, name)?;
     let bin = hermes_bin();
-    let mut child = Command::new(&bin)
-        .args(&args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("无法启动 Hermes（{}）：{e}", bin.display()))?;
-
-    let start = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) => {
-                if start.elapsed() > RUN_TIMEOUT {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err("Hermes 创建看板超时（20 秒）".to_string());
-                }
-                std::thread::sleep(Duration::from_millis(25));
-            }
-            Err(e) => return Err(format!("等待 Hermes 失败：{e}")),
-        }
+    let mut cmd = Command::new(&bin);
+    prepare_cli_env(&mut cmd);
+    cmd.args(&args);
+    let out = cli::run(&mut cmd, RUN_TIMEOUT).map_err(|e| match e {
+        CliError::Spawn(e) => format!("无法启动 Hermes（{}）：{e}", bin.display()),
+        CliError::Wait(e) => format!("等待 Hermes 失败：{e}"),
+        CliError::Read(e) => format!("读取 Hermes 输出失败：{e}"),
+    })?;
+    if out.timed_out {
+        return Err("Hermes 创建看板超时（20 秒）".to_string());
     }
-    let out = child
-        .wait_with_output()
-        .map_err(|e| format!("读取 Hermes 输出失败：{e}"))?;
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        let msg = stderr.trim();
-        let msg = if msg.is_empty() { stdout.trim() } else { msg };
+    if !out.success {
+        let msg = out.stderr.trim();
+        let msg = if msg.is_empty() {
+            out.stdout.trim()
+        } else {
+            msg
+        };
         let msg = msg
             .lines()
             .filter(|l| !l.trim().is_empty())

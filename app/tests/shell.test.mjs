@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { PAGE_IDS, PAGE_LABELS, PAGE_HINTS, normalizePage, pageForKey, initialSidebarCollapsed, pageTitle, normalizeSettingsTab, SETTINGS_TABS } from '../src/shell.js';
-import { buildDashboard, dashDayBuckets, portfolioSummary, tokenDaySeries, DASH_ORDER, DASH_LABELS } from '../src/dashboard.js';
+import { buildDashboard, dashDayBuckets, portfolioSummary, tokenDaySeries, DASH_ORDER, DASH_LABELS, statusMixHtml } from '../src/dashboard.js';
 
 const NOW = new Date(2026, 11, 22, 12, 0, 0).getTime();
 const H = 3600_000;
@@ -177,4 +177,32 @@ test('契约：index.html 含侧栏 / 页面容器 / 页面化弹窗 / Agent 页
   assert.ok(css.includes('.sidebar') && css.includes('.page-shell'));
   assert.equal(DASH_ORDER.length, 10);
   assert.equal(DASH_LABELS.review, '待审');
+});
+
+test('statusMixHtml：status 属性值转义、CSS 变量收紧，<img> / <script> 输入不产生原始标签', () => {
+  const r = statusMixHtml([
+    { status: 'running', label: '执行中', count: 2, pct: 40 },
+    { status: '<img src=x onerror=alert(1)>', label: '<b>恶意</b>', count: 1, pct: 10 },
+    { status: 'x);background:url(javascript:alert(1))', label: 'CSS', count: 3, pct: '50;background:url(javascript:alert(1))' }
+  ]);
+  const html = r.mix + r.mixList;
+  assert.ok(!/<img/i.test(html), '不得出现原始 <img> 标签');
+  assert.ok(!/<script/i.test(html), '不得出现原始 <script> 标签');
+  assert.match(r.mixList, /data-status="&lt;img src=x onerror=alert\(1\)&gt;"/);
+  assert.match(r.mixList, /data-status="x\);background:url\(javascript:alert\(1\)\)"/);
+  assert.match(r.mixList, /&lt;b&gt;恶意&lt;\/b&gt;/);
+  assert.ok(!r.mix.includes('url('), '样式变量必须收紧，不能注入 CSS');
+  assert.ok(!r.mix.includes('javascript:'), '非法 pct / status 不能拼进样式');
+  assert.match(r.mix, /background:var\(--st-running\)/);
+  assert.match(r.mix, /style="width:10%;background:var\(--st-unknown\)"/);
+  const ok = statusMixHtml([{ status: 'done', label: '完成', count: 3, pct: 60 }]);
+  assert.ok(ok.mixList.includes('data-cmd="status" data-status="done"'));
+  assert.ok(ok.mix.includes('style="width:60%;background:var(--st-done)"'));
+});
+
+test('main.js：指挥中心 statusMix 走 statusMixHtml，不再直接拼 status 到属性/样式', () => {
+  const js = fs.readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
+  assert.ok(js.includes('statusMixHtml(m.statusMix)'), '应调用纯函数 statusMixHtml');
+  assert.ok(!js.includes("data-status=\"' + x.status + '\""), '不得再直接拼 x.status');
+  assert.ok(!js.includes("var(--st-' + x.status + ')"), '不得再把 x.status 直接拼进样式');
 });

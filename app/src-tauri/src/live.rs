@@ -3,7 +3,7 @@
 //!   · 报错：该会话最近一次有结论的回合（outcome ∈ completed|failed）是 failed，
 //!           且最后活动在最近 24h 内。后续成功跑完的旧失败会自动消失。
 //! 已完成（最近一次 completed）不返回。全程只读（SQLITE_OPEN_READ_ONLY + query_only）。
-use crate::hermes::{hermes_home, open_ro};
+use crate::hermes::{board_db_path_in, hermes_home, open_ro};
 use crate::model::{LiveData, LiveSession};
 use rusqlite::params;
 use std::collections::HashMap;
@@ -22,16 +22,26 @@ fn now_secs() -> i64 {
 fn running_task_titles() -> HashMap<String, String> {
     let h = hermes_home();
     let mut dbs: Vec<std::path::PathBuf> = Vec::new();
-    let def = h.join("kanban.db");
-    if def.exists() {
-        dbs.push(def);
+    if h.join("kanban.db").exists() {
+        if let Ok(def) = board_db_path_in(&h, "default") {
+            if def.exists() {
+                dbs.push(def);
+            }
+        }
     }
     let bdir = h.join("kanban").join("boards");
     if let Ok(rd) = std::fs::read_dir(&bdir) {
         for e in rd.flatten() {
-            let p = e.path().join("kanban.db");
-            if p.exists() {
-                dbs.push(p);
+            let Some(slug) = e.file_name().to_str().map(str::to_string) else {
+                continue;
+            };
+            if slug == "default" {
+                continue;
+            }
+            if let Ok(p) = board_db_path_in(&h, &slug) {
+                if p.exists() {
+                    dbs.push(p);
+                }
             }
         }
     }

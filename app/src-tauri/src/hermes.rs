@@ -16,28 +16,78 @@ const BAD_OUTCOMES: [&str; 7] = [
     "reclaimed",
 ];
 
+/// 解析 Hermes 数据根目录（纯函数，便于单测）：
+/// 1. `FLOWLENS_HOME` 显式覆盖（去空白后非空）；
+/// 2. 统一平台主目录（Windows 优先 USERPROFILE，Unix 优先 HOME）下的 `.hermes`；
+/// 3. 连主目录都拿不到时退回根目录 `/.hermes`（与旧版行为一致，至少不会落到相对路径）。
+pub(crate) fn hermes_home_from(override_home: Option<&str>, base_home: Option<&Path>) -> PathBuf {
+    if let Some(v) = override_home.map(str::trim).filter(|s| !s.is_empty()) {
+        return PathBuf::from(v);
+    }
+    base_home.unwrap_or_else(|| Path::new("/")).join(".hermes")
+}
+
 pub fn hermes_home() -> PathBuf {
     // NOTE: Hermes sets HERMES_HOME to the active *profile* dir, which is not where
     // kanban boards live. Only honour our own override; default to ~/.hermes.
-    if let Ok(v) = std::env::var("FLOWLENS_HOME") {
-        if !v.trim().is_empty() {
-            return PathBuf::from(v.trim());
-        }
-    }
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/".into());
-    PathBuf::from(home).join(".hermes")
+    let override_home = std::env::var("FLOWLENS_HOME").ok();
+    let base_home = crate::settings::home_dir();
+    hermes_home_from(override_home.as_deref(), base_home.as_deref())
 }
 
-pub fn board_db_path(board: &str) -> PathBuf {
-    let h = hermes_home();
-    if board.is_empty() || board == "default" {
-        h.join("kanban.db")
-    } else {
-        h.join("kanban")
-            .join("boards")
-            .join(board)
-            .join("kanban.db")
+/// 看板名是否恰好是单一路径组件：允许中文 / 空格 / 点等合法目录名（不做 ASCII 白名单，
+/// 避免破坏已有特殊目录看板），但拒绝 `.`、`..`、绝对路径、盘符前缀与任何 `/`、`\`、NUL。
+fn is_single_path_component(board: &str) -> bool {
+    if board.is_empty() || board.contains('\0') || board.contains('/') || board.contains('\\') {
+        return false;
     }
+    let mut comps = Path::new(board).components();
+    matches!(
+        (comps.next(), comps.next()),
+        (Some(std::path::Component::Normal(c)), None) if c == std::ffi::OsStr::new(board)
+    )
+}
+
+/// 在指定 Hermes 根目录下解析看板数据库路径，并做路径包含校验（单测传临时目录）：
+/// - `""` / `"default"` → `<home>/kanban.db`；
+/// - 其它 → `<home>/kanban/boards/<board>/kanban.db`，`board` 必须是单一普通路径组件；
+/// - 目标已存在时先 canonicalize，再确认结果仍在 `<home>`（默认库）或
+///   `<home>/kanban/boards`（具名看板）之下，挡住用符号链接逃逸读取任意 kanban.db。
+pub(crate) fn board_db_path_in(home: &Path, board: &str) -> Result<PathBuf, String> {
+    if board.is_empty() || board == "default" {
+        let p = home.join("kanban.db");
+        if !p.exists() {
+            return Ok(p);
+        }
+        let root = std::fs::canonicalize(home).map_err(|e| format!("解析 Hermes 目录失败：{e}"))?;
+        let real = std::fs::canonicalize(&p).map_err(|e| format!("解析看板数据库路径失败：{e}"))?;
+        if !real.starts_with(&root) || real.file_name() != Some(std::ffi::OsStr::new("kanban.db")) {
+            return Err("看板数据库路径不合法：结果不在 Hermes 根目录内".to_string());
+        }
+        return Ok(p);
+    }
+    if !is_single_path_component(board) {
+        return Err(format!("看板标识不合法（必须是单一路径组件）：{board}"));
+    }
+    let boards_root = home.join("kanban").join("boards");
+    let p = boards_root.join(board).join("kanban.db");
+    if !p.exists() {
+        return Ok(p);
+    }
+    let home_real =
+        std::fs::canonicalize(home).map_err(|e| format!("解析 Hermes 目录失败：{e}"))?;
+    let root = home_real.join("kanban").join("boards");
+    let real = std::fs::canonicalize(&p).map_err(|e| format!("解析看板数据库路径失败：{e}"))?;
+    if !real.starts_with(&root) || real.file_name() != Some(std::ffi::OsStr::new("kanban.db")) {
+        return Err("看板数据库路径不合法：结果不在 Hermes kanban 根目录内".to_string());
+    }
+    // 校验用 canonicalize；返回原 home 下的规范拼写（展示/断言更稳定）。
+    Ok(p)
+}
+
+/// 统一安全入口：所有读 kanban.db 的路径都应走这里（校验 board + canonicalize 前缀包含）。
+pub fn board_db_path(board: &str) -> Result<PathBuf, String> {
+    board_db_path_in(&hermes_home(), board)
 }
 
 pub fn open_ro(path: &Path) -> Result<Connection, String> {
@@ -72,18 +122,26 @@ fn require_tables(con: &Connection, names: &[&str]) -> Result<(), String> {
 pub fn list_boards() -> Result<Vec<BoardInfo>, String> {
     let h = hermes_home();
     let mut paths: Vec<(String, PathBuf)> = Vec::new();
-    let def = h.join("kanban.db");
-    if def.exists() {
-        paths.push(("default".into(), def));
+    if h.join("kanban.db").exists() {
+        if let Ok(def) = board_db_path_in(&h, "default") {
+            if def.exists() {
+                paths.push(("default".into(), def));
+            }
+        }
     }
     if let Ok(rd) = std::fs::read_dir(h.join("kanban").join("boards")) {
         let mut dirs: Vec<(String, PathBuf)> = rd
             .filter_map(|e| e.ok())
-            .map(|e| {
-                let p = e.path().join("kanban.db");
-                (e.file_name().to_string_lossy().to_string(), p)
+            .filter_map(|e| {
+                // 目录名来自本机文件系统：仍走统一校验，符号链接逃逸到 root 外的直接跳过。
+                let slug = e.file_name().to_str()?.to_string();
+                // "default" 是顶层 kanban.db 的保留名，目录扫描不再重复收录同名目录。
+                if slug == "default" {
+                    return None;
+                }
+                let p = board_db_path_in(&h, &slug).ok()?;
+                p.exists().then_some((slug, p))
             })
-            .filter(|(_, p)| p.exists())
             .collect();
         dirs.sort_by(|a, b| a.0.cmp(&b.0));
         paths.extend(dirs);
@@ -240,7 +298,7 @@ fn qmarks(n: usize) -> String {
 }
 
 pub fn get_flow(board: &str, project_id: &str) -> Result<Flow, String> {
-    let board_db = board_db_path(board);
+    let board_db = board_db_path(board)?;
     let k = open_ro(&board_db)?;
     require_tables(
         &k,
@@ -477,6 +535,9 @@ pub fn get_flow(board: &str, project_id: &str) -> Result<Flow, String> {
         }
     }
 
+    // 用量批量汇总：所有任务共享每库一次打开 + 批量查询，避免每个节点重复开库查 SQL。
+    let usage_by_task = build_usage_map(owner_sessions);
+
     let mut nodes: Vec<Node> = Vec::new();
     for r in trows.iter().chain(brows.iter()) {
         let runs = runs_by.remove(&r.id).unwrap_or_default();
@@ -515,7 +576,7 @@ pub fn get_flow(board: &str, project_id: &str) -> Result<Flow, String> {
         let events = ev_by.remove(&r.id).unwrap_or_default();
         let event_total = ev_total.remove(&r.id).unwrap_or(events.len() as i64);
 
-        let usage = build_node_usage(owner_sessions.remove(&r.id));
+        let usage = usage_by_task.get(&r.id).cloned();
 
         nodes.push(Node {
             id: r.id.clone(),
@@ -597,7 +658,7 @@ pub fn get_flow(board: &str, project_id: &str) -> Result<Flow, String> {
 /// 读取单个任务的完整正文（不做字数截断）。`get_flow` 里的 `body` 只取前 1500 字，
 /// 复制为新任务时必须单独取全文，否则长任务书会被静默截断。
 pub fn task_body(board: &str, task_id: &str) -> Result<String, String> {
-    let db = board_db_path(board);
+    let db = board_db_path(board)?;
     let con = open_ro(&db)?;
     require_tables(&con, &["tasks"])?;
     task_body_conn(&con, task_id)
@@ -611,7 +672,10 @@ pub fn locate_task(task_id: &str) -> Result<TaskLocation, String> {
         return Err("缺少任务号".to_string());
     }
     for b in list_boards()? {
-        let Ok(con) = open_ro(&board_db_path(&b.slug)) else {
+        let Ok(db) = board_db_path(&b.slug) else {
+            continue;
+        };
+        let Ok(con) = open_ro(&db) else {
             continue;
         };
         if let Some(loc) = locate_task_conn(&con, id, &b.slug) {
@@ -663,7 +727,7 @@ pub fn task_events(
     before_id: Option<i64>,
     limit: Option<u32>,
 ) -> Result<TaskEventsPage, String> {
-    let db = board_db_path(board);
+    let db = board_db_path(board)?;
     let con = open_ro(&db)?;
     require_tables(&con, &["task_events"])?;
     task_events_conn(&con, task_id, before_id, limit)
@@ -735,30 +799,16 @@ fn task_events_conn(
 
 // ---------- revision fingerprint (cheap poll) ----------
 
-/// 把一个任务的所有 (db, session_id) 会话引用汇总成累计用量。
-/// 按 (db, session_id) 去重后按 db 分组，逐库调 usage::sum_sessions 再合并。
-/// 没有任何会话引用时返回 None。
-fn build_node_usage(pairs: Option<Vec<(String, String)>>) -> Option<NodeUsage> {
-    let pairs = pairs?;
-    if pairs.is_empty() {
-        return None;
-    }
-    let mut seen: BTreeSet<(&str, &str)> = BTreeSet::new();
-    let mut by_db: HashMap<&str, Vec<String>> = HashMap::new();
-    for (db, sid) in &pairs {
-        if seen.insert((db.as_str(), sid.as_str())) {
-            by_db.entry(db.as_str()).or_default().push(sid.clone());
-        }
-    }
-    let mut total: Option<NodeUsage> = None;
-    for (db, sids) in by_db {
-        let u = crate::usage::sum_sessions(db, &sids);
-        total = Some(match total {
-            Some(t) => crate::usage::add_usage(&t, &u),
-            None => u,
-        });
-    }
-    total
+/// 批量汇总所有任务的累计用量（task_id → NodeUsage）：
+/// 每个任务把它所有 owner_admitted 的 (db, session_id) 去重后交给
+/// usage::sum_sessions_by_task，每个 state.db 只打开一次并批量查询。
+/// 没有任何会话引用的任务不出现在 map 中（对应 Node.usage = None）；
+/// 有引用但库不可读的任务会拿到默认 NodeUsage（与旧逐任务口径一致）。
+fn build_usage_map(
+    owner_sessions: HashMap<String, Vec<(String, String)>>,
+) -> HashMap<String, NodeUsage> {
+    let tasks: Vec<(String, Vec<(String, String)>)> = owner_sessions.into_iter().collect();
+    crate::usage::sum_sessions_by_task(&tasks)
 }
 
 fn hash_str(s: &str) -> String {
@@ -769,7 +819,8 @@ fn hash_str(s: &str) -> String {
 }
 
 pub fn flow_rev(board: &str, project_id: &str) -> Result<String, String> {
-    let k = open_ro(&board_db_path(board))?;
+    let db = board_db_path(board)?;
+    let k = open_ro(&db)?;
     let mut s = String::new();
 
     // per-status counts of project tasks
@@ -855,7 +906,8 @@ pub fn task_session(
     board: &str,
     task_id: &str,
 ) -> Result<Option<(i64, PathBuf, String, String)>, String> {
-    let k = open_ro(&board_db_path(board))?;
+    let db = board_db_path(board)?;
+    let k = open_ro(&db)?;
     let row: Option<(Option<i64>, String)> = k
         .query_row(
             "SELECT run_id, payload FROM task_events WHERE task_id=? AND kind='owner_admitted' ORDER BY id DESC LIMIT 1",
@@ -907,6 +959,26 @@ mod tests {
         } else {
             None
         }
+    }
+
+    #[test]
+    fn hermes_home_prefers_override_then_base_home() {
+        // FLOWLENS_HOME 优先（去首尾空白，空白视为未设置）
+        assert_eq!(
+            hermes_home_from(Some("  /tmp/fl-home  "), Some(Path::new("/home/me"))),
+            PathBuf::from("/tmp/fl-home")
+        );
+        // 未覆盖：统一 home 下 .hermes
+        assert_eq!(
+            hermes_home_from(None, Some(Path::new("/home/me"))),
+            Path::new("/home/me").join(".hermes")
+        );
+        assert_eq!(
+            hermes_home_from(Some("   "), Some(Path::new("/home/me"))),
+            Path::new("/home/me").join(".hermes")
+        );
+        // 连 home 都没有时保留旧版的根目录回退
+        assert_eq!(hermes_home_from(None, None), Path::new("/").join(".hermes"));
     }
 
     #[test]
@@ -1068,5 +1140,121 @@ mod tests {
         eprintln!("flow_rev pair took {} ms", ms);
         assert_eq!(a, b);
         assert!(ms < 2000, "flow_rev too slow: {} ms", ms);
+    }
+
+    fn tmp_home(tag: &str) -> PathBuf {
+        let p = std::env::temp_dir().join(format!("fl_hermes_{}_{}", tag, std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        p
+    }
+
+    /// board 必须是单一路径组件：`../` / 分隔符 / 绝对路径一律拒绝；
+    /// 合法中文与特殊目录名保持可读（不做 ASCII 白名单）。
+    #[test]
+    fn board_db_path_rejects_traversal_and_accepts_unicode_names() {
+        let base = tmp_home("board_path_lex");
+        for bad in [
+            "../evil",
+            "dev/../../etc",
+            "a/b",
+            "a\\b",
+            "..",
+            ".",
+            "/etc/passwd",
+            "C:\\evil",
+            "dev\0x",
+        ] {
+            assert!(
+                board_db_path_in(&base, bad).is_err(),
+                "应拒绝穿越/非法 board：{bad:?}"
+            );
+        }
+        assert_eq!(
+            board_db_path_in(&base, "dev").unwrap(),
+            base.join("kanban/boards/dev/kanban.db")
+        );
+        assert_eq!(
+            board_db_path_in(&base, "项目-A（测试）.v2").unwrap(),
+            base.join("kanban/boards/项目-A（测试）.v2/kanban.db")
+        );
+        assert_eq!(
+            board_db_path_in(&base, "my board @ 2").unwrap(),
+            base.join("kanban/boards/my board @ 2/kanban.db")
+        );
+        assert_eq!(
+            board_db_path_in(&base, "default").unwrap(),
+            base.join("kanban.db")
+        );
+        assert_eq!(board_db_path_in(&base, "").unwrap(), base.join("kanban.db"));
+    }
+
+    /// 已存在的合法中文看板能正常解析（canonicalize 后仍以 .../kanban.db 结尾）；
+    /// 符号链接把看板目录 / kanban.db 指到 Hermes kanban 根外时必须拒绝。
+    #[test]
+    fn board_db_path_contains_existing_db_and_blocks_symlink_escape() {
+        let base = tmp_home("board_path_real");
+        let outside = tmp_home("board_path_outside");
+        let board = "项目-A（测试）.v2";
+        let board_dir = base.join("kanban").join("boards").join(board);
+        std::fs::create_dir_all(&board_dir).unwrap();
+        std::fs::write(board_dir.join("kanban.db"), b"not-a-real-db").unwrap();
+        let got = board_db_path_in(&base, board).unwrap();
+        assert!(
+            got.ends_with(Path::new("kanban/boards/项目-A（测试）.v2/kanban.db")),
+            "{}",
+            got.display()
+        );
+
+        let outside_board = outside.join("secret");
+        std::fs::create_dir_all(&outside_board).unwrap();
+        std::fs::write(outside_board.join("kanban.db"), b"outside").unwrap();
+        #[cfg(unix)]
+        {
+            // 看板目录是符号链接，指向根外
+            std::os::unix::fs::symlink(&outside_board, base.join("kanban/boards/evil-link"))
+                .unwrap();
+            assert!(
+                board_db_path_in(&base, "evil-link").is_err(),
+                "目录符号链接逃逸应被拒绝"
+            );
+            // kanban.db 文件本身是符号链接，指向根外
+            let leaf_dir = base.join("kanban/boards/leaf-link");
+            std::fs::create_dir_all(&leaf_dir).unwrap();
+            std::os::unix::fs::symlink(outside_board.join("kanban.db"), leaf_dir.join("kanban.db"))
+                .unwrap();
+            assert!(
+                board_db_path_in(&base, "leaf-link").is_err(),
+                "文件符号链接逃逸应被拒绝"
+            );
+            // 默认数据库 kanban.db 指向 Hermes 根外
+            let def_home = tmp_home("board_path_def_escape");
+            std::fs::create_dir_all(&def_home).unwrap();
+            std::os::unix::fs::symlink(outside_board.join("kanban.db"), def_home.join("kanban.db"))
+                .unwrap();
+            assert!(board_db_path_in(&def_home, "default").is_err());
+            let _ = std::fs::remove_dir_all(&def_home);
+            // 整个 boards 根目录被换成指向外部的符号链接：也不得读取外部库
+            let root_home = tmp_home("board_path_root_escape");
+            std::fs::create_dir_all(root_home.join("kanban")).unwrap();
+            std::os::unix::fs::symlink(&outside, root_home.join("kanban").join("boards")).unwrap();
+            assert!(board_db_path_in(&root_home, "secret").is_err());
+            let _ = std::fs::remove_dir_all(&root_home);
+        }
+        let _ = std::fs::remove_dir_all(&base);
+        let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    /// 读路径统一走安全解析：`../` 在打开任何文件前就被拒绝。
+    #[test]
+    fn read_paths_reject_traversal_board() {
+        for bad in ["../evil", "a/b", "..", "."] {
+            assert!(get_flow(bad, "p_demo").is_err(), "get_flow 应拒绝 {bad}");
+            assert!(flow_rev(bad, "p_demo").is_err(), "flow_rev 应拒绝 {bad}");
+            assert!(task_body(bad, "t1").is_err(), "task_body 应拒绝 {bad}");
+            assert!(
+                task_events(bad, "t1", None, None).is_err(),
+                "task_events 应拒绝 {bad}"
+            );
+        }
     }
 }

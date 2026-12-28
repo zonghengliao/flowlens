@@ -300,7 +300,8 @@ fn scan_mode(
     if !valid_board(board) {
         return Err(format!("看板名非法：{board}"));
     }
-    let con = open_ro(&board_db_path(board))?;
+    let db = board_db_path(board)?;
+    let con = open_ro(&db)?;
     scan_conn_mode(
         &con,
         &log_dir(board),
@@ -668,6 +669,34 @@ mod tests {
         let _ = std::fs::remove_file(&lf);
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_file(&p);
+    }
+
+    /// 跨端契约：Rust 的 StallItem 经 serde 序列化成 camelCase（taskId / idleSecs / …），
+    /// 前端 island-core.js 的 islandAlerts 按这个真实线格式取告警 id 与空闲时长。
+    #[test]
+    fn stall_item_serializes_camel_case_for_frontend_contract() {
+        let item = StallItem {
+            task_id: "t_camel".into(),
+            title: "契约任务".into(),
+            idle_secs: 600,
+            running_secs: 120,
+            started_at: Some(1_700_000_000),
+            ..StallItem::default()
+        };
+        let v = serde_json::to_value(&item).unwrap();
+        assert_eq!(v["taskId"], "t_camel");
+        assert_eq!(v["idleSecs"], 600);
+        assert_eq!(v["runningSecs"], 120);
+        assert_eq!(v["startedAt"], 1_700_000_000i64);
+        assert!(v.get("task_id").is_none(), "不得输出 snake_case task_id");
+        assert!(
+            v.get("idle_secs").is_none(),
+            "不得输出 snake_case idle_secs"
+        );
+        assert!(
+            v.get("running_secs").is_none(),
+            "不得输出 snake_case running_secs"
+        );
     }
 
     #[test]

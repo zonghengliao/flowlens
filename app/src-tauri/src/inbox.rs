@@ -49,20 +49,25 @@ fn table_exists(con: &Connection, name: &str) -> bool {
 /// 看板目录清单（与 hermes::list_boards 同口径：顶层 kanban.db + kanban/boards/<slug>/kanban.db）。
 fn board_dbs(home: &Path) -> Vec<(String, std::path::PathBuf)> {
     let mut out = Vec::new();
-    let def = home.join("kanban.db");
-    if def.exists() {
-        out.push(("default".to_string(), def));
+    if home.join("kanban.db").exists() {
+        if let Ok(def) = hermes::board_db_path_in(home, "default") {
+            if def.exists() {
+                out.push(("default".to_string(), def));
+            }
+        }
     }
     if let Ok(rd) = std::fs::read_dir(home.join("kanban").join("boards")) {
         let mut dirs: Vec<(String, std::path::PathBuf)> = rd
             .filter_map(|e| e.ok())
-            .map(|e| {
-                (
-                    e.file_name().to_string_lossy().to_string(),
-                    e.path().join("kanban.db"),
-                )
+            .filter_map(|e| {
+                // 与 hermes::list_boards 同口径：统一校验并拒绝符号链接逃逸出 kanban 根。
+                let slug = e.file_name().to_str()?.to_string();
+                if slug == "default" {
+                    return None;
+                }
+                let p = hermes::board_db_path_in(home, &slug).ok()?;
+                p.exists().then_some((slug, p))
             })
-            .filter(|(_, p)| p.exists())
             .collect();
         dirs.sort_by(|a, b| a.0.cmp(&b.0));
         out.extend(dirs);
@@ -102,6 +107,13 @@ fn project_names(home: &Path) -> HashMap<(String, String), String> {
             continue;
         };
         for (id, name, board) in rows.flatten() {
+            // 空 board_slug 在 Hermes 里归默认看板（与 hermes::list_projects 同口径），
+            // 统一成 "default"，避免默认看板的项目名按 ("default", id) 查不到。
+            let board = if board.trim().is_empty() {
+                "default".to_string()
+            } else {
+                board
+            };
             out.insert((board, id), name);
         }
     }
@@ -220,12 +232,13 @@ fn sort_items(items: &mut [InboxItem]) {
     });
 }
 
-fn task_project(board: &str, task_id: &str) -> String {
-    let path = hermes::hermes_home()
-        .join("kanban")
-        .join("boards")
-        .join(board)
-        .join("kanban.db");
+/// 给定 Hermes 根目录查任务所属项目（纯函数，便于单测）：
+/// 必须走 hermes::board_db_path_in —— `default` / 空串对应顶层 `<home>/kanban.db`，
+/// 而不是 `<home>/kanban/boards/default/kanban.db`（默认看板卡死/孤儿项曾因此丢项目信息）。
+fn task_project_in(home: &Path, board: &str, task_id: &str) -> String {
+    let Ok(path) = hermes::board_db_path_in(home, board) else {
+        return String::new();
+    };
     let Ok(con) = hermes::open_ro(&path) else {
         return String::new();
     };
@@ -235,6 +248,10 @@ fn task_project(board: &str, task_id: &str) -> String {
         |r| r.get::<_, String>(0),
     )
     .unwrap_or_default()
+}
+
+fn task_project(board: &str, task_id: &str) -> String {
+    task_project_in(&hermes::hermes_home(), board, task_id)
 }
 
 /// 全量扫描（生产用）：review / blocked + 每看板卡死雷达（stalled / orphan）。
@@ -364,6 +381,70 @@ mod tests {
         assert_eq!(rep.boards, 0);
         assert!(rep.items.is_empty());
         assert!(rep.errors.is_empty());
+        std::fs::remove_dir_all(&home).ok();
+    }
+
+    /// 默认看板 = Hermes 根目录顶层 `kanban.db`；卡死/孤儿的项目信息、项目名与定位都靠它。
+    #[test]
+    fn default_board_resolves_top_level_db_for_project_and_inbox() {
+        let home = tmp("default-board");
+        let con = Connection::open(home.join("kanban.db")).unwrap();
+        con.execute_batch(
+            "CREATE TABLE tasks (id TEXT PRIMARY KEY, title TEXT, assignee TEXT, status TEXT, \
+             priority INTEGER, project_id TEXT, created_at INTEGER, started_at INTEGER, \
+             last_failure_error TEXT, block_kind TEXT);\
+             INSERT INTO tasks (id,title,assignee,status,priority,project_id,created_at,started_at,last_failure_error,block_kind) \
+             VALUES ('t_default','默认看板运行卡','worker1','running',0,'p_default',50,60,'','');\
+             INSERT INTO tasks (id,title,assignee,status,priority,project_id,created_at,started_at,last_failure_error,block_kind) \
+             VALUES ('t_review','默认看板待审卡','worker1','review',0,'p_default',100,120,'','');\
+             INSERT INTO tasks (id,title,assignee,status,priority,project_id,created_at,started_at,last_failure_error,block_kind) \
+             VALUES ('t_blank','默认看板空归属卡','worker1','review',0,'p_blank',101,121,'','');",
+        )
+        .unwrap();
+        // 同名目录占位库必须被忽略：误拼 kanban/boards/default/kanban.db 会查到这里而拿不到项目。
+        std::fs::create_dir_all(home.join("kanban/boards/default")).unwrap();
+        Connection::open(home.join("kanban/boards/default/kanban.db"))
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE tasks (id TEXT PRIMARY KEY, project_id TEXT);\
+                 INSERT INTO tasks VALUES ('t_wrong','p_wrong');",
+            )
+            .unwrap();
+        assert_eq!(task_project_in(&home, "default", "t_default"), "p_default");
+        assert_eq!(task_project_in(&home, "", "t_default"), "p_default");
+
+        // 具名看板仍读 kanban/boards/<slug>/kanban.db
+        let named = home.join("kanban/boards/alpha");
+        std::fs::create_dir_all(&named).unwrap();
+        Connection::open(named.join("kanban.db"))
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE tasks (id TEXT PRIMARY KEY, project_id TEXT);\
+                 INSERT INTO tasks VALUES ('t_alpha','p_alpha');",
+            )
+            .unwrap();
+        assert_eq!(task_project_in(&home, "alpha", "t_alpha"), "p_alpha");
+
+        // profiles/<profile>/projects.db 的项目名按 (board, project) 匹配 default 看板
+        std::fs::create_dir_all(home.join("profiles/dev")).unwrap();
+        Connection::open(home.join("profiles/dev/projects.db"))
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT, board_slug TEXT);\
+                 INSERT INTO projects VALUES ('p_default','默认看板项目','default');\
+                 INSERT INTO projects VALUES ('p_blank','默认看板空归属项目','');",
+            )
+            .unwrap();
+        let rep = scan_tasks_at(&home, 1000);
+        let rev = rep.items.iter().find(|i| i.id == "t_review").unwrap();
+        assert_eq!(rev.board, "default");
+        assert_eq!(rev.project, "p_default");
+        assert_eq!(rev.project_name, "默认看板项目");
+        // projects.board_slug 为空也按默认看板解析项目名
+        let blank = rep.items.iter().find(|i| i.id == "t_blank").unwrap();
+        assert_eq!(blank.board, "default");
+        assert_eq!(blank.project, "p_blank");
+        assert_eq!(blank.project_name, "默认看板空归属项目");
         std::fs::remove_dir_all(&home).ok();
     }
 }

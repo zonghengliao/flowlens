@@ -1,5 +1,5 @@
 // 表格视图纯函数（FlowLens-37）：把任务列表排成行，供主界面渲染只读表格（点击行定位流程图）。
-import { STATUS_LABEL, TABLE_STATUS_ORDER } from './statuses.js';
+import { STATUS_LABEL, TABLE_STATUS_ORDER, statusCssKey } from './statuses.js';
 const STATUS_ORDER = TABLE_STATUS_ORDER;
 
 function escHtml(s) {
@@ -64,7 +64,7 @@ export function renderTableHtml(nodes, nowMs) {
     '<span role="columnheader">耗时</span><span role="columnheader">创建</span></div>';
   const body = rows.map(r =>
     '<button class="trow" role="row" data-jump="' + escHtml(r.id) + '" title="在流程图中定位 ' + escHtml(r.id) + '">' +
-    '<span role="cell"><i class="tdot" style="--c:var(--st-' + escHtml(r.status) + ')"></i>' + escHtml(r.statusLabel) + '</span>' +
+    '<span role="cell"><i class="tdot" style="--c:var(--st-' + escHtml(statusCssKey(r.status)) + ')"></i>' + escHtml(r.statusLabel) + '</span>' +
     '<span role="cell" class="tid">' + escHtml(r.id) + '</span>' +
     '<span role="cell" class="ttitle">' + escHtml(r.title) + '</span>' +
     '<span role="cell">' + escHtml(r.assignee || '—') + '</span>' +

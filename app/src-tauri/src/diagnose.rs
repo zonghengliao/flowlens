@@ -144,7 +144,7 @@ pub fn diagnose(
         return Err("任务编号不合法".to_string());
     }
     let tid = task_id.trim();
-    let db = board_db_path(b);
+    let db = board_db_path(b)?;
     let con = open_ro(&db)?;
 
     let row: Option<(String, String, String, String, String, String)> = con

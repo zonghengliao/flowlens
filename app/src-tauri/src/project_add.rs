@@ -4,12 +4,14 @@
 //!
 //! 已有项目读取沿用 `hermes::list_projects`（只读 profile 的 projects.db）。
 
+use crate::cli::{self, CliError};
 use crate::hermes;
 use crate::model::ProjectInfo;
-use crate::task_create::{hermes_bin, valid_board};
+use crate::task_create::{hermes_bin, prepare_cli_env, valid_board};
 use serde::Serialize;
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::path::Path;
+use std::process::Command;
+use std::time::Duration;
 
 const NAME_MAX: usize = 80;
 const RUN_TIMEOUT: Duration = Duration::from_secs(20);
@@ -114,27 +116,45 @@ pub fn valid_slug(slug: &str) -> Result<Option<String>, String> {
     Ok(Some(s.to_string()))
 }
 
-/// 校验可选工作目录：空 → None；非空必须是已存在的绝对路径（支持 ~ 展开）。
+/// 展开工作目录里的 `~` / `~/` / `~\`（纯函数，便于单测）：
+/// 优先保留输入的分隔符风格；没有可用 home 时原样返回（随后绝对路径校验会给出明确错误）。
+fn expand_tilde(raw: &str, home: Option<&Path>) -> String {
+    let raw = raw.trim();
+    let home = home
+        .map(|h| h.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if raw == "~" || raw == "~/" || raw == "~\\" {
+        return if home.is_empty() {
+            raw.to_string()
+        } else {
+            home
+        };
+    }
+    if let Some(rest) = raw.strip_prefix("~/") {
+        if !home.is_empty() {
+            return format!("{home}/{rest}");
+        }
+    }
+    if let Some(rest) = raw.strip_prefix("~\\") {
+        if !home.is_empty() {
+            return format!("{home}\\{rest}");
+        }
+    }
+    raw.to_string()
+}
+
+/// 校验可选工作目录：空 → None；非空必须是已存在的绝对路径（支持 `~` 展开，主目录走统一平台解析）。
 pub fn valid_path(path: &str) -> Result<Option<String>, String> {
     let raw = path.trim();
     if raw.is_empty() {
         return Ok(None);
     }
-    let home = std::env::var("HOME")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .or_else(|| std::env::var("USERPROFILE").ok())
-        .unwrap_or_default();
-    let expanded = if raw == "~" || raw == "~/" {
-        home
-    } else if let Some(rest) = raw.strip_prefix("~/") {
-        format!("{home}/{rest}")
-    } else {
-        raw.to_string()
-    };
-    let p = std::path::Path::new(&expanded);
+    let expanded = expand_tilde(raw, crate::settings::home_dir().as_deref());
+    let p = Path::new(&expanded);
     if !p.is_absolute() {
-        return Err("工作目录要填绝对路径（如 /Users/you/projects/demo）".to_string());
+        return Err(
+            "工作目录要填绝对路径（如 /Users/you/projects/demo 或 C:\\work\\demo）".to_string(),
+        );
     }
     if !p.is_dir() {
         return Err(format!("工作目录不存在或不是目录：{expanded}"));
@@ -167,6 +187,7 @@ fn run_create_inner(
 ) -> Result<EnsuredProject, String> {
     let bin = hermes_bin();
     let mut cmd = Command::new(&bin);
+    prepare_cli_env(&mut cmd);
     cmd.args(["project", "create"]);
     if let Some(s) = slug {
         cmd.args(["--slug", s]);
@@ -175,33 +196,17 @@ fn run_create_inner(
     if let Some(p) = path {
         cmd.arg(p);
     }
-    let mut child = cmd
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("无法启动 Hermes 创建项目：{e}"))?;
-    let start = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) => {
-                if start.elapsed() > RUN_TIMEOUT {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err("新建项目超时（20 秒）".to_string());
-                }
-                std::thread::sleep(Duration::from_millis(40));
-            }
-            Err(e) => return Err(format!("等待 Hermes 创建项目失败：{e}")),
-        }
+    let out = cli::run(&mut cmd, RUN_TIMEOUT).map_err(|e| match e {
+        CliError::Spawn(e) => format!("无法启动 Hermes 创建项目：{e}"),
+        CliError::Wait(e) => format!("等待 Hermes 创建项目失败：{e}"),
+        CliError::Read(e) => format!("读取 Hermes 输出失败：{e}"),
+    })?;
+    if out.timed_out {
+        return Err("新建项目超时（20 秒）".to_string());
     }
-    let out = child
-        .wait_with_output()
-        .map_err(|e| format!("读取 Hermes 输出失败：{e}"))?;
-    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
-    if !out.status.success() {
+    let stdout = out.stdout;
+    let stderr = out.stderr;
+    if !out.success {
         let detail = if stderr.trim().is_empty() {
             stdout.trim()
         } else {
@@ -355,6 +360,35 @@ mod tests {
     }
 
     #[test]
+    fn tilde_expansion_handles_unix_and_windows_homes() {
+        let unix = Path::new("/home/me");
+        assert_eq!(expand_tilde("~", Some(unix)), "/home/me");
+        assert_eq!(
+            expand_tilde(" ~/work/repo ", Some(unix)),
+            "/home/me/work/repo"
+        );
+        assert_eq!(
+            expand_tilde("~\\work\\repo", Some(unix)),
+            "/home/me\\work\\repo"
+        );
+        let win = Path::new("C:\\Users\\me");
+        assert_eq!(expand_tilde("~", Some(win)), "C:\\Users\\me");
+        assert_eq!(
+            expand_tilde("~\\work\\repo", Some(win)),
+            "C:\\Users\\me\\work\\repo"
+        );
+        assert_eq!(
+            expand_tilde("~/work/repo", Some(win)),
+            "C:\\Users\\me/work/repo"
+        );
+        // 没 home：不要拼出相对路径 / 错误路径，原样交回给绝对路径校验
+        assert_eq!(expand_tilde("~/x", None), "~/x");
+        assert_eq!(expand_tilde("~", None), "~");
+        assert_eq!(expand_tilde("~\\", None), "~\\");
+        assert_eq!(expand_tilde("C:\\work", Some(win)), "C:\\work");
+    }
+
+    #[test]
     fn path_validation() {
         assert_eq!(valid_path("  ").unwrap(), None);
         let tmp = std::env::temp_dir();
@@ -362,8 +396,8 @@ mod tests {
         assert!(got.is_some());
         assert!(valid_path("relative/dir").is_err());
         assert!(valid_path("/definitely/not/here/xyz").is_err());
-        let home = std::env::var("HOME").unwrap_or_default();
-        if !home.is_empty() {
+        if let Some(home) = crate::settings::home_dir() {
+            let home = home.to_string_lossy().to_string();
             assert_eq!(
                 valid_path("~/").unwrap().as_deref(),
                 valid_path(&home).unwrap().as_deref()

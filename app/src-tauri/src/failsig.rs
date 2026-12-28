@@ -278,7 +278,8 @@ pub fn scan(board: &str) -> Result<SigReport, String> {
     if !valid_board(board) {
         return Err(format!("看板名非法：{board}"));
     }
-    let con = open_ro(&board_db_path(board))?;
+    let db = board_db_path(board)?;
+    let con = open_ro(&db)?;
     scan_conn(&con, &log_dir(board), now_sec(), true)
 }
 

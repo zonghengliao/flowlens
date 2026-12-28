@@ -69,18 +69,22 @@ export function durText(secs) {
  */
 export function islandAlerts(scope, stall) {
   const sItems = (stall && Array.isArray(stall.items)) ? stall.items : [];
+  // Rust StallItem 序列化为 camelCase（taskId / idleSecs）；兼容旧夹具或旧缓存的 snake_case。
+  const pick = (o, camel, snake) => (o && o[camel] != null ? o[camel] : (o ? o[snake] : undefined));
   const stuck = sItems
     .filter(x => x && (x.level === 'orphan' || x.level === 'stalled'))
     .map(x => {
       const orphan = x.level === 'orphan';
-      const idle = Number(x.idle_secs) > 0 ? Number(x.idle_secs) : 0;
+      const taskId = pick(x, 'taskId', 'task_id');
+      const idleRaw = Number(pick(x, 'idleSecs', 'idle_secs'));
+      const idle = Number.isFinite(idleRaw) && idleRaw > 0 ? idleRaw : 0;
       return {
         orphan, idle,
         item: {
           kind: 'stuck',
           level: x.level,
-          id: String(x.task_id || ''),
-          title: cleanTitle(x.title, x.task_id),
+          id: String(taskId || ''),
+          title: cleanTitle(x.title, taskId),
           detail: orphan ? '孤儿认领' : ('停滞 ' + durText(idle)),
         },
       };

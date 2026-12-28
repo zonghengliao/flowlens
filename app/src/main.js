@@ -6,7 +6,7 @@ import { startConstellation } from './stars.js';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { liveCounts, liveGroupsHtml } from './live-ui.js';
-import { needsInsecureAck } from './conn-risk.js';
+import { needsInsecureAck, sameOrigin, tokenFieldHint } from './conn-risk.js';
 import { buildArchitecture, rootHtml, teamHtml, feedLineHtml, feedEmptyHtml, diffCommands, mergeCommands, agentColor, fmtClock as fmtAgentClock } from './agents.js';
 import { exportDiagram, exportSvg, exportMarkdown, exportMermaid, exportCsv, exportHtml, htmlFileName } from './export.js';
 import { computeInsights, computeBottlenecks, fmtDur as fmtDurMs, aggregateUsage, fmtTokens, fmtCost, fmtChipCost, sumCostUsd, criticalPathSet } from './insights.js';
@@ -14,7 +14,7 @@ import { diffAlerts, mergeAlerts, fmtAgo, filterAlerts, parseAcks, pruneAcks, ac
 import { fmtUsd, fmtTok, costDimRows, costCheck, costHeadline, costCsv as buildCostCsv, wasteEmptyText } from './cost.js';
 import { gitSectionHtml, hasWorkspace, commitsHtml } from './gitinfo.js';
 import { computeTrends, cycleStats, backlogSeries, makeSnapshot, parseSnapshots, pushSnapshot, snapshotsFor, diffSnapshot, sameMetrics, SNAPSHOTS_KEY, TREND_DAY_OPTIONS } from './trends.js';
-import { buildDaily, remainingCount, forecastEta, regressScan, REG_BASE_DAYS } from './forecast.js';
+import { buildForecast, ETA_WINDOW_DAYS, REG_RECENT_DAYS, REG_BASE_DAYS } from './forecast.js';
 import { doctorDigest } from './digest.js';
 import { RULES_KEY, parseRules, upsertRule, removeRule, matchRules, ruleText } from './rules.js';
 import { collapseDoneRuns as foldRuns, aggExpandIds } from './fold.js';
@@ -37,6 +37,7 @@ import { renderTableHtml, buildTableRows } from './tables.js';
 import { cleanUiPrefs, loadUiPrefs, saveUiPrefs, applyUiPrefs, DENSITY_OPTS, FONT_OPTS, VIEW_OPTS, budgetGet, budgetSet, budgetAlerted, budgetMarkAlerted } from './uiprefs.js';
 import { applyFilters, matchFilter, normalizeFilter, isFilterActive, filterCount, filterSummary, filterEq, PRIORITY_OPTIONS, DAY_OPTIONS, FAILURE_OPTIONS } from './filters.js';
 import { parseDetached, boardWindowPayload, detachedTitle, detachHint } from './windows.js';
+import { isFlowRequestCurrent } from './flow-state.js';
 import { POLL_KEY, DEFAULT_POLL_MS, normalizePollMs, isPollPaused, pollLabel, pollButtonText, pollTitle, pollMenuItems, createPoller } from './poll.js';
 import { NOTIFY_SENT_KEY, NOTIFY_TITLE, NOTIFY_TEST_TEXT, normalizeNotify, notifyCfgFromForm, parseSent, collectPushes, alertNotifyText } from './notify.js';
 import {
@@ -68,14 +69,14 @@ import { BRIEF_HIST_KEY, BRIEF_HIST_MAX, BRIEF_TEXT_MAX, weekCompare, parseBrief
 import { buildUsageBreakdown } from './usageinsight.js';
 import { parseTemplates, upsertTemplate, removeTemplate, applyTemplate } from './templates.js';
 import { PAGE_IDS, PAGE_LABELS, normalizePage, pageForKey, initialSidebarCollapsed, pageTitle, normalizeSettingsTab } from './shell.js';
-import { buildDashboard, portfolioSummary, DASH_LABELS, tokenDaySeries } from './dashboard.js';
+import { buildDashboard, portfolioSummary, DASH_LABELS, tokenDaySeries, statusMixHtml } from './dashboard.js';
 import { buildEvidenceReport, evidencePreviewHtml } from './evidence.js';
 import { buildDispatchAdvice } from './dispatch.js';
 import { buildPitfallTemplate, buildPitfallPrompt, extractDraftText, pitfallFileName } from './pitfall.js';
 import { mountPageBackdrop } from './backdrop.js';
 import { globalSearchNative as detectGlobalSearchNative, globalSearchSubtitle, nativeHitRow, globalSearchLoadingText, globalSearchEmptyText, globalSearchNoMatchText } from './global-search.js';
 import { USAGE_SCOPES, normalizeUsageScope, usageScopeKey, usageScopeNote, cacheWriteText, usageErrText } from './usage-scope.js';
-import { STATUS_KEYS, STATUS_LABEL, STATUS_ICON, statusLabel as sharedStatusLabel } from './statuses.js';
+import { STATUS_KEYS, STATUS_LABEL, STATUS_ICON, statusLabel as sharedStatusLabel, statusCssKey } from './statuses.js';
 
 /* ---------- tiny dom helpers ---------- */
 const $ = (s, r) => (r || document).querySelector(s);
@@ -108,6 +109,8 @@ let EVD = { key: '', loading: false, report: '', err: '' }; /* 验收证据包�
 let PIT = { sig: '', group: null, text: '', busy: false, err: '' }; /* 踩坑草稿编辑态 */
 let boards = [], projects = [];
 let rev = null, lastSyncAt = 0;
+let flowGen = 0; /* 流程请求代数：切换目标 / 新请求都会使旧响应失效 */
+let switchGen = 0; /* 看板切换序列：只防并发 switchBoard / 切板与重连互相覆盖 */
 /* ---------- 外壳页面状态（阶段 1）：侧栏 6+1 页面、指挥中心范围、关注虚拟视图 ---------- */
 let currentPage = 'command';
 let returnPage = 'tasks';
@@ -512,7 +515,7 @@ function openBoardMenu(anchor) {
     act: isTauri ? { title: detachHint(b.slug), run: () => openBoardWindow(b.slug, null) } : undefined
   }));
   items.push({ html: '<b>看板总览…</b><span class="cnt">' + boards.length + ' 个看板</span>', cls: 'allboards', overview: true });
-  items.push({ html: '<b>＋ 新建看板…</b><span class="cnt">创建后切换</span>', cls: 'newboard', newBoard: true });
+  if (!DET.detached) items.push({ html: '<b>＋ 新建看板…</b><span class="cnt">创建后切换</span>', cls: 'newboard', newBoard: true });
   openMenu(anchor, '切换看板', items, it => {
     if (it.overview) { openAllBoards(); return; }
     if (it.newBoard) { openNewBoard(); return; }
@@ -539,7 +542,7 @@ function openProjectMenu(anchor) {
   } else {
     items.push({ html: '<span class="sub">这个看板下还没有注册项目</span>', empty: true });
   }
-  items.push({ html: '<b>＋ 新建项目…</b><span class="cnt">创建后切换</span>', cls: 'newproject', newProject: true });
+  if (!DET.detached) items.push({ html: '<b>＋ 新建项目…</b><span class="cnt">创建后切换</span>', cls: 'newproject', newProject: true });
   openMenu(anchor, '切换项目', items, it => {
     if (it.empty) return;
     if (it.detachCur) { openBoardWindow(st.board, st.project); return; }
@@ -706,7 +709,7 @@ function fiRow(it) {
     extra = '<span class="add">+' + it.info.added + '</span><span class="rem">−' + it.info.removed + '</span>';
   }
   const mono = it.kind === 'tool' ? ' mono' : '';
-  return '<div class="fi ' + it.status + '"><span class="ic">' + ic + '</span><span class="tx' + mono + '">' + esc(it.summary || it.tool) + '</span>' + extra +
+  return '<div class="fi ' + statusCssKey(it.status) + '"><span class="ic">' + ic + '</span><span class="tx' + mono + '">' + esc(it.summary || it.tool) + '</span>' + extra +
     (it.dur != null ? '<span class="dur">' + itemDur(it.dur) + '</span>' : '') + '</div>';
 }
 function nodeHTML(n) {
@@ -1120,7 +1123,7 @@ function renderTimeline() {
 /* 本机 / 远程写入口径与抽屉「操作」区一致：isTauri 且非远程；远程模式禁用并给中文提示 */
 function linkLockReason() {
   const cb = $('#connBtn');
-  return linkBlockedReason({ tauri: isTauri, mode: CUR_MODE, remote: !!(cb && cb.classList.contains('remote')) });
+  return linkBlockedReason({ tauri: isTauri, mode: CUR_MODE, remote: !!(cb && cb.classList.contains('remote')), detached: DET.detached });
 }
 function linkEditsAllowed() { return linkLockReason() === ''; }
 /* 屏幕坐标 → 世界坐标（#viewport 的 translate/scale 反算） */
@@ -1378,9 +1381,9 @@ function renderDrawer() {
   if (!hasAct && st.tab === 'commands') st.tab = 'overview';
 
   const html = '<div class="dhead">' +
-    '<div class="drow"><span class="pill" style="--sc:var(--st-' + cls + ');--si:var(--st-' + cls + '-ink)"><i class="pdot"></i>' + esc(lbl) + '</span>' +
+    '<div class="drow"><span class="pill" style="--sc:var(--st-' + statusCssKey(cls) + ');--si:var(--st-' + statusCssKey(cls) + '-ink)"><i class="pdot"></i>' + esc(lbl) + '</span>' +
     '<span class="nid">' + esc(n.id) + '</span><button class="dcopy" id="dCopy" title="复制任务摘要（编号 / 标题 / 状态 / 责任人）">复制</button>' +
-    (connMode === 'local' ? '<button class="dcopy" id="dClone" title="用这张卡预填「新建任务」表单（不写库，确认创建才走官方 CLI）">复制为新任务</button>' : '') +
+    (connMode === 'local' && !DET.detached ? '<button class="dcopy" id="dClone" title="用这张卡预填「新建任务」表单（不写库，确认创建才走官方 CLI）">复制为新任务</button>' : '') +
     '<button class="dcopy' + (isWatched(st.board, st.project, n.id) ? ' on' : '') + '" id="dWatch" title="' + (isWatched(st.board, st.project, n.id) ? '取消关注这个任务' : '关注这个任务（在关注列表里跨项目查看）') + '">' + (isWatched(st.board, st.project, n.id) ? '★ 已关注' : '☆ 关注') + '</button>' + (n.boundary ? '<span class="nmeta" style="margin:0"><span class="bdg" style="margin:0">项目外</span></span>' : '') +
     '<button class="x" id="dClose" title="关闭 (Esc)">✕</button></div>' +
     '<div class="dtitle">' + esc(n.title) + '</div>' +
@@ -1449,7 +1452,7 @@ const OP_FIELD_IDS = ['opReason', 'opKind', 'opTo', 'opModel', 'opPriority', 'op
 /* 是否允许显示操作区：非 Tauri（浏览器预览）没有 invoke；远程模式只读，整块不显示。
  * 与「新建任务」「通知区」同一口径：CUR_MODE 或顶栏连接徽标为远程都算远程。 */
 function drawerActionsAllowed() {
-  if (!isTauri) return false;
+  if (!isTauri || DET.detached) return false;
   if (CUR_MODE === 'remote') return false;
   const cb = $('#connBtn');
   if (cb && cb.classList.contains('remote')) return false;
@@ -2149,7 +2152,7 @@ function renderWatch() {
     const stt = watchStatusText(w);
     return '<div class="wrow">' +
       '<button class="irow" data-i="' + i + '" title="跳转到 ' + esc(w.projectName || w.project) + ' 的这个任务">' +
-      '<span class="idot" style="--ic:var(--st-' + stt.s + ')"></span><span class="iid">' + esc(w.id) + '</span>' +
+      '<span class="idot" style="--ic:var(--st-' + statusCssKey(stt.s) + ')"></span><span class="iid">' + esc(w.id) + '</span>' +
       '<span class="ititle">' + esc(w.title || '（任务已不在当前流程图）') + '</span>' +
       '<span class="imeta">' + esc(stt.t) + ' · ' + esc(w.projectName || w.project) + (w.assignee ? ' · ' + esc(w.assignee) : '') + '</span></button>' +
       '<button class="wx" data-del="' + i + '" title="取消关注">×</button></div>';
@@ -2633,7 +2636,7 @@ function bind() {
   $('#connMask').addEventListener('pointerdown', e => { if (e.target === $('#connMask') && !e.target.classList.contains('page-shell')) closeConn(); });
   document.querySelectorAll('#connModal .mode').forEach(b => b.addEventListener('click', () => { connMode = b.dataset.mode === 'remote' ? 'remote' : 'local'; syncConnMode(); }));
   $('#connTestBtn').addEventListener('click', testConn);
-  $('#connUrl').addEventListener('input', syncInsecureWarn);
+  $('#connUrl').addEventListener('input', () => { syncInsecureWarn(); syncConnTokenHint(); });
   $('#connSave').addEventListener('click', saveConn);
   document.querySelectorAll('#connModal .stab').forEach(b => b.addEventListener('click', () => {
     /* 直接交给 setSettingsTab 做白名单校验（含 ui 页签）；这里再手写映射曾漏掉 ui，点了跳回连接页 */
@@ -2999,8 +3002,12 @@ function recount() {
   return c;
 }
 async function switchBoard(slug) {
+  const gen = ++switchGen; /* 并发 switchBoard 时只允许最后一次落地 */
+  flowGen++; /* 立即作废在途的旧看板 / 旧项目响应 */
   st.board = slug;
+  st.project = null; /* 项目列表回来前先拦住 poll，避免拿新看板 + 旧项目拼请求 */
   try { projects = await invoke('list_projects', { board: slug }); } catch (e) { projects = []; }
+  if (gen !== switchGen) return; /* 期间又切了看板 / 重连，别让旧项目列表落地 */
   st.project = projects.length ? projects[0].id : null;
   st.selected = null; closeDrawer(); closeMenu(); cancelLink(); hideLkPop();
   saveState();
@@ -3009,6 +3016,8 @@ async function switchBoard(slug) {
   await loadFlow(true);
 }
 async function switchProject(id) {
+  switchGen++;
+  flowGen++;
   st.project = id;
   st.selected = null; closeDrawer(); cancelLink(); hideLkPop();
   saveState();
@@ -3051,34 +3060,48 @@ function apply(d, refit) {
   renderShellData();
 }
 async function loadFlow(refit) {
-  if (!st.board || !st.project) return;
+  if (!st.board || !st.project) return false;
+  const req = { gen: ++flowGen, board: st.board, project: st.project };
+  const current = () => isFlowRequestCurrent(req, flowGen, st.board, st.project);
   try {
-    const d = await invoke('get_flow', { board: st.board, project: st.project });
+    const d = await invoke('get_flow', { board: req.board, project: req.project });
+    if (!current()) return false;
     apply(d, refit);
-    rev = await invoke('flow_rev', { board: st.board, project: st.project });
+    const r = await invoke('flow_rev', { board: req.board, project: req.project });
+    if (!current()) return false;
+    rev = r;
+    return true;
   } catch (e) {
-    toast('读取数据失败：' + String(e && e.message ? e.message : e));
+    if (current()) toast('读取数据失败：' + String(e && e.message ? e.message : e));
+    return false;
   }
 }
 let polling = false;
-/* 返回是否成功拉到（手动「立即刷新」据此给成功 / 失败提示）；失败保留上一帧 */
+/* 返回是否成功拉到（手动「立即刷新」据此给成功 / 失败提示）；失败保留上一帧与旧 rev，下一拍自动重试 */
 async function poll(force) {
   if (RP.on) return false; /* 回放中不改实时数据：退出后补一帧 */
   if (polling || !st.board || !st.project) return false;
   polling = true;
+  const req = { gen: ++flowGen, board: st.board, project: st.project };
+  const current = () => isFlowRequestCurrent(req, flowGen, st.board, st.project);
   try {
-    const r = await invoke('flow_rev', { board: st.board, project: st.project });
+    const r = await invoke('flow_rev', { board: req.board, project: req.project });
+    if (!current()) return false;
     if (force || r !== rev) {
-      rev = r;
-      const d = await invoke('get_flow', { board: st.board, project: st.project });
+      const d = await invoke('get_flow', { board: req.board, project: req.project });
+      if (!current()) return false;
       apply(d, false);
-      rev = await invoke('flow_rev', { board: st.board, project: st.project });
+      const r2 = await invoke('flow_rev', { board: req.board, project: req.project });
+      if (!current()) return false;
+      rev = r2; /* 只有 get_flow 与 apply 都成功后才推进指纹；失败时保留旧 rev 以便重试 */
     }
     return true;
   } catch (e) {
-    /* keep last good frame; show a quiet hint */
-    const sync = $('#syncTxt');
-    if (sync) sync.textContent = '刷新失败';
+    /* keep last good frame & old rev; show a quiet hint */
+    if (current()) {
+      const sync = $('#syncTxt');
+      if (sync) sync.textContent = '刷新失败';
+    }
     return false;
   } finally {
     polling = false;
@@ -3425,6 +3448,7 @@ function showFatal(msg, detail) {
 /* 切到一个没有注册项目的看板：顶部看板名 / 项目名照样更新为当前看板，
    画布只显示空态提示，不锁死界面，随时能切回其它看板或新建看板。 */
 function showEmptyBoard(slug) {
+  flowGen++;
   clearFatal();
   D = { board: slug, project: { id: '', slug: '', name: '（无项目）' }, nodes: [], edges: [], activity: null };
   NM = new Map(); els.clear(); ACT = null; rev = '';
@@ -3517,6 +3541,8 @@ async function enterIsland() {
 
 /* ---------- 连接设置（本地 / 远程 Hermes） ---------- */
 let connMode = 'local';
+let connSavedUrl = '';      /* 已保存的远程地址：令牌按 origin 绑定，仅同源才允许留空沿用 */
+let connHasToken = false;   /* get_settings 只回传 hasToken（不回传令牌明文） */
 function msgOf(e) { return String(e && e.message ? e.message : e); }
 /* ---------- 新建 kanban 任务（表单 → 官方 CLI；自然语言 → Hermes Agent 理解并建卡） ---------- */
 const KNOWN_ASSIGNEES = ['laoliu', 'manong', 'architect', 'backend-developer', 'frontend-developer', 'test-enginner', 'information-security', 'product-manager', 'jiucai', 'chief-writer'];
@@ -3655,6 +3681,7 @@ function bindTemplates() {
 
 function openNewTask(prefill) {
   if (!isTauri) return;
+  if (DET.detached) { toast('独立窗口只读：新建任务请回主窗口操作'); return; }
   const cb = $('#connBtn');
   if (cb && cb.classList.contains('remote')) { toast('远程模式下只读：新建任务只在本地模式可用'); return; }
   const selA = $('#newTaskAssignee');
@@ -3746,6 +3773,7 @@ async function refreshAndJump(id, projectId) {
 }
 async function submitNewTask() {
   if (!isTauri || newBusy) return;
+  if (DET.detached) { toast('独立窗口只读：新建任务请回主窗口操作'); return; }
   const res = $('#newTaskRes');
   const show = (cls, text) => { res.hidden = false; res.className = 'testres ' + cls; res.textContent = text; };
   if (newMode === 'agent') return submitAgentTask(show);
@@ -3925,6 +3953,7 @@ async function loadAllBoards() {
 let newBoardBusy = false;
 function openNewBoard() {
   if (!isTauri) return;
+  if (DET.detached) { toast('独立窗口只读：新建看板请回主窗口操作'); return; }
   const cb = $('#connBtn');
   if (cb && cb.classList.contains('remote')) { toast('远程模式下只读：新建看板只在本地模式可用'); return; }
   newBoardBusy = false;
@@ -3941,6 +3970,7 @@ function closeNewBoard() {
 }
 async function submitNewBoard() {
   if (!isTauri || newBoardBusy) return;
+  if (DET.detached) { toast('独立窗口只读：新建看板请回主窗口操作'); return; }
   const res = $('#nbRes');
   const show = (cls, text) => { res.hidden = false; res.className = 'testres ' + cls; res.textContent = text; };
   const slug = ($('#nbSlug').value || '').trim();
@@ -3968,6 +3998,7 @@ async function submitNewBoard() {
 let newProjectBusy = false;
 function openNewProject() {
   if (!isTauri) return;
+  if (DET.detached) { toast('独立窗口只读：新建项目请回主窗口操作'); return; }
   const cb = $('#connBtn');
   if (cb && cb.classList.contains('remote')) { toast('远程模式下只读：新建项目只在本地模式可用'); return; }
   newProjectBusy = false;
@@ -3984,6 +4015,7 @@ function closeNewProject() {
 }
 async function submitNewProject() {
   if (!isTauri || newProjectBusy) return;
+  if (DET.detached) { toast('独立窗口只读：新建项目请回主窗口操作'); return; }
   const res = $('#npRes');
   const show = (cls, text) => { res.hidden = false; res.className = 'testres ' + cls; res.textContent = text; };
   const name = ($('#npName').value || '').trim();
@@ -4021,10 +4053,11 @@ function openConn(tab) {
   invoke('get_settings').then(s => {
     connMode = s.mode === 'remote' ? 'remote' : 'local';
     CUR_MODE = connMode;
-    $('#connUrl').value = s.url || '';
+    connSavedUrl = s.url || '';
+    connHasToken = !!s.hasToken;
+    $('#connUrl').value = connSavedUrl;
     $('#connToken').value = '';
-    $('#connToken').placeholder = s.hasToken ? '已保存 · 留空则沿用现有令牌' : 'Dashboard session token';
-    $('#connTokHint').textContent = s.hasToken ? '（已保存，留空不改）' : '';
+    syncConnTokenHint();
     $('#connInsecure').checked = !!s.allowInsecure;
     $('#connTest').hidden = true;
     $('#connTest').className = 'testres';
@@ -4054,6 +4087,7 @@ function syncConnMode() {
   $('#connTestBtn').style.display = connMode === 'remote' ? '' : 'none';
   $('#connTest').hidden = true;
   syncInsecureWarn();
+  syncConnTokenHint();
   syncNotifyVisibility();
   syncBriefVisibility();
 }
@@ -4062,6 +4096,13 @@ function syncInsecureWarn() {
   const wrap = $('#connInsecureWrap');
   if (!wrap) return;
   wrap.hidden = !(connMode === 'remote' && needsInsecureAck($('#connUrl').value));
+}
+/* 令牌提示按 origin 区分：换了主机 / 端口 / 协议时明确提示必须重新输入，不能沿用旧服务器令牌 */
+function syncConnTokenHint() {
+  const url = $('#connUrl') ? $('#connUrl').value.trim() : '';
+  const h = tokenFieldHint({ savedUrl: connSavedUrl, hasToken: connHasToken, url });
+  const tok = $('#connToken'); if (tok) tok.placeholder = h.placeholder;
+  const hint = $('#connTokHint'); if (hint) hint.textContent = h.hint;
 }
 /* 明文地址的风险确认：勾了才放行，返回给后端的 allowInsecure 只在这种地址上才为 true */
 function insecureAckFor(url) {
@@ -4076,6 +4117,9 @@ async function testConn() {
   if (connMode !== 'remote') return;
   const url = $('#connUrl').value.trim(), token = $('#connToken').value.trim();
   if (!url) { connTestLine(false, '先填地址，例如 http://192.168.1.10:59894'); return; }
+  if (!token && connHasToken && !sameOrigin(url, connSavedUrl)) {
+    connTestLine(false, '✗ 地址与原服务器不同源：不会复用已保存令牌，请先输入新地址的访问令牌'); return;
+  }
   connTestLine(null, '正在测试连接…');
   $('#connTestBtn').disabled = true;
   try {
@@ -4090,6 +4134,9 @@ async function testConn() {
 async function saveConn() {
   const url = $('#connUrl').value.trim(), token = $('#connToken').value.trim();
   if (connMode === 'remote' && !url) { connTestLine(false, '远程模式必须填写地址，例如 http://192.168.1.10:59894'); return; }
+  if (connMode === 'remote' && !token && connHasToken && !sameOrigin(url, connSavedUrl)) {
+    connTestLine(false, '✗ 地址与原服务器不同源：不会沿用旧令牌，请填写新服务器的访问令牌'); return;
+  }
   if (connMode === 'remote' && needsInsecureAck(url) && !insecureAckFor(url)) {
     connTestLine(false, '✗ 明文 http 会明文传令牌：请改用 https://，或勾选「允许明文连接」'); return;
   }
@@ -4134,8 +4181,9 @@ function bindLocate() {
     const p = listen('fl:locate', ev => {
       const id = ev && ev.payload != null ? String(ev.payload) : '';
       if (!id) return;
-      if (NM.has(id)) { gotoTaskNode(id); toast('已定位到 ' + id); }
-      else toast('任务 ' + id + ' 不在当前项目里');
+      /* 通知可能来自任意项目：统一走 openTaskAnywhere（当前 NM 直接定位，否则 locate_task 切看板/项目） */
+      closeInsights(true); closeAlerts(true);
+      openTaskAnywhere(id);
     });
     if (p && p.catch) p.catch(() => {});
   } catch (_) { /* 非 Tauri 环境 */ }
@@ -4574,6 +4622,8 @@ async function initData(first) {
   const board = (st.board && boards.some(b => b.slug === st.board)) ? st.board
     : (!DET.detached && saved.board && boards.some(b => b.slug === saved.board)) ? saved.board
     : (boards.some(b => b.slug === 'dev') ? 'dev' : boards[0].slug);
+  switchGen++;
+  flowGen++;
   st.board = board;
   try { projects = await invoke('list_projects', { board }); } catch (e) { projects = []; }
   const startTimers = () => {
@@ -4591,12 +4641,15 @@ async function initData(first) {
   }
   // 独立窗口：项目只认查询串里的 id，空了就落到该看板第一个项目（不沿用主窗口的 fl.v1）
   const wantProject = st.project || (DET.detached ? '' : saved.project);
+  flowGen++;
   st.project = projects.some(p => p.id === wantProject) ? wantProject : projects[0].id;
   await loadFlow(true);
   startTimers();
   return true;
 }
 async function reconnect() {
+  switchGen++;
+  flowGen++;
   closeMenu(); closeDrawer();
   D = null; NM = new Map(); ACT = null; rev = ''; liveSig = '';
   LIVE = { running: [], errors: [] }; renderLive();
@@ -4768,8 +4821,7 @@ function dispatchAdviceHtml(adv) {
 function cmdProjectHtml(m, adv) {
   const I = m;
   const evTone = e => e.tone || (e.kind === 'blocked' ? 'bad' : (e.kind === 'done' ? 'ok' : ''));
-  const mix = m.statusMix.map(x => '<i style="width:' + x.pct + '%;background:var(--st-' + x.status + ')" title="' + esc(x.label + ' ' + x.count + ' · ' + x.pct + '%') + '"></i>').join('');
-  const mixList = m.statusMix.map(x => '<button type="button" data-cmd="status" data-status="' + x.status + '"><i style="--c:var(--st-' + x.status + ')"></i>' + esc(x.label) + ' ' + x.count + '</button>').join('');
+  const { mix, mixList } = statusMixHtml(m.statusMix);
   const runRows = m.live.running.slice(0, 5).map(r => {
     const since = r.startedAt ? Math.max(0, Date.now() - r.startedAt) : 0;
     return '<button type="button" class="cmd-run" data-cmd="live" data-task="' + esc(r.taskId || '') + '" title="' + esc((r.profile || '') + ' · ' + (r.detail || '')) + '">' +
@@ -4977,9 +5029,9 @@ async function renderCmdPortfolio(force) {
  * 写动作：通过验收 / 打回 / 评论 / 解阻塞 —— 只在本机模式出现，走 task_action（官方 CLI），
  * 表单 + 二次确认 + 写后回读核验；远程模式退回「当前项目只读预览」。 */
 const IB = { data: null, at: 0, err: '', loading: false, kind: 'all', scope: 'all', seq: 0, act: null };
-/* 能否跨看板扫描 + 写：只有本机 Tauri 模式；远程 / 浏览器预览走只读兜底 */
+/* 能否跨看板扫描 + 写：只有主窗口的本机 Tauri 模式；独立窗口 / 远程 / 浏览器预览走只读兜底 */
 function inboxLocalAllowed() {
-  if (!isTauri) return false;
+  if (!isTauri || DET.detached) return false;
   if (CUR_MODE === 'remote') return false;
   const cb = $('#connBtn');
   if (cb && cb.classList.contains('remote')) return false;
@@ -5316,6 +5368,8 @@ async function boot() {
     st.board = DET.board || null;
     st.project = DET.project || null;
     document.body.classList.add('detached');
+    const ntt = $('#newTaskTop'); if (ntt) ntt.hidden = true;
+    const ntb = $('#newTaskBtn'); if (ntb) ntb.hidden = true;
   }
   st.mode = (!DET.detached && localStorage.getItem('fl.mode') === 'island') ? 'island' : 'window';
   st.layout = normalizeLayoutMode(localStorage.getItem('fl.layout'));
@@ -5574,7 +5628,7 @@ function renderMinimap() {
   for (const n of vis) {
     const p = L.pos[n.id]; if (!p) continue;
     const cls = n.orphan ? 'archived' : n.status;
-    html += '<rect x="' + p.x + '" y="' + p.y + '" width="' + p.w + '" height="' + p.h + '" rx="10" fill="var(--st-' + cls + ')" fill-opacity="' + (n.agg ? '.35' : '.7') + '"' +
+    html += '<rect x="' + p.x + '" y="' + p.y + '" width="' + p.w + '" height="' + p.h + '" rx="10" fill="var(--st-' + statusCssKey(cls) + ')" fill-opacity="' + (n.agg ? '.35' : '.7') + '"' +
       (n.agg ? ' stroke="var(--st-done)" stroke-width="10" stroke-dasharray="30 22"' : '') + '/>';
   }
   html += '<rect id="mmView" x="0" y="0" width="10" height="10"/>';
@@ -5725,7 +5779,7 @@ function bottleneckSectionHtml(B) {
   } else {
     h += B.reworks.map(r => {
       const n = NM.get(r.id);
-      const st = n && n.status ? 'var(--st-' + n.status + ')' : 'var(--st-blocked)';
+      const st = n && n.status ? 'var(--st-' + statusCssKey(n.status) + ')' : 'var(--st-blocked)';
       return '<button class="irow" data-jump="' + esc(r.id) + '" title="' + esc(r.topErr || '') + '">' +
         '<span class="idot" style="--ic:' + st + '"></span><span class="iid">' + esc(r.id) + '</span>' +
         '<span class="ititle">' + esc(r.title || (n && n.title) || r.id) + '</span>' +
@@ -6086,12 +6140,18 @@ async function pollStall(force) {
   const now = Date.now();
   if (!force && now - lastStallPoll < 15000) return;
   if (stallBusy) return;
+  const board = st.board;
   lastStallPoll = now; stallBusy = true;
   const P = stallPrefsGet();
-  try { STALL = await invoke('stall_scan', stallScanArgs(st.board, P, stallAutoGet())); }
-  catch (_) { STALL = null; }
-  stallBusy = false;
-  paintStall();
+  try {
+    const r = await invoke('stall_scan', stallScanArgs(board, P, stallAutoGet()));
+    if (st.board === board) { STALL = r; STALL_BOARD = board; }
+  } catch (_) {
+    if (st.board === board) STALL = null;
+  } finally {
+    stallBusy = false;
+    if (st.board === board) paintStall();
+  }
 }
 function stallSectionHtml() {
   return '<div class="isec stallsec"><h4>卡死雷达 <em>心跳 · 日志 · 进程</em><button class="sbtn" id="stallMore" title="打开卡死雷达：全部清单 + 阈值 + 恢复命令">打开雷达</button></h4><div id="stallBox"><div class="iempty">正在扫描…</div></div></div>';
@@ -6147,12 +6207,18 @@ async function pollFailsig(force) {
   if (FAILSIG_BOARD !== st.board) { FAILSIG = null; FAILSIG_BOARD = st.board; }
   if (failsigBusy) return;
   if (!force && FAILSIG) return;
+  const board = st.board;
   failsigBusy = true;
   if (!FAILSIG) paintFailsig();
-  try { FAILSIG = await invoke('failure_signatures', { board: st.board }); }
-  catch (e) { FAILSIG = { totalRuns: 0, parsed: 0, unparsed: 0, groups: [], err: msgOf(e) }; }
-  failsigBusy = false;
-  paintFailsig();
+  try {
+    const r = await invoke('failure_signatures', { board });
+    if (st.board === board) { FAILSIG = r; FAILSIG_BOARD = board; }
+  } catch (e) {
+    if (st.board === board) FAILSIG = { totalRuns: 0, parsed: 0, unparsed: 0, groups: [], err: msgOf(e) };
+  } finally {
+    failsigBusy = false;
+    if (st.board === board) paintFailsig();
+  }
 }
 function bindFailsigUi() {
   bindFailsigBox();
@@ -6336,7 +6402,7 @@ function chainSectionHtml(data) {
   if (C.cycles) h += '<div class="chainlist"><div class="chaincap">环内任务</div>' + C.cycleGroups.slice(0, 5).map(g => '<div class="chainrow bad">' + g.map(id => '<button class="cstep" data-jump="' + esc(id) + '"><b>' + esc(id) + '</b></button>').join(' ⇄ ') + '</div>').join('') + '</div>';
   if (C.longestIds.length) h += '<div class="chainlist"><div class="chaincap">最长未完成链（' + C.longestLen + ' 步）</div><div class="cpath">' + C.longestIds.map(id => {
     const n = NM.get(id);
-    return '<button class="cstep" data-jump="' + esc(id) + '" style="--cc:var(--st-' + (n && n.status ? n.status : 'archived') + ')" title="' + esc(n ? n.title : '') + '"><i></i><b>' + esc(id) + '</b>' + (n ? esc(statusLabel(n)) : '') + '</button>';
+    return '<button class="cstep" data-jump="' + esc(id) + '" style="--cc:var(--st-' + statusCssKey(n && n.status ? n.status : 'archived') + ')" title="' + esc(n ? n.title : '') + '"><i></i><b>' + esc(id) + '</b>' + (n ? esc(statusLabel(n)) : '') + '</button>';
   }).join('<span class="carrow">→</span>') + '</div></div>';
   if (C.blockedImpact.length) {
     h += '<div class="chainlist"><div class="chaincap">阻塞影响（阻塞任务 → 受影响下游未完成任务数）</div>' + C.blockedImpact.slice(0, 8).map(x =>
@@ -6346,15 +6412,15 @@ function chainSectionHtml(data) {
   return h;
 }
 
-/* FlowLens-57：交付预测（ETA）与回归检测——纯函数在 forecast.js，这里只做渲染。 */
-function forecastSectionHtml(flow, T, BL, nowMs) {
-  const daily = buildDaily(flow, T, BL);
-  const eta = forecastEta(remainingCount(flow), daily, nowMs);
-  const regs = regressScan(daily, nowMs);
+/* FlowLens-57：交付预测（ETA）与回归检测——纯函数在 forecast.js，这里只做渲染。
+   预测/回归与趋势展示的 7/30 天切换解耦：独立取 30 个日桶（含今天，排除后 29 个完整日），
+   不把展示用的 TREND_DAYS / T / BL 传给回归。 */
+function forecastSectionHtml(flow, nowMs) {
+  const { eta, regressions: regs } = buildForecast(flow, nowMs);
   const dur = h => (h >= 48 ? (h / 24).toFixed(1) + ' 天' : h >= 1 ? h.toFixed(1) + ' 小时' : '不到 1 小时');
-  let h = '<div class="isec fcsec"><h4>交付预测 &amp; 回归检测 <em>' + (T.days || 7) + ' 天窗口</em></h4>';
+  let h = '<div class="isec fcsec"><h4>交付预测 &amp; 回归检测 <em>独立完整日口径 · ETA 近 ' + ETA_WINDOW_DAYS + ' 天 · 回归 ' + REG_RECENT_DAYS + ' 天 vs 前 ' + REG_BASE_DAYS + ' 天</em></h4>';
   if (!eta) {
-    h += '<div class="iempty">近 7 个完整日没有完成任务样本，暂时算不了交付预测（不编速率）。</div>';
+    h += '<div class="iempty">近 ' + ETA_WINDOW_DAYS + ' 个完整日没有完成任务样本，暂时算不了交付预测（独立窗口，不编速率）。</div>';
   } else if (!eta.remaining) {
     h += '<div class="iempty">当前没有未完成任务，无需预测。</div>';
   } else {
@@ -6363,7 +6429,7 @@ function forecastSectionHtml(flow, T, BL, nowMs) {
   }
   h += regs.length
     ? '<div class="sdeltas">' + regs.map(r => '<span class="sdelta bad">' + esc(r.text) + '</span>').join('') + '</div>'
-    : '<div class="iempty">回归检测：近 3 个完整日对比之前 ' + REG_BASE_DAYS + ' 天，吞吐 / 完成周期 P90 / 积压均未见明显变差。</div>';
+    : '<div class="iempty">回归检测：近 ' + REG_RECENT_DAYS + ' 个完整日对比之前 ' + REG_BASE_DAYS + ' 个完整日（至少 4 天基线）；当前未见明显变差或样本不足。</div>';
   h += '</div>';
   return h;
 }
@@ -6535,7 +6601,7 @@ function openInsights(tab) {
   h += '<div class="itile' + (I.retryCount ? ' bad' : '') + '"><label>返工热点</label><b>' + I.retryCount + ' 个</b><small>累计失败 run ' + I.retryRuns + ' 次</small></div>';
   h += '</div>';
   h += trendSectionHtml(T, C, BL);
-  h += forecastSectionHtml(D, T, BL, nowMs);
+  h += forecastSectionHtml(D, nowMs);
   h += costTrendSectionHtml();
   h += stallSectionHtml();
   h += failsigSectionHtml();
@@ -6557,7 +6623,7 @@ function openInsights(tab) {
     I.critical.ids.forEach((id, i) => {
       const n = NM.get(id);
       if (i) h += '<span class="carrow">→</span>';
-      h += '<button class="cstep" data-jump="' + esc(id) + '" style="--cc:var(--st-' + (n && n.status ? n.status : 'archived') + ')" title="' + esc(n ? n.title : '') + '"><i></i><b>' + esc(id) + '</b>' + (n ? esc(statusLabel(n)) : '') + '</button>';
+      h += '<button class="cstep" data-jump="' + esc(id) + '" style="--cc:var(--st-' + statusCssKey(n && n.status ? n.status : 'archived') + ')" title="' + esc(n ? n.title : '') + '"><i></i><b>' + esc(id) + '</b>' + (n ? esc(statusLabel(n)) : '') + '</button>';
     });
     h += '</div></div>';
   }
@@ -6573,7 +6639,7 @@ function openInsights(tab) {
   h += usageInsightSectionHtml(D, nowMs);
   h += usageSectionHtml();
   h += '<div class="isec"><h4>下一步可开工 <em>' + I.next.length + '</em></h4>' + rows(I.next, n =>
-    '<button class="irow" data-jump="' + esc(n.id) + '"><span class="idot" style="--ic:var(--st-' + n.status + ')"></span><span class="iid">' + esc(n.id) + '</span><span class="ititle">' + esc(n.title) + '</span><span class="imeta">' + esc(statusLabel(n)) + ' · ' + (n.pending.length ? ('等 ' + n.pending.length + ' 个上游') : '上游已满足') + '</span></button>', '没有待办任务') + '</div>';
+    '<button class="irow" data-jump="' + esc(n.id) + '"><span class="idot" style="--ic:var(--st-' + statusCssKey(n.status) + ')"></span><span class="iid">' + esc(n.id) + '</span><span class="ititle">' + esc(n.title) + '</span><span class="imeta">' + esc(statusLabel(n)) + ' · ' + (n.pending.length ? ('等 ' + n.pending.length + ' 个上游') : '上游已满足') + '</span></button>', '没有待办任务') + '</div>';
   h += aiBriefSectionHtml(); /* AI 周报：远程 / 浏览器预览返回空串（整块不渲染） */
   h += briefArchiveHtml();
   $('#insightBody').innerHTML = h;

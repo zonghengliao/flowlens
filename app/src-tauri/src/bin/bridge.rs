@@ -82,7 +82,9 @@ fn write_allowed(
 fn e2e_write_allowed() -> bool {
     let flag = std::env::var("FLOWLENS_E2E_WRITE").ok();
     let home = std::env::var("FLOWLENS_HOME").ok();
-    let real = std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".hermes");
+    let real = flowlens_lib::settings::home_dir()
+        .unwrap_or_default()
+        .join(".hermes");
     write_allowed(flag.as_deref(), home.as_deref(), &real)
 }
 

@@ -2,10 +2,27 @@
 // 从 main.js 抽出来，只收数据和格式化函数，不碰 DOM / invoke / window / localStorage，
 // 可被 node --test 直接 import 做行为断言。状态名一律走 statuses.js，转义一律走 inbox-view.js。
 import { escHtml as esc } from './inbox-view.js';
+import { statusCssKey } from './statuses.js';
 
-/* 本地文件链接（工作区按钮用）：逐段 encodeURIComponent，避免空格 / 中文 / # 把 file:// 撕开 */
+/* 本地文件链接（工作区按钮用）：
+ * - Unix 绝对路径：逐段 encodeURIComponent，保持原有 file:///tmp/... 行为；
+ * - Windows 盘符路径 C:\work\repo（或 C:/work/repo）→ file:///C:/work/repo（盘符冒号保留，不编码成 %3A）；
+ * - Windows UNC 路径 \\server\share\dir → file://server/share/dir；
+ * - 空格 / 中文 / # 等仍逐段 encodeURIComponent，避免把 URL 撕开。 */
 export function fileUrl(p) {
-  return 'file://' + String(p || '').split('/').map(encodeURIComponent).join('/');
+  const raw = String(p || '');
+  if (!raw) return 'file://';
+  if (raw.startsWith('\\\\')) {
+    const parts = raw.slice(2).split(/[\\/]+/).filter(Boolean).map(encodeURIComponent);
+    const host = encodeURIComponent(parts.shift() || '');
+    return 'file://' + host + (parts.length ? '/' + parts.join('/') : '');
+  }
+  if (/^[A-Za-z]:(?:[\\/]|$)/.test(raw)) {
+    const drive = raw.slice(0, 2);
+    const rest = raw.slice(2).replace(/\\/g, '/').replace(/^\/+/, '');
+    return 'file:///' + drive + '/' + rest.split('/').map(encodeURIComponent).join('/');
+  }
+  return 'file://' + raw.split('/').map(encodeURIComponent).join('/');
 }
 
 /* run 结局 → [样式类, 中文标签]：未知结局落 s-bad，不给「看起来正常」的假象 */
@@ -66,7 +83,7 @@ export function depSectionHtml(n, { edges, nm, rel, statusLabel }) {
 
 function depRowHtml(label, arr, { statusLabel }) {
   return '<div class="deprow"><label>' + label + ' <b>' + arr.length + '</b></label><div class="deps">' + arr.map(x =>
-    '<button class="depchip" data-dep="' + esc(x.id) + '" style="--dc:var(--st-' + (x.orphan ? 'archived' : x.status) + ')" title="' + esc(x.title) + '">' +
+    '<button class="depchip" data-dep="' + esc(x.id) + '" style="--dc:var(--st-' + esc(statusCssKey(x.orphan ? 'archived' : x.status)) + ')" title="' + esc(x.title) + '">' +
     '<i></i><b>' + (label === '上游' ? '↑ ' : '↓ ') + esc(x.id) + '</b><span>' + esc(statusLabel(x)) + '</span></button>'
   ).join('') + '</div></div>';
 }
@@ -74,7 +91,9 @@ function depRowHtml(label, arr, { statusLabel }) {
 /* 命令页签：worker 会话的工具调用 / 工作说明，倒序；工具调用带耗时与输出尾巴（已转义） */
 export function tabCommandsHtml(act, { abs, itemDur }) {
   const items = act.items.slice().reverse();
-  let h = '<div style="font-size:11px;color:var(--text-3);margin-bottom:8px">run #' + act.runId + ' · 来自 worker 会话（' + String(act.db || '').split('/').slice(-3, -1).join('/') + '/state.db）· 倒序 · 实时刷新</div>';
+  /* act.db 来自后端会话元数据，插入 innerHTML 前必须转义（防数据库路径里的标签注入） */
+  const dbDir = String(act.db || '').split('/').slice(-3, -1).join('/');
+  let h = '<div style="font-size:11px;color:var(--text-3);margin-bottom:8px">run #' + esc(act.runId) + ' · 来自 worker 会话（' + esc(dbDir) + '/state.db）· 倒序 · 实时刷新</div>';
   h += items.map(it => {
     if (it.kind === 'note') {
       return '<div class="cmd note"><div class="crow"><span class="cic">❝</span><span class="csum">工作说明</span><span class="cdur">' + abs(it.ts) + '</span></div><div class="ntext">' + esc(it.full || it.text) + '</div></div>';
@@ -85,7 +104,7 @@ export function tabCommandsHtml(act, { abs, itemDur }) {
     else if (it.tool === 'patch' && it.info && (it.info.added || it.info.removed)) {
       tail = '<div class="cfold" style="padding-left:21px;display:block;margin-top:3px"><span class="add" style="color:var(--ac-ok-ink)">+' + it.info.added + '</span> <span class="rem" style="color:var(--ac-fail-ink)">−' + it.info.removed + '</span> <span style="color:var(--text-3)">行</span></div>';
     }
-    return '<div class="cmd ' + it.status + '"><div class="crow"><span class="cic">' + ic + '</span><span class="csum' + (it.kind === 'tool' ? ' mono' : '') + '">' + esc(it.summary || it.tool) + '</span>' +
+    return '<div class="cmd ' + esc(it.status) + '"><div class="crow"><span class="cic">' + ic + '</span><span class="csum' + (it.kind === 'tool' ? ' mono' : '') + '">' + esc(it.summary || it.tool) + '</span>' +
       (it.dur != null ? '<span class="cdur">' + itemDur(it.dur) + '</span>' : '') + '</div>' + tail + '</div>';
   }).join('');
   return h;

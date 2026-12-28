@@ -33,18 +33,18 @@
 //!   读完即删，本模块连读都不读）；
 //! - 错误一律中文、≤500 字（原始 stderr/stdout 截断后附在冒号后面，方便排查）。
 //!
-//! 子进程环境原样继承（与 `agent_create` / `task_action` 一致），不擅自去掉 Hermes 的围栏变量。
-//! 如果 FlowLens 是从「worker 壳」里起的（环境里带着 `HERMES_DELEGATED_CHILD_CONTEXT` 等），
-//! Hermes CLI 会按 worker 身份处理，真实桌面 / 普通终端启动 App 不会带这些变量。
+//! 子进程环境同样经过 `task_create::prepare_cli_env`（与 `agent_create` / `task_action` 一致）：
+//! 剥掉 worker 身份变量，并在 `FLOWLENS_HOME` 有覆盖时映射 `HERMES_KANBAN_HOME`。
 
+use crate::cli::{self, CliError};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::agent_create::{wait_child, AGENT_TIMEOUT};
+use crate::agent_create::AGENT_TIMEOUT;
 use crate::task_action::truncate_chars;
-use crate::task_create::hermes_bin;
+use crate::task_create::{hermes_bin, prepare_cli_env};
 
 /// prompt 长度上限（按字符数，不是字节数）。前端拼装的目标是 ≤4000 字，这里留一倍余量。
 pub const PROMPT_MAX: usize = 8000;
@@ -227,26 +227,26 @@ fn ask_inner(prompt: &str, model: Option<&str>, provider: Option<&str>) -> Resul
     let args = build_args(model, provider, prompt, &usage_file.to_string_lossy())?;
     let bin = hermes_bin();
     let mut cmd = Command::new(&bin);
-    cmd.args(&args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    // 与 agent_create 一致：cwd 固定到 HOME，结果不依赖 App 进程当前目录
-    if let Some(h) = std::env::var_os("HOME") {
+    prepare_cli_env(&mut cmd);
+    cmd.args(&args);
+    // 与 agent_create 一致：cwd 固定到统一主目录（Windows 优先 USERPROFILE，Unix 优先 HOME），
+    // 结果不依赖 App 进程当前目录。
+    if let Some(h) = crate::settings::home_dir() {
         cmd.current_dir(h);
     }
-    let child = cmd
-        .spawn()
-        .map_err(|e| format!("无法启动 Hermes（{}）：{e}", bin.display()))?;
-    let (ok, stdout, stderr, timed) = wait_child(child, AGENT_TIMEOUT)?;
+    let out = cli::run(&mut cmd, AGENT_TIMEOUT).map_err(|e| match e {
+        CliError::Spawn(e) => format!("无法启动 Hermes（{}）：{e}", bin.display()),
+        CliError::Wait(e) => format!("等待子进程失败：{e}"),
+        CliError::Read(e) => format!("读取子进程输出失败：{e}"),
+    })?;
     let _ = std::fs::remove_file(&usage_file);
-    if timed {
-        return Err(fail_message(true, &stderr, &stdout));
+    if out.timed_out {
+        return Err(fail_message(true, &out.stderr, &out.stdout));
     }
-    if !ok {
-        return Err(fail_message(false, &stderr, &stdout));
+    if !out.success {
+        return Err(fail_message(false, &out.stderr, &out.stdout));
     }
-    finalize_reply(&stdout)
+    finalize_reply(&out.stdout)
 }
 
 /// AI 摘要（含操作审计留痕，FlowLens-50）：只记模型与成败，不记提示词全文。

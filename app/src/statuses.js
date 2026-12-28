@@ -27,6 +27,12 @@ export function isTerminal(s) {
   return TERMINAL_STATUS.includes(s);
 }
 
+/** 状态名拼进 CSS 变量 / 类名前先收紧为安全键：正常状态原样，其它字符回落 unknown（防样式注入）。 */
+export function statusCssKey(s) {
+  const k = String(s == null ? '' : s).trim();
+  return /^[A-Za-z0-9_-]+$/.test(k) ? k : 'unknown';
+}
+
 /* ---- 各视图展示顺序（集中在此，避免漂移） ---- */
 
 // 跨看板总览：先看「正在发生的事」，再看待办与已完成

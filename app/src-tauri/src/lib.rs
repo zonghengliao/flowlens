@@ -12,6 +12,7 @@ pub mod ai_brief;
 pub mod audit;
 pub mod autostart;
 pub mod board_add;
+pub mod cli;
 pub mod codex;
 pub mod cost;
 pub mod diagnose;
@@ -160,6 +161,7 @@ fn flow_rev(board: String, project: String) -> Result<String, String> {
 /// 新建 kanban 任务：唯一写入路径，仅本地模式；走本机 Hermes 官方 kanban CLI。
 #[tauri::command]
 fn create_task(
+    window: tauri::WebviewWindow,
     board: String,
     title: String,
     body: Option<String>,
@@ -168,6 +170,7 @@ fn create_task(
     model: Option<String>,
     provider: Option<String>,
 ) -> Result<task_create::CreatedTask, String> {
+    require_main_window(&window, "新建任务")?;
     if remote_or_none()?.is_some() {
         return Err("远程模式下不支持新建任务（仅本地模式通过本机 Hermes 创建）".to_string());
     }
@@ -184,7 +187,12 @@ fn create_task(
 
 /// 新建看板（仅在「看板下拉菜单 → 新建看板」对话框里显式提交时调用，仅本地模式）。
 #[tauri::command]
-fn create_board(slug: String, name: Option<String>) -> Result<board_add::CreatedBoard, String> {
+fn create_board(
+    window: tauri::WebviewWindow,
+    slug: String,
+    name: Option<String>,
+) -> Result<board_add::CreatedBoard, String> {
+    require_main_window(&window, "新建看板")?;
     if remote_or_none()?.is_some() {
         return Err("远程模式下不支持新建看板（仅本地模式可用）".to_string());
     }
@@ -200,16 +208,39 @@ fn local_write_guard(s: &settings::Settings) -> Result<(), String> {
     Ok(())
 }
 
+/// 窗口标签守卫（纯函数，便于单测）：只有主窗口（tauri.conf.json 里 label = "main"）允许写。
+/// 独立窗口 label 形如 `win-<看板>-<项目>-<时间戳>`，灵动岛为 `island`，一律只读。
+fn main_window_allowed(label: &str) -> bool {
+    label == "main"
+}
+
+/// `require_main_window` 的纯逻辑部分：按窗口标签判定并给统一中文错误。
+fn require_main_label(label: &str, what: &str) -> Result<(), String> {
+    if main_window_allowed(label) {
+        Ok(())
+    } else {
+        Err(format!("独立窗口只读：不支持{what}（请回主窗口操作）"))
+    }
+}
+
+/// 独立窗口只读：Hermes 写命令只允许从主窗口（label = "main"）发起。
+/// Tauri 的 WebviewWindow 参数由框架注入，前端不需要也不能伪造窗口标签。
+fn require_main_window(window: &tauri::WebviewWindow, what: &str) -> Result<(), String> {
+    require_main_label(window.label(), what)
+}
+
 /// 抽屉任务轻操作：只通过本机 Hermes 官方 kanban CLI 写入（不直接碰 SQLite），仅本机模式。
 /// `action` 取值与 `payload` 字段见 [`task_action::build_args`] 的对照表；
 /// 成功返回 CLI 的 stdout 摘要，失败返回 stderr 截断（≤500 字）。
 #[tauri::command]
 fn task_action(
+    window: tauri::WebviewWindow,
     board: String,
     task_id: String,
     action: String,
     payload: serde_json::Value,
 ) -> Result<String, String> {
+    require_main_window(&window, "任务操作")?;
     local_write_guard(&settings::load())?;
     remote_or_none()?;
     task_action::run(&board, &task_id, &action, &payload)
@@ -220,7 +251,13 @@ fn task_action(
 /// 前端契约：`invoke('task_link', { board, parent, child })`。
 /// 成功返回中文提示（可直接 toast），失败返回中文错误（≤500 字）。
 #[tauri::command]
-fn task_link(board: String, parent: String, child: String) -> Result<String, String> {
+fn task_link(
+    window: tauri::WebviewWindow,
+    board: String,
+    parent: String,
+    child: String,
+) -> Result<String, String> {
+    require_main_window(&window, "建立依赖")?;
     local_write_guard(&settings::load())?;
     remote_or_none()?;
     task_link::run(&board, &parent, &child, false)
@@ -229,7 +266,13 @@ fn task_link(board: String, parent: String, child: String) -> Result<String, Str
 /// 画布连线删依赖：解除 `parent → child` 这条父子依赖（`kanban --board <看板> unlink …`），
 /// 仅本机模式。前端契约：`invoke('task_unlink', { board, parent, child })`。
 #[tauri::command]
-fn task_unlink(board: String, parent: String, child: String) -> Result<String, String> {
+fn task_unlink(
+    window: tauri::WebviewWindow,
+    board: String,
+    parent: String,
+    child: String,
+) -> Result<String, String> {
+    require_main_window(&window, "删除依赖")?;
     local_write_guard(&settings::load())?;
     remote_or_none()?;
     task_link::run(&board, &parent, &child, true)
@@ -606,7 +649,12 @@ struct ProjRef {
 /// 解析 / 新增项目：输入命中已有项目（id / slug / 名称）就直接返回；
 /// 否则用官方 `hermes project create <名字> --board <看板>` 新建并绑定看板。仅本地模式。
 #[tauri::command]
-fn ensure_project(board: String, name: String) -> Result<project_add::EnsuredProject, String> {
+fn ensure_project(
+    window: tauri::WebviewWindow,
+    board: String,
+    name: String,
+) -> Result<project_add::EnsuredProject, String> {
+    require_main_window(&window, "新建项目")?;
     if remote_or_none()?.is_some() {
         return Err("远程模式下不支持新建项目（仅本地模式可用）".to_string());
     }
@@ -616,11 +664,13 @@ fn ensure_project(board: String, name: String) -> Result<project_add::EnsuredPro
 /// 项目菜单「新建项目」：名字必填，标识 / 工作目录可选；仅本地模式。
 #[tauri::command]
 fn create_project(
+    window: tauri::WebviewWindow,
     board: String,
     name: String,
     slug: Option<String>,
     path: Option<String>,
 ) -> Result<project_add::EnsuredProject, String> {
+    require_main_window(&window, "新建项目")?;
     if remote_or_none()?.is_some() {
         return Err("远程模式下不支持新建项目（仅本地模式可用）".to_string());
     }
@@ -631,6 +681,7 @@ fn create_project(
 /// Agent 理解后用 kanban 工具建卡；返回前用 show --json 核实。仅本地模式可用。
 #[tauri::command]
 async fn agent_create_task(
+    window: tauri::WebviewWindow,
     board: String,
     instruction: String,
     model: String,
@@ -640,6 +691,7 @@ async fn agent_create_task(
     default_assignee: Option<String>,
     default_project: Option<String>,
 ) -> Result<agent_create::AgentCreated, String> {
+    require_main_window(&window, "自然语言建卡")?;
     if remote_or_none()?.is_some() {
         return Err("远程模式下不支持新建任务（仅本地模式通过本机 Hermes 创建）".to_string());
     }
@@ -814,20 +866,16 @@ fn notify_send(title: String, text: String) -> Result<(), String> {
     notify::send(&cfg, &title, &text)
 }
 
-/// 测试连接：不落盘；令牌留空则用已保存的令牌。
+/// 测试连接：不落盘。令牌留空时仅当目标与已保存地址同 origin 才复用已保存令牌，
+/// 否则要求用户显式输入（防止把旧服务器的 Bearer 发往新主机）。
 #[tauri::command]
 fn test_connection(
     url: String,
     token: Option<String>,
     allow_insecure: Option<bool>,
 ) -> Result<remote::TestReport, String> {
-    let t = token
-        .map(|x| x.trim().to_string())
-        .filter(|x| !x.is_empty());
-    let tok = match t {
-        Some(t) => t,
-        None => settings::load().remote.token,
-    };
+    let saved = settings::load().remote;
+    let tok = remote::token_for_test(&url, token.as_deref(), &saved.url, &saved.token)?;
     remote::test(&url, &tok, allow_insecure.unwrap_or(false))
 }
 
@@ -1173,17 +1221,36 @@ fn quit_app(app: AppHandle) {
     app.exit(0);
 }
 
+/// 导出文件大小上限（文本 / PNG 同口径 8MB）。
+const EXPORT_MAX_BYTES: usize = 8 * 1024 * 1024;
+/// PNG base64 输入长度上限：8MB 原始字节编码后的最大 base64 长度（含 padding）。
+/// 解码前先按它拦截，避免对超大字符串做 base64 解码分配内存。
+const EXPORT_MAX_BASE64_LEN: usize = (EXPORT_MAX_BYTES / 3 + 1) * 4;
+
+/// 解码前端传来的 PNG base64（可带 data URI 前缀）：
+/// 编码态先限长 → 解码 → 解码后字节数再限长，两道都对齐 8MB，超限直接报错不落盘。
+fn decode_png_export(png_base64: &str) -> Result<Vec<u8>, String> {
+    use base64::Engine as _;
+    let raw = png_base64
+        .strip_prefix("data:image/png;base64,")
+        .unwrap_or(png_base64);
+    if raw.len() > EXPORT_MAX_BASE64_LEN {
+        return Err("导出数据过大（上限 8MB）".to_string());
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(raw)
+        .map_err(|e| format!("导出数据解码失败：{e}"))?;
+    if bytes.len() > EXPORT_MAX_BYTES {
+        return Err("导出数据过大（上限 8MB）".to_string());
+    }
+    Ok(bytes)
+}
+
 /// 导出 PNG：前端把整张流程图光栅化后以 base64 传进来，这里落盘到「下载」目录。
 /// 只写用户主动触发的导出文件，不碰 Hermes 数据目录。
 #[tauri::command]
 fn save_png_export(png_base64: String, file_name: String) -> Result<String, String> {
-    use base64::Engine as _;
-    let raw = png_base64
-        .strip_prefix("data:image/png;base64,")
-        .unwrap_or(&png_base64);
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(raw)
-        .map_err(|e| format!("导出数据解码失败：{e}"))?;
+    let bytes = decode_png_export(&png_base64)?;
     write_png_export(&bytes, &file_name, None)
 }
 
@@ -1199,6 +1266,9 @@ fn write_png_export(
     file_name: &str,
     home_override: Option<&std::path::Path>,
 ) -> Result<String, String> {
+    if bytes.len() > EXPORT_MAX_BYTES {
+        return Err("导出数据过大（上限 8MB）".to_string());
+    }
     if bytes.len() < 8 || &bytes[..8] != b"\x89PNG\r\n\x1a\n" {
         return Err("导出数据不是有效 PNG".to_string());
     }
@@ -1214,7 +1284,7 @@ fn write_text_export(
     if text.trim().is_empty() {
         return Err("导出内容为空".to_string());
     }
-    if text.len() > 8 * 1024 * 1024 {
+    if text.len() > EXPORT_MAX_BYTES {
         return Err("导出内容过大（上限 8MB）".to_string());
     }
     let lower = file_name.to_ascii_lowercase();
@@ -1268,10 +1338,10 @@ fn write_export_file(
     }
     let home = match home_override {
         Some(h) => h.to_path_buf(),
-        None => std::env::var_os("HOME")
-            .or_else(|| std::env::var_os("USERPROFILE"))
-            .map(std::path::PathBuf::from)
-            .ok_or_else(|| "找不到用户目录，无法保存导出文件".to_string())?,
+        // 统一平台主目录：Windows 优先 USERPROFILE，Unix 优先 HOME（导出到其下 Downloads）。
+        None => {
+            settings::home_dir().ok_or_else(|| "找不到用户目录，无法保存导出文件".to_string())?
+        }
     };
     let mut dir = home.join("Downloads");
     if !dir.is_dir() {
@@ -1288,15 +1358,17 @@ fn write_export_file(
     Ok(path.to_string_lossy().to_string())
 }
 
-/// 系统通知：仅供本地提醒，不写任何数据、不联网。失败静默忽略。
+/// 系统通知：仅供本地提醒，不写任何数据、不联网。
 /// FlowLens-51：已授权原生通知（macOS UNUserNotificationCenter）时走原生（点击可定位任务，id=任务号）；
-/// 未授权 / bridge / probe 回退 osascript。
+/// 未授权 / bridge / probe 回退 osascript；Linux 走 notify-send；
+/// Windows 走 PowerShell NotifyIcon（仅提醒，不支持点击定位）。
+/// 平台通知不可用时返回明确错误（不再静默成功 / 静默 no-op）。
 #[tauri::command]
-fn system_notify(title: String, body: String, id: Option<String>) {
+fn system_notify(title: String, body: String, id: Option<String>) -> Result<(), String> {
     if macnotify::send(&title, &body, id.as_deref()) {
-        return;
+        return Ok(());
     }
-    spawn_notify(&title, &body);
+    spawn_notify(&title, &body)
 }
 
 /// 轻干预：只打开外部链接（http / https / 本地 file），不执行任何命令。
@@ -1308,7 +1380,16 @@ fn validate_external_url(url: &str) -> Result<(), String> {
     if u.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return Err("链接包含非法字符".into());
     }
-    if u.starts_with("https://") || u.starts_with("http://") || u.starts_with("file:///") {
+    // URL（RFC 3986）里不允许出现的字符：引号 / 尖括号 / 反引号 / 反斜杠。
+    // 拒绝它们作纵深防御，确保后续任何平台打开方式都只面对单一、无歧义的 URL。
+    if u.chars().any(|c| matches!(c, '"' | '<' | '>' | '`' | '\\')) {
+        return Err("链接包含非法字符".into());
+    }
+    let http = u.starts_with("https://") || u.starts_with("http://");
+    // file:///C:/...（盘符）或 file://server/share/...（UNC）：后者必须带 /share 路径，
+    // 继续拒绝 file://relative 这类含糊写法。
+    let file = u.starts_with("file:///") || (u.starts_with("file://") && u[7..].contains('/'));
+    if http || file {
         Ok(())
     } else {
         Err("只允许打开 http / https / file 链接".into())
@@ -1335,12 +1416,54 @@ fn open_external_link(url: String) -> Result<(), String> {
     }
     #[cfg(target_os = "windows")]
     {
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", u])
-            .spawn()
-            .map_err(|e| format!("打开链接失败：{e}"))?;
+        // 不再走 `cmd /C start`：URL 经 ShellExecuteW 以单个 UTF-16 参数交给系统，
+        // `&` / `|` / `^` / `%VAR%` 等不会被任何 shell 解析。
+        shell_execute_open(u)?;
     }
     Ok(())
+}
+
+/// 转成以 NUL 结尾的 UTF-16（Win32 W 系列 API 的入参形式）；纯函数，跨平台可单测。
+#[cfg(any(target_os = "windows", test))]
+fn encode_wide_null(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// Windows 打开外部链接：直接调 shell32!ShellExecuteW（不经 cmd / PowerShell 解析元字符）。
+#[cfg(target_os = "windows")]
+fn shell_execute_open(url: &str) -> Result<(), String> {
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn ShellExecuteW(
+            hwnd: *mut std::ffi::c_void,
+            lp_operation: *const u16,
+            lp_file: *const u16,
+            lp_parameters: *const u16,
+            lp_directory: *const u16,
+            n_show_cmd: i32,
+        ) -> *mut std::ffi::c_void;
+    }
+    const SW_SHOWNORMAL: i32 = 1;
+    let verb = encode_wide_null("open");
+    let target = encode_wide_null(url);
+    // SAFETY: verb / target 均为本次调用期间存活的 NUL 结尾 UTF-16 缓冲区；
+    // 其余指针为 null，URL 作为单个 lp_file 参数传入，不拼任何命令行。
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            target.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    let code = result as isize;
+    if code > 32 {
+        Ok(())
+    } else {
+        Err(format!("打开链接失败（ShellExecuteW 返回 {code}）"))
+    }
 }
 
 /// 截断并转义后交给系统通知工具（macOS: osascript，Linux: notify-send）。
@@ -1353,30 +1476,107 @@ fn escaped_notify_text(s: &str, max_chars: usize) -> String {
         .replace(['\n', '\r', '\t'], " ")
 }
 
-fn spawn_notify(title: &str, body: &str) {
+/// Windows 通知文本：折叠控制字符并截断，不做反斜杠 / 引号转义
+/// （标题正文经环境变量交给固定 PowerShell 脚本，不拼进命令行或脚本源）。
+#[cfg(any(target_os = "windows", test))]
+fn notify_plain_text(s: &str, max_chars: usize) -> String {
+    s.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(max_chars)
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+/// Windows 桌面通知脚本：脚本内容固定，用户文本只从环境变量读取。
+#[cfg(any(target_os = "windows", test))]
+fn windows_notify_script() -> &'static str {
+    r#"Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+$n = New-Object System.Windows.Forms.NotifyIcon
+$n.Icon = [System.Drawing.SystemIcons]::Information
+$n.BalloonTipTitle = $env:FLOWLENS_NOTIFY_TITLE
+$n.BalloonTipText = $env:FLOWLENS_NOTIFY_BODY
+$n.Visible = $true
+$n.ShowBalloonTip(5000)
+Start-Sleep -Milliseconds 5500
+$n.Dispose()
+"#
+}
+
+/// 把脚本文本编码为 PowerShell `-EncodedCommand` 参数（UTF-16LE + Base64）。
+#[cfg(any(target_os = "windows", test))]
+fn encode_powershell_command(script: &str) -> String {
+    use base64::Engine as _;
+    let bytes: Vec<u8> = script
+        .encode_utf16()
+        .flat_map(|u| u.to_le_bytes())
+        .collect();
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+/// Windows 桌面通知：`powershell.exe -EncodedCommand <固定脚本>`，
+/// 标题 / 正文只经环境变量传递，不经过 cmd / PowerShell 的参数或代码拼接。
+#[cfg(target_os = "windows")]
+fn spawn_windows_notify(title: &str, body: &str) -> Result<(), String> {
+    let encoded = encode_powershell_command(windows_notify_script());
+    std::process::Command::new("powershell.exe")
+        .args([
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-EncodedCommand",
+            &encoded,
+        ])
+        .env("FLOWLENS_NOTIFY_TITLE", title)
+        .env("FLOWLENS_NOTIFY_BODY", body)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Windows 系统通知不可用（无法启动 powershell.exe）：{e}"))
+}
+
+fn spawn_notify(title: &str, body: &str) -> Result<(), String> {
     let t = escaped_notify_text(title, 80);
     let b = escaped_notify_text(body, 240);
     if t.is_empty() && b.is_empty() {
-        return;
+        return Ok(());
     }
     #[cfg(target_os = "macos")]
     {
         let script = format!(r#"display notification "{b}" with title "{t}""#);
-        let _ = std::process::Command::new("osascript")
+        std::process::Command::new("osascript")
             .arg("-e")
             .arg(script)
-            .spawn();
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("osascript 启动失败：{e}"))
     }
     #[cfg(target_os = "linux")]
     {
-        let _ = std::process::Command::new("notify-send")
+        std::process::Command::new("notify-send")
             .arg(&t)
             .arg(&b)
-            .spawn();
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("notify-send 启动失败：{e}"))
     }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(target_os = "windows")]
     {
-        let _ = (&t, &b);
+        let wt = notify_plain_text(title, 60);
+        let wb = notify_plain_text(body, 240);
+        if wt.is_empty() && wb.is_empty() {
+            return Ok(());
+        }
+        spawn_windows_notify(&wt, &wb)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    {
+        Err("当前平台不支持系统通知".to_string())
     }
 }
 
@@ -1697,7 +1897,7 @@ mod island_display_tests {
 
 #[cfg(test)]
 mod export_tests {
-    use super::write_png_export;
+    use super::{decode_png_export, write_png_export, EXPORT_MAX_BASE64_LEN, EXPORT_MAX_BYTES};
 
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\nrest-of-file";
 
@@ -1730,6 +1930,33 @@ mod export_tests {
             Some(std::ffi::OsStr::new("FlowLens_demo_20261220-1340-1.png"))
         );
         assert_eq!(std::fs::read(&p).unwrap(), PNG);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn png_export_rejects_oversized_encoded_and_decoded_input() {
+        use base64::Engine as _;
+        // 正常小图：仍可解码（含 data URI 前缀）
+        let ok = decode_png_export(&format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(PNG)
+        ))
+        .unwrap();
+        assert_eq!(ok, PNG);
+        // 编码态超限：解码前就拒绝（不分配大缓冲）
+        let huge = "A".repeat(EXPORT_MAX_BASE64_LEN + 4);
+        let err = decode_png_export(&huge).unwrap_err();
+        assert!(err.contains("过大") && err.contains("8MB"), "{err}");
+        // 解码后超限：带 data URI 前缀、编码长度恰好在上限内也必须拒绝
+        let big = vec![0u8; EXPORT_MAX_BYTES + 1];
+        let enc = base64::engine::general_purpose::STANDARD.encode(&big);
+        assert!(enc.len() <= EXPORT_MAX_BASE64_LEN);
+        let err = decode_png_export(&format!("data:image/png;base64,{enc}")).unwrap_err();
+        assert!(err.contains("过大") && err.contains("8MB"), "{err}");
+        // 落盘函数自身同样兜底（防止绕过命令解码层的调用方）
+        let home = tmp("png-limit");
+        let err = write_png_export(&big, "huge.png", Some(&home)).unwrap_err();
+        assert!(err.contains("过大"), "{err}");
         let _ = std::fs::remove_dir_all(&home);
     }
 
@@ -1771,6 +1998,21 @@ mod export_tests {
         assert_eq!(ep.parent(), Some(home.join("Downloads").as_path()));
         let name = ep.file_name().unwrap().to_string_lossy().to_string();
         assert!(!name.contains("..") && !name.contains('/') && !name.contains(' '));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn text_export_rejects_oversized_content_and_writes_nothing() {
+        use super::write_text_export;
+        let home = tmp("text-limit");
+        let big = "a".repeat(EXPORT_MAX_BYTES + 1);
+        let err = write_text_export(&big, "huge.md", Some(&home)).unwrap_err();
+        assert!(err.contains("过大") && err.contains("8MB"), "{err}");
+        let leftovers = std::fs::read_dir(home.join("Downloads"))
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .count();
+        assert_eq!(leftovers, 0, "超限导出不得落任何文件");
         let _ = std::fs::remove_dir_all(&home);
     }
 
@@ -1831,13 +2073,49 @@ mod export_tests {
         assert!(validate_external_url("https://hermes-agent.nousresearch.com/docs").is_ok());
         assert!(validate_external_url("http://127.0.0.1:3000/x").is_ok());
         assert!(validate_external_url("file:///Users/x/work").is_ok());
+        assert!(validate_external_url("file:///C:/work/repo").is_ok());
+        assert!(validate_external_url("file://server/share/repo").is_ok());
         assert!(validate_external_url("javascript:alert(1)").is_err());
         assert!(validate_external_url("file://relative").is_err());
+        assert!(validate_external_url("file://").is_err());
         assert!(validate_external_url("https://x/a b").is_err());
         assert!(validate_external_url("https://x/a\nb").is_err());
         assert!(validate_external_url("").is_err());
         assert!(validate_external_url(&format!("https://{}", "a".repeat(2048))).is_err());
         assert!(validate_external_url("weixin://dl").is_err());
+    }
+
+    /// Windows 旧实现用 `cmd /C start <url>`，查询串里的 `&` 会被 cmd 拆成两条命令。
+    /// 现在 URL 直接交给 ShellExecuteW（单个 UTF-16 参数），这些元字符都必须允许并原样保留；
+    /// 引号 / 尖括号 / 反引号 / 反斜杠仍在校验层拒绝。
+    #[test]
+    fn external_url_metacharacters_are_kept_literal_and_invalid_chars_rejected() {
+        use super::{encode_wide_null, validate_external_url};
+        for good in [
+            "https://example.com/search?q=a&b=c",
+            "https://example.com/?x=$(calc)&y=1|2",
+            "https://example.com/a%20b?next=https%3A%2F%2Fexample.com%2F%26x&z=1",
+            "file:///C:/Users/me/My%20Work/index.html?a=1&b=2",
+            "file://server/share/my%20work",
+        ] {
+            assert!(validate_external_url(good).is_ok(), "应接受：{good}");
+        }
+        for bad in [
+            "https://x/\"q\"",
+            "https://x/<tag>",
+            "https://x/`cmd`",
+            "file:///C:\\work\\repo",
+            "https://x/a\\b",
+        ] {
+            assert!(validate_external_url(bad).is_err(), "应拒绝：{bad}");
+        }
+        // URL 转成 ShellExecuteW 入参时逐字符保留（仅追加结尾 NUL），不存在转义丢失 / 二次解析。
+        let url = "https://example.com/?a=1&b=$(calc)|^%PATH%\"' 中文";
+        let wide = encode_wide_null(url);
+        assert_eq!(wide.last().copied(), Some(0));
+        assert_eq!(wide.len(), url.encode_utf16().count() + 1);
+        assert_eq!(String::from_utf16(&wide[..wide.len() - 1]).unwrap(), url);
+        assert_eq!(encode_wide_null(""), vec![0u16]);
     }
 
     #[test]
@@ -1847,6 +2125,39 @@ mod export_tests {
         assert_eq!(escaped_notify_text("line1\nline2", 40), "line1 line2");
         assert_eq!(escaped_notify_text("abcdef", 3), "abc");
         assert_eq!(escaped_notify_text("a\\b", 10), "a\\\\b");
+    }
+
+    /// Windows 通知标题 / 正文经环境变量传给固定 PowerShell 脚本：只折叠控制字符，不添 shell 转义。
+    #[test]
+    fn windows_notify_text_and_script_are_injection_safe() {
+        use super::{encode_powershell_command, notify_plain_text, windows_notify_script};
+        assert_eq!(notify_plain_text("a\r\nb\tc", 20), "a  b c");
+        assert_eq!(
+            notify_plain_text("\"q\" \\ $(calc) & | ^ %PATH%", 80),
+            "\"q\" \\ $(calc) & | ^ %PATH%"
+        );
+        assert_eq!(notify_plain_text("abcdef", 3), "abc");
+        assert_eq!(notify_plain_text(" \r\n ", 10), "");
+
+        // 脚本是固定常量：只从环境变量读取标题 / 正文，不做字符串插值。
+        let script = windows_notify_script();
+        assert!(script.contains("$env:FLOWLENS_NOTIFY_TITLE"));
+        assert!(script.contains("$env:FLOWLENS_NOTIFY_BODY"));
+        assert!(!script.contains("{}"));
+        assert!(!script.contains("{0}"));
+
+        // -EncodedCommand 是脚本的 UTF-16LE + Base64，能无损还原。
+        use base64::Engine as _;
+        let encoded = encode_powershell_command(script);
+        let raw = base64::engine::general_purpose::STANDARD
+            .decode(&encoded)
+            .unwrap();
+        assert_eq!(raw.len() % 2, 0);
+        let units: Vec<u16> = raw
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        assert_eq!(String::from_utf16(&units).unwrap(), script);
     }
 
     #[test]
@@ -2042,6 +2353,64 @@ mod export_tests {
             src.contains("TrayIconBuilder::with_id(TRAY_ID)"),
             "应创建 main-tray 托盘"
         );
+    }
+}
+
+#[cfg(test)]
+mod window_guard_tests {
+    use super::{main_window_allowed, require_main_label};
+
+    #[test]
+    fn only_main_label_is_allowed_to_write() {
+        // 主窗口 label = "main"：放行
+        assert!(main_window_allowed("main"));
+        assert!(require_main_label("main", "新建任务").is_ok());
+
+        // 独立窗口（win-*）、灵动岛（island）与其它标签：一律拒绝，文案带动作名且提示回主窗口
+        for label in [
+            "win-dev-p_1-1730000000000",
+            "win-x-all-1",
+            "island",
+            "",
+            "MAIN",
+        ] {
+            assert!(!main_window_allowed(label), "{label} 不应放行写入");
+            let e = require_main_label(label, "新建任务").unwrap_err();
+            assert_eq!(
+                e, "独立窗口只读：不支持新建任务（请回主窗口操作）",
+                "label={label}"
+            );
+        }
+        // 不同命令的错误文案保留各自动作名，便于前端原样展示
+        let e = require_main_label("win-dev-all-1", "建立依赖").unwrap_err();
+        assert!(e.contains("建立依赖"), "{e}");
+    }
+
+    /// 接线：8 个 Hermes 写命令都必须先调用 require_main_window。
+    /// 即使前端被绕过（隐藏入口失效 / 手工 invoke），非 main 窗口也会被后端拒绝。
+    #[test]
+    fn hermes_write_commands_require_main_window() {
+        let src = include_str!("lib.rs");
+        let commands = [
+            "fn create_task(",
+            "fn create_board(",
+            "fn ensure_project(",
+            "fn create_project(",
+            "async fn agent_create_task(",
+            "fn task_action(",
+            "fn task_link(",
+            "fn task_unlink(",
+        ];
+        for sig in commands {
+            let start = src.find(sig).unwrap_or_else(|| panic!("缺少命令 {sig}"));
+            let rest = &src[start + sig.len()..];
+            let end = rest.find("\n}").map(|i| i + 2).unwrap_or(rest.len());
+            let body = &src[start..start + sig.len() + end];
+            assert!(
+                body.contains("require_main_window(&window,"),
+                "{sig} 未调用 require_main_window 窗口守卫"
+            );
+        }
     }
 }
 

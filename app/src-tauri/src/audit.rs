@@ -8,7 +8,29 @@
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+/// 进程内串行化「读 → 改 → 写」：多窗口同时追加 / 清空时避免互相覆盖丢条目。
+/// 锁只保护写路径（rename 原子替换，读路径无需加锁）；poison 时仍继续使用。
+static WRITE_LOCK: Mutex<()> = Mutex::new(());
+
+fn write_guard() -> MutexGuard<'static, ()> {
+    WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// 每次写盘用唯一的临时文件名（同目录，保证 rename 原子）：多进程同时写也不会抢同一个 .tmp。
+fn unique_tmp_path(p: &Path) -> PathBuf {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let n = SEQ.fetch_add(1, Ordering::Relaxed);
+    let name = p
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "audit.jsonl".to_string());
+    let dir = p.parent().unwrap_or_else(|| Path::new("."));
+    dir.join(format!(".{name}.{}.{n}.tmp", std::process::id()))
+}
 
 /// 保留条数上限。
 pub const MAX_ENTRIES: usize = 200;
@@ -89,17 +111,25 @@ fn write_all_at(p: &Path, items: &[Entry]) -> Result<(), String> {
         buf.push_str(&line);
         buf.push('\n');
     }
-    let tmp = p.with_extension("jsonl.tmp");
-    let mut f = std::fs::File::create(&tmp).map_err(|e| format!("写审计文件失败：{e}"))?;
-    f.write_all(buf.as_bytes())
-        .map_err(|e| format!("写审计文件失败：{e}"))?;
-    f.flush().map_err(|e| format!("写审计文件失败：{e}"))?;
-    std::fs::rename(&tmp, p).map_err(|e| format!("替换审计文件失败：{e}"))?;
-    Ok(())
+    let tmp = unique_tmp_path(p);
+    let res: Result<(), String> = (|| {
+        let mut f = std::fs::File::create(&tmp).map_err(|e| format!("写审计文件失败：{e}"))?;
+        f.write_all(buf.as_bytes())
+            .map_err(|e| format!("写审计文件失败：{e}"))?;
+        f.flush().map_err(|e| format!("写审计文件失败：{e}"))?;
+        std::fs::rename(&tmp, p).map_err(|e| format!("替换审计文件失败：{e}"))?;
+        Ok(())
+    })();
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    res
 }
 
 /// 追加一条：读现有 → 追加 → 只留最近 [`MAX_ENTRIES`] 条 → 原子替换。
+/// 进程内加锁保护整段读改写（多窗口并发追加不丢条目、不互相抢 .tmp）。
 pub fn append_at(p: &Path, e: &Entry) -> Result<(), String> {
+    let _guard = write_guard();
     let mut items = read_at(p);
     items.push(e.clone());
     if items.len() > MAX_ENTRIES {
@@ -118,6 +148,7 @@ pub fn list_at(p: &Path, limit: usize) -> Vec<Entry> {
 }
 
 pub fn clear_at(p: &Path) -> Result<(), String> {
+    let _guard = write_guard();
     if !p.exists() {
         return Ok(());
     }
@@ -225,6 +256,38 @@ mod tests {
         let c = clip(&long);
         assert_eq!(c.chars().count(), FIELD_MAX + 1);
         assert!(c.ends_with('…'));
+    }
+
+    #[test]
+    fn concurrent_appends_do_not_lose_entries_or_leave_tmp_files() {
+        let dir = std::env::temp_dir().join(format!("fl-audit-concurrent-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("audit.jsonl");
+        let mut handles = Vec::new();
+        for t in 0..8 {
+            let p = p.clone();
+            handles.push(std::thread::spawn(move || {
+                for i in 0..20 {
+                    append_at(&p, &ent(t * 100 + i)).unwrap();
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        let all = read_at(&p);
+        assert_eq!(all.len(), 160, "并发追加不能丢条目");
+        let notes: std::collections::BTreeSet<&str> = all.iter().map(|e| e.note.as_str()).collect();
+        assert_eq!(notes.len(), 160, "每条追加都应对应唯一一条记录");
+        let leftovers: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n.ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "不应残留临时文件：{leftovers:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

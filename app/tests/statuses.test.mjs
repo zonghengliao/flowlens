@@ -7,6 +7,7 @@ import {
   STATUS_KEYS, STATUS_LABEL, STATUS_ICON, TERMINAL_STATUS, statusLabel, isTerminal,
   BOARD_STATUS_ORDER, DASH_ORDER, BRIEF_STATUS_ORDER, REPORT_STATUS_ORDER,
   REPLAY_STATUS_ORDER, TABLE_STATUS_ORDER, SEARCH_STATUS, AIBRIEF_STATUS_ORDER,
+  statusCssKey,
 } from '../src/statuses.js';
 import { BOARD_STATUS_LABEL } from '../src/allboards.js';
 import { DASH_LABELS } from '../src/dashboard.js';
@@ -82,4 +83,11 @@ test('导出 Markdown / HTML 报告把 cancelled 当正常状态归类', () => {
   assert.ok(md.includes('已取消 1') || md.includes('cancelled'), md);
   const html = buildHtmlReport({ board: 'dev', project: 'p', exportedAt: '2026-12-23 00:00', nodes, edges: [], labels: {}, now: 2000, W: 800, H: 500, pos: {}, measure: () => 10 });
   assert.ok(html.includes('已取消'), 'HTML 报告缺已取消文案');
+});
+
+test('statusCssKey：正常状态键原样保留，非法字符 / 空值回落 unknown（防样式注入）', () => {
+  for (const k of ALL) assert.equal(statusCssKey(k), k);
+  for (const bad of ['<img src=x onerror=alert(1)>', 'x);background:url(javascript:alert(1))', '', null, undefined, 'a b', 'a"b', 'a.b']) {
+    assert.equal(statusCssKey(bad), 'unknown', String(bad));
+  }
 });

@@ -30,7 +30,7 @@ fn test_dir() -> Option<PathBuf> {
 }
 
 fn home_dir() -> PathBuf {
-    std::env::var("HOME").map(PathBuf::from).unwrap_or_default()
+    crate::settings::home_dir().unwrap_or_default()
 }
 
 fn plist_path() -> PathBuf {

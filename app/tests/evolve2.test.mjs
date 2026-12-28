@@ -125,6 +125,16 @@ test('表格：renderTableHtml 表头 8 列、点行 data-jump、空列表给空
   assert.ok(renderTableHtml([], NOW).includes('tblempty'));
 });
 
+test('表格：恶意 status 不注入 HTML / CSS，回落到 unknown 样色', () => {
+  const html = renderTableHtml([{
+    id: 't_evil', title: '<img src=x onerror=alert(1)>', status: '"><img src=x onerror=alert(1)>',
+    assignee: 'dev', priority: 0, runCount: 1, failures: 0, createdAt: NOW
+  }], NOW);
+  assert.ok(!/<img/i.test(html), '不得出现原始 <img> 标签');
+  assert.match(html, /var\(--st-unknown\)/, '非法状态键不得拼进 CSS 变量');
+  assert.match(html, /&lt;img src=x onerror=alert\(1\)&gt;/);
+});
+
 test('表格：fmtShortTime 本地格式化', () => {
   assert.equal(fmtShortTime(0), '—');
   assert.match(fmtShortTime(NOW), /^\d\d-\d\d \d\d:\d\d$/);

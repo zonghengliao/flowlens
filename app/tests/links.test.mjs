@@ -94,9 +94,9 @@ test('validateUnlink：边在才放行，缺端点 / 边已不存在给中文原
   assert.equal(validateUnlink([], 'a', 'b').code, 'absent', '空图里没有可删的边');
 });
 
-test('linkBlockedReason：浏览器预览 / 远程模式都禁用并给中文提示，本机放行', () => {
+test('linkBlockedReason：浏览器预览 / 远程模式 / 独立窗口都禁用并给中文提示，主窗口本机放行', () => {
   assert.equal(linkAllowed({ tauri: true, mode: 'local' }), true, '本机模式允许连边');
-  assert.equal(linkAllowed({ tauri: true, mode: 'local', remote: false }), true);
+  assert.equal(linkAllowed({ tauri: true, mode: 'local', remote: false, detached: false }), true);
   assert.equal(linkBlockedReason({ tauri: true, mode: 'local' }), '');
   const preview = linkBlockedReason({ tauri: false, mode: 'local' });
   assert.match(preview, /仅|需要桌面端本机模式/);
@@ -105,6 +105,11 @@ test('linkBlockedReason：浏览器预览 / 远程模式都禁用并给中文提
   assert.match(remote, /仅本机模式/);
   assert.equal(linkAllowed({ tauri: true, mode: 'local', remote: true }), false, '#connBtn 挂着 remote 类也要挡');
   assert.match(linkBlockedReason({}), /本机模式/, '不传参按不可用处理，绝不默认放开');
+  // 独立窗口只读：即使本机模式也禁用连边 / 删边，提示回主窗口操作
+  const detached = linkBlockedReason({ tauri: true, mode: 'local', remote: false, detached: true });
+  assert.match(detached, /独立窗口只读/);
+  assert.match(detached, /主窗口/);
+  assert.equal(linkAllowed({ tauri: true, mode: 'local', detached: true }), false, '独立窗口不允许改依赖');
 });
 
 test('clipTitle：长标题截断带省略号、空白压成单空格、空值不炸', () => {
@@ -192,7 +197,7 @@ test('main.js 接线：连接点起手 / 临时虚线 / 校验 / 确认弹层 / 
   assert.ok(js.includes("if (g.classList.contains('noedit')) return;"), '聚合 / 折叠边不给删');
   /* 远程 / 浏览器预览禁用 */
   assert.ok(js.includes('function linkLockReason()'));
-  assert.ok(js.includes("return linkBlockedReason({ tauri: isTauri, mode: CUR_MODE, remote: !!(cb && cb.classList.contains('remote')) });"));
+  assert.ok(js.includes("return linkBlockedReason({ tauri: isTauri, mode: CUR_MODE, remote: !!(cb && cb.classList.contains('remote')), detached: DET.detached });"), 'linkLockReason 必须把独立窗口传给 links.js 判定');
   assert.ok(js.includes('function linkEditsAllowed() { return linkLockReason() === \'\'; }'));
   /* 不破坏既有画布交互：原有的 pointerdown 早退（.node）与画布平移逻辑原样保留 */
   assert.ok(js.includes("if (e.target.closest('.node')) return;"), '节点上的起手仍归节点 / 连接点');

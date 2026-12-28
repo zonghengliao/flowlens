@@ -192,7 +192,8 @@ pub fn resolve_db(target: &str, board: &str) -> Result<PathBuf, String> {
             if board.trim().is_empty() {
                 return Err("缺少 board（看板名）".to_string());
             }
-            Ok(board_db_path(board))
+            // 统一路径安全校验：只允许单一路径组件且结果必须落在 Hermes kanban 根下。
+            board_db_path(board)
         }
         "projects" => Ok(hermes_home()
             .join("profiles")
@@ -422,6 +423,19 @@ mod tests {
         assert!(resolve_db("state", "dev").is_err());
         assert_eq!(db_label("board", "dev"), "看板库 · dev");
         assert!(db_label("projects", "").starts_with("项目库 · profiles/"));
+    }
+
+    #[test]
+    fn resolve_db_rejects_board_traversal_and_keeps_unicode_board() {
+        for bad in ["../evil", "dev/../../etc", "a/b", "a\\b", "..", "."] {
+            assert!(resolve_db("board", bad).is_err(), "应拒绝：{bad}");
+        }
+        let zh = resolve_db("board", "项目-A（测试）.v2").unwrap();
+        assert!(
+            zh.ends_with("kanban/boards/项目-A（测试）.v2/kanban.db"),
+            "{}",
+            zh.display()
+        );
     }
 
     #[test]

@@ -1,11 +1,16 @@
 // FlowLens-57：交付预测（ETA）与指标回归检测——纯函数，只读 trends 数据，不写任何东西。
 // 口径：
-//   - 「完整日」= 排除今天（未过完，样本偏少会吓人）；默认看最近 7 个完整日的完成吞吐。
-//   - ETA：剩余未完成数 ÷ 日均完成速率 → 小时；乐观 = 速率 ×1.25，悲观 = 速率 ×0.75。
+//   - 「完整日」= 排除今天（未过完，样本偏少会吓人）。
+//   - 计算窗口独立于体检趋势的 7/30 天展示开关：至少输入最近 30 个日桶（含今天），
+//     排除今天后仍有 29 个完整日，足够 ETA 取满最近 7 日、回归取最近 3 日 + 之前 7 日。
+//   - ETA：剩余未完成数 ÷ 最近 7 个完整日的日均完成速率 → 小时；乐观 = 速率 ×1.25，悲观 = 速率 ×0.75。
 //   - 回归：最近 3 个完整日 vs 之前最多 7 个完整日（之前至少 4 天且非零才判）。
 //     吞吐下降 ≥40%、完成周期 P90 上升 ≥50%、积压均值上升 ≥3 个 → 各报一条 warn。
 import { toMs } from './alerts.js';
+import { computeTrends, backlogSeries } from './trends.js';
 
+/// 预测 / 回归区块自身请求的日桶数（含今天）；不要传展示用的 TREND_DAYS。
+export const FORECAST_INPUT_DAYS = 30;
 export const ETA_WINDOW_DAYS = 7;
 export const REG_MIN_BASE_DAYS = 4;
 export const REG_RECENT_DAYS = 3;
@@ -64,6 +69,23 @@ export function buildDaily(flow, T, BL) {
     p90Ms: p90(durs[i]),
     samples: durs[i].length,
   }));
+}
+
+/**
+ * 交付预测 + 回归检测的完整口径入口（纯函数）：固定取 `FORECAST_INPUT_DAYS`（30，含今天）
+ * 个日桶，独立于体检趋势的 7/30 天展示切换；返回 daily / eta / regressions。
+ * 页面只负责渲染，测试可直接喂虚构 flow 验证 7 桶展示窗口不会缩水回归样本。
+ */
+export function buildForecast(flow, nowMs = Date.now()) {
+  const T = computeTrends(flow, nowMs, FORECAST_INPUT_DAYS);
+  const BL = backlogSeries((flow && flow.nodes) || [], FORECAST_INPUT_DAYS, nowMs);
+  const daily = buildDaily(flow, T, BL);
+  return {
+    windowDays: FORECAST_INPUT_DAYS,
+    daily,
+    eta: forecastEta(remainingCount(flow), daily, nowMs),
+    regressions: regressScan(daily, nowMs),
+  };
 }
 
 /**

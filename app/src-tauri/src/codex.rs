@@ -40,18 +40,24 @@ fn now_secs() -> i64 {
         .unwrap_or(0)
 }
 
-/// 展开 `~/` 前缀。
-pub fn expand_home(p: &str) -> PathBuf {
+/// 展开 `~/`（以及 Windows 常见的 `~\`）前缀；`home` 由统一 home 解析传入（纯函数便于单测）。
+fn expand_home_with(p: &str, home: Option<&Path>) -> PathBuf {
     let p = p.trim();
-    if let Some(rest) = p.strip_prefix("~/") {
-        if let Ok(home) = std::env::var("HOME") {
-            return PathBuf::from(home).join(rest);
+    if let Some(home) = home {
+        if let Some(rest) = p.strip_prefix("~/").or_else(|| p.strip_prefix("~\\")) {
+            return home.join(rest);
         }
     }
     PathBuf::from(p)
 }
 
-/// Codex 目录：显式配置优先，其次 CODEX_HOME，最后 ~/.codex。
+/// 展开 `~/`（Windows 也接受 `~\`）前缀，主目录走 [`crate::settings::home_dir`]（Windows 优先 USERPROFILE）。
+pub fn expand_home(p: &str) -> PathBuf {
+    let home = crate::settings::home_dir();
+    expand_home_with(p, home.as_deref())
+}
+
+/// Codex 目录：显式配置优先，其次 CODEX_HOME，最后统一主目录下的 ~/.codex。
 pub fn codex_home() -> PathBuf {
     if let Ok(v) = std::env::var("CODEX_HOME") {
         let v = v.trim();
@@ -59,14 +65,9 @@ pub fn codex_home() -> PathBuf {
             return expand_home(v);
         }
     }
-    #[cfg(target_os = "windows")]
-    {
-        if let Ok(v) = std::env::var("USERPROFILE") {
-            return PathBuf::from(v).join(".codex");
-        }
-    }
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/".into());
-    PathBuf::from(home).join(".codex")
+    crate::settings::home_dir()
+        .unwrap_or_else(|| PathBuf::from("/"))
+        .join(".codex")
 }
 
 /// 实际扫描的会话目录（测试可用 FLOWLENS_CODEX_SESSIONS 覆盖）。
@@ -467,6 +468,25 @@ mod tests {
 {"timestamp":"2026-12-17T19:54:23.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"# AGENTS.md instructions\n<INSTRUCTIONS>\nfoo\n</INSTRUCTIONS>"}]}}
 {"timestamp":"2026-12-17T19:54:24.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"帮我看看流程图"}]}}
 {"timestamp":"2026-12-17T19:54:30.000Z","type":"event_msg","payload":{"type":"task_complete","last_agent_message":"好的"}}"##;
+
+    #[test]
+    fn expand_home_uses_resolved_home_for_unix_and_windows_prefixes() {
+        let home = Path::new("/Users/me");
+        assert_eq!(
+            expand_home_with("~/proj/a", Some(home)),
+            home.join("proj/a")
+        );
+        assert_eq!(
+            expand_home_with("  ~\\proj\\a  ", Some(home)),
+            home.join("proj\\a")
+        );
+        assert_eq!(
+            expand_home_with("/abs/path", Some(home)),
+            PathBuf::from("/abs/path")
+        );
+        assert_eq!(expand_home_with("~/x", None), PathBuf::from("~/x"));
+        assert_eq!(expand_home_with("~", Some(home)), PathBuf::from("~"));
+    }
 
     #[test]
     fn iso_parse_utc_and_offset() {

@@ -168,27 +168,36 @@ pub fn collect(yamls: &[&str], names: &HashMap<String, String>) -> Vec<ModelChoi
 }
 
 /// 本机要读的配置文件（全局 → 当前 profile，后者覆盖前者）。
+///
+/// 根目录统一取 [`crate::hermes::hermes_home`]：显式 `FLOWLENS_HOME` 优先，否则平台主目录
+/// （Windows USERPROFILE / Unix HOME）下的 `.hermes`。这样 Windows 安装不再因为缺少 HOME 而得到空模型列表。
 pub fn config_paths() -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    let Some(home) = std::env::var_os("HOME") else {
-        return out;
-    };
-    let h = PathBuf::from(home);
-    let g = h.join(".hermes/config.yaml");
-    if g.is_file() {
-        out.push(g);
-    }
+    let root = crate::hermes::hermes_home();
     let profile = std::env::var("FLOWLENS_HERMES_PROFILE")
         .ok()
-        .filter(|s| !s.trim().is_empty())
+        .filter(|s| !s.trim().is_empty());
+    config_paths_in(&root, profile.as_deref())
+}
+
+/// 纯路径解析（便于测试）：root 为 `.hermes` / `FLOWLENS_HOME` 根目录。
+fn config_paths_in(root: &std::path::Path, profile_override: Option<&str>) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let global = root.join("config.yaml");
+    if global.is_file() {
+        out.push(global);
+    }
+    let profile = profile_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
         .or_else(|| {
-            std::fs::read_to_string(h.join(".hermes/active_profile"))
+            std::fs::read_to_string(root.join("active_profile"))
                 .ok()
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
         });
     if let Some(p) = profile {
-        let f = h.join(".hermes/profiles").join(p).join("config.yaml");
+        let f = root.join("profiles").join(p).join("config.yaml");
         if f.is_file() {
             out.push(f);
         }
@@ -286,6 +295,41 @@ providers:
       magnitude-local/hf:lmstudio-community/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf:
         context_length: 1048576
 "#;
+
+    #[test]
+    fn config_paths_follow_root_and_profile_override() {
+        let dir = std::env::temp_dir().join(format!(
+            "fl_models_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let p1 = dir.join("profiles").join("p1");
+        std::fs::create_dir_all(&p1).unwrap();
+        std::fs::write(dir.join("config.yaml"), "model: {default: g}\n").unwrap();
+        std::fs::write(dir.join("active_profile"), " p1 \n").unwrap();
+        std::fs::write(p1.join("config.yaml"), "model: {default: over}\n").unwrap();
+
+        // 全局 + active_profile 指到的 profile
+        assert_eq!(
+            config_paths_in(&dir, None),
+            vec![dir.join("config.yaml"), p1.join("config.yaml")]
+        );
+        // 显式 profile 覆盖 active_profile；profile 配置不存在时只留全局
+        assert_eq!(
+            config_paths_in(&dir, Some("nope")),
+            vec![dir.join("config.yaml")]
+        );
+        assert_eq!(
+            config_paths_in(&dir, Some("p1")),
+            vec![dir.join("config.yaml"), p1.join("config.yaml")]
+        );
+        // 空根目录 → 空列表
+        assert!(config_paths_in(&dir.join("missing"), None).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn default_deepseek_and_local_custom_listed() {

@@ -282,15 +282,17 @@ test('durText：秒 → 秒 / 分钟 / 小时 / 天，脏输入空串', () => {
 
 test('islandAlerts：卡死优先（孤儿 > 停滞，同级按空闲时长降序）→ 阻塞项在后', () => {
   const flow = flowFixture();
+  // 真实后端 StallItem 是 camelCase（taskId / idleSecs）；这里必须用真实序列化形状。
   const stall = { items: [
-    { task_id: 's_slow', level: 'slow', idle_secs: 999 },
-    { task_id: 's_st', title: '停滞 1', level: 'stalled', idle_secs: 120 },
-    { task_id: 's_or', title: '  孤儿   任务  ', level: 'orphan', idle_secs: 30 },
-    { task_id: 's_st2', title: '', level: 'stalled', idle_secs: 900 },
-    { task_id: 's_ok', level: 'ok' },
+    { taskId: 's_slow', level: 'slow', idleSecs: 999 },
+    { taskId: 's_st', title: '停滞 1', level: 'stalled', idleSecs: 120 },
+    { taskId: 's_or', title: '  孤儿   任务  ', level: 'orphan', idleSecs: 30 },
+    { taskId: 's_st2', title: '', level: 'stalled', idleSecs: 900 },
+    { taskId: 's_ok', level: 'ok' },
   ] };
   const a = islandAlerts(flow.nodes.filter(n => n.status !== 'archived' && !n.boundary), stall);
   assert.deepEqual(a.map(x => x.kind + ':' + x.id), ['stuck:s_or', 'stuck:s_st2', 'stuck:s_st', 'blocked:t_d']);
+  assert.ok(a.every(x => x.id), '每条告警都要带非空 id：点击告警项靠它定位任务（空 id 会被 openTask 直接丢弃）');
   // 孤儿 run 的说明 / 标题清洗 / 空标题退回 id / 阻塞说明
   assert.equal(a[0].detail, '孤儿认领');
   assert.equal(a[0].title, '孤儿 任务');
@@ -310,6 +312,11 @@ test('islandAlerts：卡死优先（孤儿 > 停滞，同级按空闲时长降�
   // 脏数据不崩
   assert.deepEqual(islandAlerts(null, { items: 'x' }), []);
   assert.deepEqual(islandAlerts([{ id: 'b', status: 'blocked', title: 'x'.repeat(200) }], null)[0].title.length, 80);
+  // 兼容旧 snake_case 夹具 / 旧缓存：id 与 idle 仍然能取到
+  const legacyShape = islandAlerts(flow.nodes.filter(n => n.status !== 'archived' && !n.boundary), { items: [{ task_id: 's_legacy', title: '旧形状', level: 'stalled', idle_secs: 600 }] });
+  assert.equal(legacyShape[0].id, 's_legacy');
+  assert.equal(legacyShape[0].detail, '停滞 10 分钟');
+  assert.ok(legacyShape[0].id, '旧 snake_case 形状同样要有可点击的非空 id');
 });
 
 test('接线（FlowLens-54）：胶囊优先显示告警 + 面板告警项点击直达主窗抽屉 + 按显示器记位置', () => {
@@ -324,6 +331,8 @@ test('接线（FlowLens-54）：胶囊优先显示告警 + 面板告警项点击
   // 面板：告警列表 + 点击直达主窗抽屉
   assert.ok(html.includes('id="alerts"') && html.indexOf('id="alerts"') < html.indexOf('id="liveBody"'), '面板告警区在活动会话列表之前');
   assert.ok(js.includes('function renderAlerts(s)') && js.includes('data-id="') && js.includes("closest('.alit')"), '告警项带 data-id 并监听点击');
+  assert.ok(js.includes(`data-id="' + esc(a.id) + '"`), 'data-id 直接取告警项的 id（camelCase taskId / 旧 task_id 都要能取到）');
+  assert.ok(js.includes('if (!id) return;'), 'openTask 对空 id 早退：告警 id 必须非空，否则点击不生效');
   assert.ok(js.includes("invoke('island_open_task', { id: String(id) })") && js.includes("setActive(false)"), '点击隐藏岛并调 island_open_task');
   assert.ok(/function render\(s\)[\s\S]*renderAlerts\(s\);/.test(js), '每轮重绘都刷新告警区');
   assert.ok(js.includes("s.alerts || []") && js.includes('a.detail'), '告警内容进帧签名，变化才重绘');

@@ -3,6 +3,7 @@
 use crate::model::NodeUsage;
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// 对单个 state.db，按 session id 列表汇总 token 用量与费用。
 ///
@@ -70,6 +71,127 @@ pub fn add_usage(a: &NodeUsage, b: &NodeUsage) -> NodeUsage {
             .unwrap_or("")
             .to_string(),
     }
+}
+
+/// 每个 state.db 单次 `IN` 查询的分片大小：远低于 SQLite 变量上限，避免整批拼出超长 SQL。
+const SESSION_IN_CHUNK: usize = 500;
+
+/// 批量汇总多个任务的会话用量：输入为 `(task_id, [(state_db, session_id)])`。
+///
+/// - 每个 state.db 只打开一次，同一连接内分批 `IN` 查询全部 session，再按任务归并；
+/// - 每个任务的数值、cost fallback（actual → estimated → 0）与 model 选择
+///   （跨库取非空字典序最大）与逐个任务调用 [`sum_sessions`] + [`add_usage`] 完全一致；
+/// - 只要任务带了会话引用就出现在结果里（库打不开/表缺失时为 [`NodeUsage::default`]）；
+///   没有任何引用的任务不出现在结果中（调用方据此保留 `usage: None`）。
+pub fn sum_sessions_by_task(
+    tasks: &[(String, Vec<(String, String)>)],
+) -> HashMap<String, NodeUsage> {
+    // task -> db -> 去重后的 session id（BTree 显式排序，聚合顺序稳定）
+    let mut per_task: BTreeMap<String, BTreeMap<String, BTreeSet<String>>> = BTreeMap::new();
+    for (task, pairs) in tasks {
+        for (db, sid) in pairs {
+            per_task
+                .entry(task.clone())
+                .or_default()
+                .entry(db.clone())
+                .or_default()
+                .insert(sid.clone());
+        }
+    }
+    // db -> 全批需要查的 session id（同一会话被多个任务引用时只查一次）
+    let mut per_db: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for dbs in per_task.values() {
+        for (db, sids) in dbs {
+            per_db
+                .entry(db.clone())
+                .or_default()
+                .extend(sids.iter().cloned());
+        }
+    }
+    let mut rows_by_db: BTreeMap<String, HashMap<String, NodeUsage>> = BTreeMap::new();
+    for (db, ids) in &per_db {
+        rows_by_db.insert(db.clone(), query_session_rows(db, ids));
+    }
+    let mut out: HashMap<String, NodeUsage> = HashMap::with_capacity(per_task.len());
+    for (task, dbs) in per_task {
+        let mut total = NodeUsage::default();
+        for (db, sids) in dbs {
+            let mut u = NodeUsage::default();
+            if let Some(rows) = rows_by_db.get(&db) {
+                for sid in &sids {
+                    if let Some(row) = rows.get(sid) {
+                        u = add_usage(&u, row);
+                    }
+                }
+            }
+            total = add_usage(&total, &u);
+        }
+        out.insert(task, total);
+    }
+    out
+}
+
+/// 打开一个 state.db 并批量取回所需 session 的逐条用量；任何失败都返回空表（该库贡献 0）。
+fn query_session_rows(db_path: &str, ids: &BTreeSet<String>) -> HashMap<String, NodeUsage> {
+    let mut out = HashMap::new();
+    if ids.is_empty() {
+        return out;
+    }
+    let path = std::path::Path::new(db_path);
+    if !path.exists() {
+        return out;
+    }
+    let Ok(conn) = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    ) else {
+        return out;
+    };
+    // 只读护栏 + 忙等（state.db 可能被 profile 进程占用）
+    let _ = conn.execute_batch("PRAGMA query_only=ON; PRAGMA busy_timeout=3000;");
+    let all: Vec<&String> = ids.iter().collect();
+    for chunk in all.chunks(SESSION_IN_CHUNK) {
+        let q = vec!["?"; chunk.len()].join(",");
+        let sql = format!(
+            "SELECT id, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, \
+             reasoning_tokens, coalesce(actual_cost_usd, estimated_cost_usd, 0.0), model \
+             FROM sessions WHERE id IN ({q})"
+        );
+        let Ok(mut stmt) = conn.prepare(&sql) else {
+            continue;
+        };
+        let Ok(rows) = stmt.query_map(rusqlite::params_from_iter(chunk.iter()), |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, Option<i64>>(1)?.unwrap_or(0),
+                r.get::<_, Option<i64>>(2)?.unwrap_or(0),
+                r.get::<_, Option<i64>>(3)?.unwrap_or(0),
+                r.get::<_, Option<i64>>(4)?.unwrap_or(0),
+                r.get::<_, Option<i64>>(5)?.unwrap_or(0),
+                r.get::<_, Option<f64>>(6)?.unwrap_or(0.0),
+                r.get::<_, Option<String>>(7)?.unwrap_or_default(),
+            ))
+        }) else {
+            continue;
+        };
+        for row in rows.flatten() {
+            let (sid, input, output, cr, cw, reasoning, cost, model) = row;
+            let u = NodeUsage {
+                input_tokens: input,
+                output_tokens: output,
+                cache_read_tokens: cr,
+                cache_write_tokens: cw,
+                reasoning_tokens: reasoning,
+                cost_usd: cost,
+                model,
+            };
+            // sessions.id 是主键：跨分片不会重复；仍用 add_usage 兜住异常重复行。
+            out.entry(sid)
+                .and_modify(|e: &mut NodeUsage| *e = add_usage(e, &u))
+                .or_insert(u);
+        }
+    }
+    out
 }
 
 // ---------- 按天用量趋势（FlowLens-36） ----------
@@ -194,7 +316,7 @@ pub fn usage_daily(board: &str, days: u32) -> Result<Vec<DayUsage>, String> {
     if !crate::task_create::valid_board(board) {
         return Err("看板标识不合法".to_string());
     }
-    let db = crate::hermes::board_db_path(board);
+    let db = crate::hermes::board_db_path(board)?;
     let con = crate::hermes::open_ro(&db)?;
     let mut stmt = con
         .prepare(
@@ -240,7 +362,7 @@ pub fn usage_daily_project(board: &str, project: &str, days: u32) -> Result<Vec<
     if project.is_empty() {
         return Err("项目标识不合法".to_string());
     }
-    let db = crate::hermes::board_db_path(board);
+    let db = crate::hermes::board_db_path(board)?;
     let con = crate::hermes::open_ro(&db)?;
     let mut stmt = con
         .prepare("SELECT id FROM tasks WHERE project_id = ?1")
@@ -308,15 +430,24 @@ pub struct MachineUsage {
 fn assigned_session_ids(home: &std::path::Path) -> std::collections::HashSet<String> {
     let mut out = std::collections::HashSet::new();
     let mut boards: Vec<std::path::PathBuf> = Vec::new();
-    let def = home.join("kanban.db");
-    if def.exists() {
-        boards.push(def);
+    if home.join("kanban.db").exists() {
+        if let Ok(def) = crate::hermes::board_db_path_in(home, "default") {
+            if def.exists() {
+                boards.push(def);
+            }
+        }
     }
     if let Ok(rd) = std::fs::read_dir(home.join("kanban").join("boards")) {
         let mut paths: Vec<std::path::PathBuf> = rd
             .filter_map(|e| e.ok())
-            .map(|e| e.path().join("kanban.db"))
-            .filter(|p| p.exists())
+            .filter_map(|e| {
+                let slug = e.file_name().to_str()?.to_string();
+                if slug == "default" {
+                    return None;
+                }
+                let p = crate::hermes::board_db_path_in(home, &slug).ok()?;
+                p.exists().then_some(p)
+            })
             .collect();
         paths.sort();
         boards.extend(paths);
@@ -475,6 +606,118 @@ mod tests {
         assert!((u.cost_usd - 0.65).abs() < 1e-9, "cost={}", u.cost_usd);
         assert!(!u.model.is_empty());
         let _ = std::fs::remove_file(&db);
+    }
+
+    /// 旧口径参照实现（原 hermes::build_node_usage）：逐任务去重 → 逐库 sum_sessions → 合并。
+    fn legacy_build_node_usage(pairs: &[(String, String)]) -> Option<NodeUsage> {
+        if pairs.is_empty() {
+            return None;
+        }
+        let mut seen: std::collections::BTreeSet<(&str, &str)> = std::collections::BTreeSet::new();
+        let mut by_db: std::collections::BTreeMap<&str, Vec<String>> =
+            std::collections::BTreeMap::new();
+        for (db, sid) in pairs {
+            if seen.insert((db.as_str(), sid.as_str())) {
+                by_db.entry(db.as_str()).or_default().push(sid.clone());
+            }
+        }
+        let mut total: Option<NodeUsage> = None;
+        for (db, sids) in by_db {
+            let u = sum_sessions(db, &sids);
+            total = Some(match total {
+                Some(t) => add_usage(&t, &u),
+                None => u,
+            });
+        }
+        total
+    }
+
+    #[test]
+    fn batch_matches_per_task_legacy_semantics() {
+        let db1 = make_temp_db("batch1");
+        let db2 = make_temp_db("batch2");
+        {
+            let c1 = Connection::open(&db1).unwrap();
+            c1.execute_batch(
+                "INSERT INTO sessions (id,model,input_tokens,output_tokens,cache_read_tokens,\
+                 cache_write_tokens,reasoning_tokens,estimated_cost_usd,actual_cost_usd) VALUES \
+                 ('s1','m-a',100,20,5,3,1,0.50,0.40), \
+                 ('s2','m-c',7,8,NULL,NULL,NULL,0.25,NULL), \
+                 ('s3',NULL,1,NULL,NULL,NULL,NULL,NULL,NULL), \
+                 ('s4','',2,2,0,0,0,0.0,0.0);",
+            )
+            .unwrap();
+        }
+        {
+            let c2 = Connection::open(&db2).unwrap();
+            c2.execute_batch(
+                "INSERT INTO sessions (id,model,input_tokens,output_tokens,cache_read_tokens,\
+                 cache_write_tokens,reasoning_tokens,estimated_cost_usd,actual_cost_usd) VALUES \
+                 ('s2','m-b',11,12,1,1,1,0.30,0.35), \
+                 ('s4','z-model',0,0,0,0,0,NULL,NULL);",
+            )
+            .unwrap();
+        }
+        let tasks: Vec<(String, Vec<(String, String)>)> = vec![
+            (
+                "t_a".into(),
+                vec![
+                    (db1.clone(), "s1".into()),
+                    (db1.clone(), "s2".into()),
+                    (db1.clone(), "s1".into()), // 重复引用要去重
+                    (db2.clone(), "s2".into()),
+                    (db2.clone(), "s4".into()),
+                ],
+            ),
+            (
+                "t_b".into(),
+                vec![
+                    (db1.clone(), "s3".into()),
+                    (db1.clone(), "s4".into()),
+                    (db2.clone(), "missing".into()),
+                ],
+            ),
+            (
+                "t_c".into(),
+                vec![("/nonexistent/state.db".into(), "s1".into())],
+            ),
+            ("t_empty".into(), vec![]),
+        ];
+        let batch = sum_sessions_by_task(&tasks);
+        for (task, pairs) in &tasks {
+            let old = legacy_build_node_usage(pairs);
+            match (old, batch.get(task)) {
+                (Some(a), Some(b)) => {
+                    assert_eq!(a.input_tokens, b.input_tokens, "{task}");
+                    assert_eq!(a.output_tokens, b.output_tokens, "{task}");
+                    assert_eq!(a.cache_read_tokens, b.cache_read_tokens, "{task}");
+                    assert_eq!(a.cache_write_tokens, b.cache_write_tokens, "{task}");
+                    assert_eq!(a.reasoning_tokens, b.reasoning_tokens, "{task}");
+                    assert!(
+                        (a.cost_usd - b.cost_usd).abs() < 1e-12,
+                        "{task}: {} vs {}",
+                        a.cost_usd,
+                        b.cost_usd
+                    );
+                    assert_eq!(a.model, b.model, "{task}");
+                }
+                (None, None) => {}
+                _ => panic!("{task}: 新旧结果存在性不一致"),
+            }
+        }
+        // 具体口径抽查：actual 优先、缺失退回 estimated、model 取跨库字典序最大非空
+        let a = batch.get("t_a").unwrap();
+        assert_eq!(a.input_tokens, 100 + 7 + 11);
+        assert!((a.cost_usd - (0.40 + 0.25 + 0.35)).abs() < 1e-12);
+        assert_eq!(a.model, "z-model");
+        let b = batch.get("t_b").unwrap();
+        assert_eq!(b.input_tokens, 1 + 2);
+        assert_eq!(b.model, "");
+        assert_eq!(batch["t_c"], NodeUsage::default());
+        assert!(!batch.contains_key("t_empty"));
+        for db in [&db1, &db2] {
+            let _ = std::fs::remove_file(db);
+        }
     }
 
     #[test]

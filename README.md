@@ -9,6 +9,8 @@
 
 ## 当前状态
 
+**最新收口（2026-12-28 · 六项修复收口 · 全量验证 + 契约补强）**：① **独立窗口只读前后端双保险**：前端隐藏/拦截新建任务、新建看板/项目、抽屉操作区、复制为新任务、收件箱写动作、画布连线；后端 8 个 Hermes 写命令（`create_task` / `create_board` / `ensure_project` / `create_project` / `agent_create_task` / `task_action` / `task_link` / `task_unlink`）统一 `require_main_window`，只放行 `label = "main"`，`win-*` 独立窗口与 `island` 一律返回「独立窗口只读：不支持…（请回主窗口操作）」。② **Windows 路径 / 通知 / 外链**：主目录统一按平台解析（Windows 优先 `USERPROFILE`，Unix 优先 `HOME`；`FLOWLENS_HOME` 覆盖优先），覆盖 Hermes 数据/配置目录、Codex 会话、开机自启、导出、模型配置与 `hermes_bin` 候选（`.exe` / `.cmd` / `.bat` / 无后缀）；工作区 `file://` 支持 Windows 盘符与 UNC；外链改走 `ShellExecuteW`（不再 `cmd /C start`）；Windows 通知改用固定 PowerShell 脚本 + 环境变量传标题正文（无字符串插值），Linux 走 `notify-send`，平台不可用返回明确错误。③ **Agent 建卡写入隔离**：调用带写工具的 Agent 前后各做一次只读 SQLite 整板快照（缺必需表直接失败关闭）；调用后强制「恰好新增 1 张卡且 id 与 `show --json` 核实结果一致」，已有任务整行字段、依赖边、评论、事件、运行记录一律不得改删，新增事件/运行只允许挂到新卡；校验失败明确报错不自动回滚。④ **远程消息窗口 / 并发**：执行流改为 `limit=500&order=latest`（取最新 500 条，客户端按时间/id 恢复正序再归约）；本机同样取最近 500 条并向前补齐跨窗口的 `tool_call` 关联；远程整板详情请求有界并发 4、结果按原顺序归并，单任务失败与 401 的错误语义不变。⑤ **预测窗口独立**：预测 / 回归改用 `buildForecast` 固定取 30 个日桶（含今天 → 29 个完整日），不再受体检趋势 7/30 天展示开关影响；ETA 取满最近 7 个完整日，回归固定近 3 个完整日 vs 之前 7 个完整日（基线至少 4 天）。⑥ **令牌绑定 origin / 回环严格化 / 导出与并发上限**：已保存令牌仅在 scheme + host + port 同源时留空沿用，换端口/主机/协议即清空并同步清 macOS Keychain，试连跨源留空直接拒绝；回环判定改用标准 IP 解析（只认 `localhost` / `*.localhost` / 合法 `127.0.0.0/8` / `::1`，`127.evil.com` 等需明文确认）；PNG 编码态与解码后均限 8MB、文本导出同样 8MB 且校验先于落盘；配置/审计写入进程内串行 + 唯一临时文件原子替换；外部 CLI 统一 `cli::run`（并发读管道、超时清理 Unix 进程组 / Windows `taskkill /T /F`）。**实测**：`cd app && pnpm test:js` → **549 passed / 0 failed**，`pnpm build` 成功；`cd app/src-tauri && cargo fmt --check && cargo clippy --locked --lib --bins -- -D warnings && cargo test --locked` → **fmt / clippy 通过，276 passed / 0 failed / 3 ignored**（lib 268 + ignored 3、bridge 1、audit_record 1、probe_fixture 6）。**未验证**：Windows / Linux 真机安装走查、真实远程 Hermes（本轮只用本机模拟 HTTP 服务做契约测试）。
+
 **最新修复（2026-12-24 · build 158）**：链式布局找回蛇形折行。原先只要有一层不是单节点就退回自顶向下分层，真实看板（69 节点 / 40 层里 38 层只有 1 个节点）于是排成 554×6689 的一条单列、画布宽度基本闲置。改为先算分层的尺寸，纵向「高 ≥ 2 倍宽」就改用蛇形折行（每行最多 6 个、同层节点保持相邻、行内方向交替），纯线性链保持原蛇形；实测折叠后 39 节点 1590×1281（7 行）、展开 68 节点 1590×2046（12 行）。前端 527/527（新增 1 例：两根并行 + 长链 → mode=chain、首行 6 个、第二行 3 个反向、高 < 400、宽 > 1200）；新版 build 158 已装 `/Applications`。 CI `51551855479 @ df28edb`：6/7 success（rustfmt / clippy / Frontend build / e2e / Rust ubuntu·windows），`Rust tests (macos-latest)` 被取消后已 `rerun --failed`，重跑中。
 
 **最新修复（2026-12-24 · build 156）**：修复「任务里折叠已完成」开关点了没反应。两个根因：① `#collapseChip` 是静态节点，`buildChips()` 每次刷新都给它再加一个点击监听，点一下会翻转多次，表现为开关不动——改为只绑一次；② 折叠逻辑原先只在「整张可见图是一条单链」时生效，真实看板（`kanban.db` 43 张卡 / 89 条依赖，不是单链）永远不满足——改为任意 DAG 里的线性连续已完成区段（≥2 张、段内每个节点一入一出）都折叠成聚合节点，段首/段尾的多条边改挂聚合节点，点聚合节点整段展开，再点开关重新折叠。验证：前端 526/526（新增 1 例行为断言）；真 Chrome + 真只读桥实测（真实看板）：初始「✓ 已折叠 30 张已完成」1 个聚合节点、点一次变「折叠已完成：关」显示全部 68 张、再点恢复 30 张、点聚合节点展开 30 张并显示「↺ 重新折叠已完成」、再点开关重新折叠，页面 0 报错、`kanban.db`/`state.db` sha256 前后一致；CI `51518030353 @ 2b50a4b` 7/7 全绿。新版 build 156 已装 `/Applications`。
@@ -120,7 +122,7 @@ open index.html
 | ⌘K 命令面板 | `⌘K`（Windows/Linux `Ctrl+K`）：27 条固定命令（视图切换 / Agent 架构 / 洞察六页签 / 跨看板总览 / 告警 / 关注 / 搜索 / 设置各页签 / 导出 / 聚焦执行中 / 适应画布 / 进入指挥中心·任务·待我处理）＋ 当前看板与项目的动态条目 |
 | 刷新频率控制 | 顶栏「刷新 1.5s」循环选择 1.5 / 5 / 15 / 30 秒或**暂停**（本机记 `fl.poll`）；旁边「立即刷新」手动补刷；窗口重新获焦自动补刷（暂停时不抢跑） |
 | 跨看板总览 | `O` 或菜单「项目总览」切到指挥中心的「项目总览」范围：逐项目给进度条、完成数、执行中 / 阻塞 / 待审 / 待办计数与读取失败原因，点击切到对应项目；从侧栏进指挥中心默认回到「当前项目」范围 |
-| 多窗口 | 看板 / 项目弹独立窗口（`open_board_window`：1400×900，标题 `FlowLens · <看板>`，URL 带 `?board=…&project=…&detached=1`）；各窗口自己轮询、不抢主窗状态、不自动生成简报 |
+| 多窗口 | 看板 / 项目弹独立窗口（`open_board_window`：1400×900，标题 `FlowLens · <看板>`，URL 带 `?board=…&project=…&detached=1`）；各窗口自己轮询、不抢主窗状态、不自动生成简报；**独立窗口只读**：前端隐藏新建 / 操作 / 连线 / 收编等写入入口并在提交入口再拦，后端 8 个 Hermes 写命令按窗口 label 只放行 `main`（`win-*` / `island` 强制拒绝） |
 | 灵动岛（升级） | 顶栏「灵动岛」或 `flowlens --island` 启动置顶悬浮胶囊：完成进度环（done/total）、当前执行任务标题、执行中数量、阻塞 / 报错小圆点；展开面板列执行中 / 阻塞 / 僵尸 / 报错会话 |
 | 系统托盘 | 常驻菜单「显示主窗口 / 显示·隐藏灵动岛 / 退出」，托盘标题显示 `▶ N`（执行中数量） |
 | 活动会话 / 动态与提醒 / 关注 / 全局搜索 | `L` 进 Agent 页「活动会话」页签（或工具栏开关；只列运行中与报错、带 Harness 来源徽标）、`N` 动态与提醒中心（未读角标 + 规则命中系统通知）、`W` 关注视图（任务页只看已关注任务，再按 `W` 退出）、`G` 跨看板全局搜索（本机含归档：标题 / 编号 / 负责人 / 正文 / 评论 / 事件 / 运行记录；远程仅当前看板未归档） |
@@ -151,7 +153,7 @@ open index.html
 | 能力 | 说明 |
 |---|---|
 | 用量与成本 | 每个任务汇总 token 与美元成本（`fmtTokens` 显示千分位完整整数，不用 k/M 缩写；`fmtCost(…, 4)`），标题带模型短名；远程模式或还没有会话记录时显示空态 |
-| 工作区 git 现场 | 本机只读 `git_info`：分支、HEAD 短哈希、最后提交时间与标题、未提交文件数、相对 HEAD 增删行数；四种状态 `loading / ready / error / no_workspace`，没有工作区时不调用命令；本机模式另有「打开工作区」（`file:///`） |
+| 工作区 git 现场 | 本机只读 `git_info`：分支、HEAD 短哈希、最后提交时间与标题、未提交文件数、相对 HEAD 增删行数；四种状态 `loading / ready / error / no_workspace`，没有工作区时不调用命令；本机模式另有「打开工作区」：Unix 为 `file:///…`，Windows 盘符 `C:\work` → `file:///C:/work`、UNC `\\server\share` → `file://server/share`（空格 / 中文 / `#` 仍逐段编码） |
 | 依赖关系 | 上游 / 下游芯片（带状态色与数量），点击跳转；等待上游时列出未完成上游清单 |
 | 任务操作（**仅本机模式**） | 抽屉「操作」区 7 个动作：解除阻塞 `unblock`、重试 `promote`、阻塞 `block`（原因必填）、改派 `reassign`、改模型 `set-model`（模型下拉来自 `list_models`）、优先级 `edit --priority`、归档 `archive`（只归档，不删除）；**两段式确认**（「下一步（确认）」→「确认执行」防误写）；后端以 argv 数组调本机 `hermes kanban` CLI，不直接写 SQLite；远程模式整块不渲染，强行调用报「远程模式下只读：抽屉操作只在本地模式可用」 |
 | 画布拖拽改依赖（**仅本机模式**） | 拖节点到另一节点建立父子依赖（`task_link` → `hermes kanban link <父> <子>`），点边删除（`task_unlink` → `unlink`）；自环 / 成环 / 子任务运行中由 CLI 拒绝并翻成中文提示 |
@@ -160,6 +162,7 @@ open index.html
 
 - **瓶颈与返工聚类**：按阻塞原因聚类（`nb` 类阻塞 · `nr` 个返工任务），条目可点击定位节点。
 - **趋势**：近 **7 / 30 天**切换——吞吐柱 + 完成周期中位数 / P90 + 积压折线（当前 X 个 · 峰值 Y 个）。
+- **交付预测 & 回归检测**：独立于上面的 7/30 天展示开关，固定取最近 **30 个日桶（含今天 → 29 个完整日）**；ETA 用最近 7 个完整日的日均完成速率（剩余 ÷ 速率，乐观 ×1.25 / 悲观 ×0.75，无样本返回空态不编数）；回归用最近 3 个完整日对比之前最多 7 个完整日（基线至少 4 天；吞吐降 ≥40% / 完成周期 P90 升 ≥50% / 积压升 ≥3 个各报一条 warn）。纯前端计算，不发请求、不落盘。
 - **模型与用量**：`aggregateUsage` 汇总各任务 token 与成本；空态提示「暂无用量数据（远程模式不提供，或任务会话还没有产生 token 记录）」。
 - **AI 周报摘要（仅本机模式）**：体检弹窗「AI 周报」区块，「本机模式 · 你点按钮才会调用」——点「生成周报」才调本机 `hermes -z` 一次性问答（`ai_summary`），模型下拉与新建任务同一份清单；生成中防重入（最长约 4 分钟，显示已等秒数）、切换看板 / 项目即作废旧结果、结果只显示在弹窗（不落盘）可复制；远程模式整块不渲染。
 - **卡死雷达（FlowLens-44 · 只读）**：体检弹窗「卡死雷达」区块 + 顶栏 chip（仅异常时出现）——巡检 `status='running'` 任务的事件 / 心跳 / 日志 mtime / worker pid / 孤儿 run，分孤儿 run > 疑似卡死 > 偏慢 三档；清单弹窗给看日志 / AI 诊断 / 复制恢复命令（`reclaim`，只复制不执行），阈值默认 10 / 20 分钟可改（`fl.stall`）。
@@ -172,26 +175,35 @@ open index.html
 PNG（`E`）、SVG（`⇧E`）、Markdown 快照（`⇧M`）、Mermaid（`.mmd`）、CSV 任务明细（12 列，UTF-8 BOM），以及**单文件 HTML 项目报告**（导出菜单「HTML 报告」）：
 
 - 自包含单文件：内联 CSS + 内联 SVG，**无脚本、无外链**；四段 = 概览 / 体检摘要 / 任务清单 / 流程图；所有文本全量转义，SVG 入参经净化后才内联。
-- 文件名保留中文（`FlowLens-<项目>-YYYYMMDD-HHmm.html`），落本机「下载」目录；**本机与远程模式均可用**。
+- 文件名保留中文（`FlowLens-<项目>-YYYYMMDD-HHmm.html`），落本机「下载」目录（Windows 优先 `USERPROFILE` 下的 `Downloads`）；**本机与远程模式均可用**。
+- **上限与净化**：PNG 的 base64 编码态先限长、解码后再限 8MB，文本类导出同样 ≤ 8MB（校验先于落盘）；文件名净化路径穿越 / 空白 / 非法字符，扩展名白名单（`.png` / `.svg` / `.md` / `.mmd` / `.csv` / `.html`），重名追加数字后缀。
 
 ### 告警与简报（仅本机模式）
 
 - **告警 webhook**（设置 → 通知）：通道 **飞书 / 钉钉 / 通用 JSON**（`feishu | dingtalk | generic`），只接受 http/https 地址；支持静默时段、最小间隔（默认 300 秒）、每批最多推 3 条、同一条告警只推一次（`fl.notify.sent`）；「发送测试」走 `notify_test`。请求超时 5 秒。
 - **每日 / 每周简报**（设置 → 简报）：到点把当前项目快照拼成 Markdown，写「下载」目录 `FlowLens-简报-YYYYMMDD.md`，可选同时推 webhook（正文截 3000 字符）；频率 `daily` / `weekly`（每周一）+ `HH:MM`（默认 09:00）；到点检查跟轮询每分钟一次，独立窗口不自动生成；远程模式只读、该区块不显示。
-- **系统通知**（`system_notify`）：动态与提醒中心、自定义告警规则命中且应用不在前台时弹出。
+- **系统通知**（`system_notify`）：动态与提醒中心、自定义告警规则命中且应用不在前台时弹出。macOS 优先 `UNUserNotificationCenter`（点击可定位任务），未授权 / bridge / probe 回退 `osascript`；Linux 走 `notify-send`；Windows 走固定 PowerShell `NotifyIcon` 脚本（UTF-16LE `-EncodedCommand`），标题 / 正文只经环境变量传递、不拼进脚本或命令行；平台通知不可用时返回明确错误。
 
 ### 写入路径清单（全部仅本机模式）
 
 | 路径 | 落点 |
 |---|---|
-| 新建任务（表单 / 自然语言 Agent / 需求对话提案）、新建项目、新建看板 | 本机 `hermes kanban create` / `hermes project create` / `hermes kanban boards create`；需求对话的提案生成走 `ai_summary`（只读），确认后仍走 `create_task` |
+| 新建任务（表单 / 自然语言 Agent / 需求对话提案）、新建项目、新建看板 | 本机 `hermes kanban create` / `hermes project create` / `hermes kanban boards create`；需求对话的提案生成走 `ai_summary`（只读），确认后仍走 `create_task`；自然语言 Agent 建卡前后做整板只读快照校验：恰好新增 1 张且 id 与 `kanban show --json` 核实一致，已有任务整行、依赖边、评论、事件 / 运行记录不得改删，失败明确报错不自动回滚 |
 | 抽屉任务操作 7 项 | 本机 `hermes kanban` 的 `unblock` / `block` / `promote` / `reassign` / `set-model` / `edit` / `archive` |
 | 画布拖拽连边 / 删边 | 本机 `hermes kanban link` / `unlink` |
 | 告警 webhook 外发 | 仅向你配置的 webhook 地址 POST（地址存本机 `settings.json`，600 权限；不写日志、不出现在错误文案里） |
 | AI 周报摘要 | 调本机 `hermes -z` 一次性问答 |
 | 简报落盘 | `~/Downloads/FlowLens-简报-YYYYMMDD.md` |
 
-以上写入全部以 **argv 数组**传参（不经 shell）、带超时（20 / 30 秒，Agent 建卡与 AI 摘要是 240 秒）、不直接写任何数据库文件；远程模式一律拒绝。逐条细节见 [SECURITY.md](SECURITY.md)。
+以上写入全部以 **argv 数组**传参（不经 shell）、带超时（20 / 30 秒，Agent 建卡与 AI 摘要是 240 秒）、不直接写任何数据库文件；远程模式一律拒绝；全部只允许主窗口（`label = main`）发起，独立窗口 / 灵动岛后端直接拒绝。外部 Hermes CLI 调用统一走 `cli::run`：后台线程并发读 stdout / stderr（大输出不再卡管道死锁），超时后 Unix 杀整个进程组、Windows 用 `taskkill /T /F` 清理子进程树；子进程环境剥掉继承的 worker 身份变量，`FLOWLENS_HOME` 有覆盖时同步映射 `HERMES_KANBAN_HOME`。逐条细节见 [SECURITY.md](SECURITY.md)。
+
+### 连接与远程安全口径
+
+- **回环判定**：明文 `http://` 免确认仅限 `localhost` / `*.localhost` / 合法 `127.0.0.0/8` IPv4（点分四段、无前导零）/ `::1`；`127.evil.com`、`localhost.evil.com`、`127.0.0.1@evil.com`、`::ffff:127.0.0.1` 等一律不算回环，必须显式勾选「允许明文连接」。Rust（`remote.rs`）与前端（`conn-risk.js`）同一口径。
+- **令牌绑定 origin**：已保存 Bearer 令牌只在 scheme + host + port（归一化默认端口后）同源时允许留空沿用；换端口 / 主机 / 协议保存会清空令牌并同步清掉 macOS Keychain 条目，「测试连接」跨源留空直接拒绝、不再把旧令牌发往新地址；切回本地模式保留令牌但清空远程地址。
+- **远程消息窗口**：`GET /api/sessions/<id>/messages?profile=<p>&limit=500&order=latest`，客户端恢复时间正序后再归约，长会话以最新 500 条为准；本机读最近 500 条并在窗口切到工具结果中间时向前补齐对应 `tool_call`。
+- **远程并发**：整板任务详情按最多 4 个并发请求抓取（看板再大也打不爆本机或 Hermes），结果严格按原任务顺序归并，单任务 500 保持「该节点下钻数据缺失」语义，401 仍整图失败上抛。
+- **配置 / 审计并发**：`settings.json` 与 `audit.jsonl` 的读改写进程内加锁、每次写盘使用进程内唯一临时文件再原子 rename，多窗口并发保存 / 追加不丢字段、不抢 `.tmp`、不残留临时文件。
 
 ## 文档地图
 
@@ -209,7 +221,7 @@ PNG（`E`）、SVG（`⇧E`）、Markdown 快照（`⇧M`）、Mermaid（`.mmd`�
 
 ## 三句话说清
 
-- **输入**：本机 Hermes 数据目录只读直读——`kanban/boards/<board>/kanban.db`（任务、依赖边、run、事件）+ 各 profile 的 `state.db`（worker 会话里的工具调用/工作说明）。默认不写任何 Hermes 数据；写入只发生在用户显式操作时（新建任务 / 项目 / 看板、抽屉任务操作、画布连线），一律经本机 Hermes 官方 CLI 走官方入口而不是直接写库：比如流程页「＋ 新建任务」对话框（快捷键 `C`）的表单模式经 `hermes kanban create --created-by flowlens` 创建，自然语言模式交给本机 Hermes Agent（仅启用 kanban 工具集、禁止改动已有任务、`--ignore-rules`）理解并创建、再用 `kanban show --json` 核实，选用的模型来自本机 Hermes 配置（DeepSeek 官方 / 本地 Magnitude 等）。完整清单见下「写入路径清单」与 [SECURITY.md](SECURITY.md)。
+- **输入**：本机 Hermes 数据目录只读直读——`kanban/boards/<board>/kanban.db`（任务、依赖边、run、事件）+ 各 profile 的 `state.db`（worker 会话里的工具调用/工作说明）。默认不写任何 Hermes 数据；写入只发生在用户显式操作时（新建任务 / 项目 / 看板、抽屉任务操作、画布连线），一律经本机 Hermes 官方 CLI 走官方入口而不是直接写库：比如流程页「＋ 新建任务」对话框（快捷键 `C`）的表单模式经 `hermes kanban create --created-by flowlens` 创建，自然语言模式交给本机 Hermes Agent（仅启用 kanban 工具集、禁止改动已有任务、`--ignore-rules`）理解并创建、再用 `kanban show --json` 核实，并用调用前后只读 SQLite 快照校验本次写入隔离（恰好新增 1 张且就是核实到的 id，已有任务 / 依赖 / 评论 / 事件 / 运行记录均未变），选用的模型来自本机 Hermes 配置（DeepSeek 官方 / 本地 Magnitude 等）。完整清单见下「写入路径清单」与 [SECURITY.md](SECURITY.md)。
 - **输出**：一张依赖拓扑流程图（节点=任务卡，边=父子依赖，含已完成任务）+ 运行中节点下挂的实时执行流（命令 / 改文件 / 工作说明，状态色区分执行中·成功·失败）。
 - **边界**：默认只读监控；不派卡、不做看板编辑器。写入只有一个方向——经本机 Hermes 官方 CLI（新建任务 / 项目 / 看板、抽屉任务操作、画布连线），全部**仅本机模式**、全部要你显式操作（危险动作两段确认），远程模式一律拒绝；另有 webhook 外发、AI 周报、简报落盘三条本机副作用。逐条清单见 [SECURITY.md](SECURITY.md)；远程模式下 PNG / SVG / Markdown / HTML 导出仍可用（只写本机「下载」目录）。
 
@@ -225,7 +237,7 @@ PNG（`E`）、SVG（`⇧E`）、Markdown 快照（`⇧M`）、Mermaid（`.mmd`�
 - **逐页点击走查**：`cd app && node e2e/clickthrough.mjs --out <输出目录>`（需要本机 Chrome；可选 `FLOWLENS_PW` 指定 playwright 路径）——起本地静态服务指向 `app/dist`，起只读桥 `flowlens-bridge`（`app/src-tauri/src/bin/bridge.rs`，同名同参只读命令，写命令一律返回错误，窗口 / 托盘副作用为空桩）替前端 `invoke` 供真实本机看板数据，在 headless Chrome 里跑 64 步逐页点击（并按 `tauri.conf.json` 的 CSP 下发响应头，全程采集 `securitypolicyviolation`，违规非零即判失败），逐步记耗时 / 信息 / 错误，产出 `report.json` 与截图；全程不写任何看板数据。CI 用 `e2e/seed-smoke.mjs` 在临时种子 HERMES_HOME 上跑 8 步可重复冒烟。
 - GitHub Actions：前端构建、macOS / Ubuntu / Windows 三平台 `cargo test`、`cargo fmt --check`、Linux `cargo clippy --lib --bins -- -D warnings`、种子 e2e（`e2e-seed`）。
 - **静态防回归**：`app/tests/imports.test.mjs` 校验 `main.js` 从本地 `./*.js` 导入的名字必须在该模块里有 `export`，且模块导出了而 `main.js` 在用却没 import 的名字也会报错（`cleanUiPrefs` 漏 import 这类构建期不报、运行期才炸的问题不再复发）。
-- 安全口径见 [SECURITY.md](SECURITY.md)：默认只读、无遥测、写入仅本机模式、令牌只落本机 600 权限文件（macOS 走 Keychain）。
+- 安全口径见 [SECURITY.md](SECURITY.md)：默认只读、无遥测、写入仅本机主窗口、令牌绑定 origin 且只落本机 600 权限文件（macOS 走 Keychain）。
 
 ## 参与贡献
 

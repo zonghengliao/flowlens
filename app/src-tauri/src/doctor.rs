@@ -363,7 +363,17 @@ pub fn report(board: &str) -> DoctorReport {
         };
     }
     let mut items: Vec<DocItem> = Vec::new();
-    let db = board_db_path(b);
+    let db = match board_db_path(b) {
+        Ok(p) => p,
+        Err(e) => {
+            return DoctorReport {
+                score: 0,
+                at: now,
+                lite: false,
+                items: vec![item("board", "看板参数", "bad", &e, "刷新后重试")],
+            };
+        }
+    };
     items.push(check_board_db(&db));
 
     match open_ro(&db) {

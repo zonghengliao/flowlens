@@ -1,6 +1,7 @@
 // 指挥中心只读数据模型（阶段 1）：从现有 flow / live / alerts 组装一屏指标，不写库、不编造。
 import { toMs } from './alerts.js';
-import { DASH_ORDER as SHARED_DASH_ORDER, STATUS_LABEL } from './statuses.js';
+import { DASH_ORDER as SHARED_DASH_ORDER, STATUS_LABEL, statusCssKey } from './statuses.js';
+import { escHtml } from './inbox-view.js';
 
 export const DASH_ORDER = SHARED_DASH_ORDER;
 export const DASH_LABELS = STATUS_LABEL;
@@ -154,4 +155,30 @@ export function buildDashboard(flow, live, alerts, nowMs, extras = {}) {
     hasUsage: !!extras.usage,
     usage: extras.usage || null
   };
+}
+
+/** 指挥中心状态分布条 + 图例按钮（纯 HTML）。status 同时进 data-status 与 CSS 变量名，
+ *  任何属性值都先 HTML 转义；百分比 / 计数收敛为数字，避免样式注入。 */
+export function statusMixHtml(statusMix) {
+  const list = Array.isArray(statusMix) ? statusMix : [];
+  const pct = x => {
+    const n = Number(x && x.pct);
+    return Number.isFinite(n) ? Math.max(0, Math.min(100, n)) : 0;
+  };
+  const count = x => {
+    const n = Number(x && x.count);
+    return Number.isFinite(n) ? n : 0;
+  };
+  const mix = list.map(x => {
+    const stCss = escHtml(statusCssKey(x && x.status));
+    return '<i style="width:' + pct(x) + '%;background:var(--st-' + stCss + ')" title="' +
+      escHtml(String((x && x.label) == null ? '' : x.label) + ' ' + count(x) + ' · ' + pct(x) + '%') + '"></i>';
+  }).join('');
+  const mixList = list.map(x => {
+    const stAttr = escHtml(x && x.status);
+    const stCss = escHtml(statusCssKey(x && x.status));
+    return '<button type="button" data-cmd="status" data-status="' + stAttr + '"><i style="--c:var(--st-' + stCss + ')"></i>' +
+      escHtml(x && x.label) + ' ' + count(x) + '</button>';
+  }).join('');
+  return { mix, mixList };
 }

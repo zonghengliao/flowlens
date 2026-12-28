@@ -259,6 +259,8 @@ mod imp {
     }
 }
 
+/// 非 macOS：没有 UNUserNotificationCenter（也不能点击定位任务），`send` 返回 false，
+/// 由 lib.rs 的 `spawn_notify` 走各自平台的安全回退（Linux notify-send / Windows PowerShell NotifyIcon）。
 #[cfg(not(target_os = "macos"))]
 mod imp {
     pub fn init(_app: &tauri::AppHandle) {}

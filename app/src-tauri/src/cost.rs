@@ -479,7 +479,10 @@ pub fn empty(days: u32, now: i64, err: &str) -> CostReport {
 pub fn scan(board: &str, days: u32) -> CostReport {
     let days = days.clamp(1, 90);
     let now = crate::failsig::now_sec();
-    let bpath = board_db_path(board);
+    let bpath = match board_db_path(board) {
+        Ok(p) => p,
+        Err(e) => return empty(days, now, &e),
+    };
     let Ok(bcon) = open_ro(&bpath) else {
         return empty(days, now, "看板库不可读（本机模式才可用）");
     };
@@ -703,6 +706,19 @@ mod tests {
         let r = scan("flowlens-no-such-board-xyz", 30);
         assert!(!r.err.is_empty());
         assert_eq!(r.total.sessions, 0);
+    }
+
+    #[test]
+    fn scan_rejects_board_path_traversal() {
+        for bad in ["../evil", "a/b", ".."] {
+            let r = scan(bad, 30);
+            assert!(
+                r.err.contains("看板"),
+                "应返回看板路径不合法：{bad} -> {}",
+                r.err
+            );
+            assert_eq!(r.total.sessions, 0);
+        }
     }
 
     #[test]

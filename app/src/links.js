@@ -82,6 +82,7 @@ export function linkBlockedReason(opts) {
   const o = opts || {};
   if (!o.tauri) return '浏览器预览只读：连边改依赖需要桌面端本机模式';
   if (o.mode === 'remote' || o.remote) return '远程模式下只读：连边改依赖仅本机模式可用';
+  if (o.detached) return '独立窗口只读：连边改依赖请回主窗口操作';
   return '';
 }
 export function linkAllowed(opts) { return linkBlockedReason(opts) === ''; }

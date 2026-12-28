@@ -1173,6 +1173,11 @@ test('操作链条修复：新建跨项目先切换并兜底定位，KPI 落点�
   assert.ok(js.includes("if (a.id) { closeAlerts(true); openTaskAnywhere(a.id); }"), '告警行点击走跨项目定位并关遮罩');
   assert.ok(js.includes("if (h.taskId) { closeAlerts(true); openTaskAnywhere(h.taskId); }"), '规则命中定位走跨项目定位');
   assert.ok(js.includes("if (!n) { openTaskAnywhere(id); return; }"), 'openLiveTask 找不到当前项目时跨项目定位');
+  // 通知点击 fl:locate：跨项目也要能定位，因此必须复用 openTaskAnywhere（不能只查当前 NM）
+  const iLocate = js.indexOf('function bindLocate()');
+  const locateBlock = js.slice(iLocate, js.indexOf('function bindAuditUi()', iLocate));
+  assert.ok(iLocate > 0 && locateBlock.includes('openTaskAnywhere(id)'), '通知点击 fl:locate 走跨项目定位兜底');
+  assert.ok(!locateBlock.includes('不在当前项目里'), '通知点击不再只认当前项目 NM');
   assert.ok(js.includes('function inboxScopedItems()') && js.includes('data-ibscope="project"'), '收件箱有当前项目 / 全部看板范围切换');
   assert.ok(js.includes('const all = inboxScopedItems();') && js.includes("from './inbox-view.js'"), '收件箱计数按范围过滤（逻辑在 inbox-view.js），和指挥中心口径一致');
 });
@@ -1207,4 +1212,38 @@ test('跨看板项目总览已无遗留弹层：O 键 / 菜单仍进指挥中心
   assert.ok(js.includes("else if (e.key === 'o' || e.key === 'O') { openPortfolio(); }"), 'O 键仍打开跨看板总览');
   const fn = js.slice(js.indexOf('async function openPortfolio()'));
   assert.ok(fn.includes("cmdScope = 'portfolio'") && fn.includes("navigate('command', { scope: 'portfolio' })"), 'openPortfolio 应路由到指挥中心「项目总览」范围而不是弹窗');
+});
+
+test('独立窗口只读：菜单 / 快捷键 / 按钮不暴露写入入口，提交入口再做一层拦截', () => {
+  const fs = require('node:fs');
+  const js = fs.readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
+  const css = fs.readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  const slice = (start, end) => { const i = js.indexOf(start); assert.ok(i >= 0, '找不到片段：' + start); const j = end ? js.indexOf(end, i) : -1; return js.slice(i, j < 0 ? undefined : j); };
+
+  // 顶栏 / 任务页「新建任务」按钮：boot 标 hidden，CSS 再显式隐藏（.iconbtn / .btn 的 display 会覆盖 UA [hidden]）
+  const bootDetached = slice("document.body.classList.add('detached');", 'st.mode = (!DET.detached');
+  assert.ok(bootDetached.includes("const ntt = $('#newTaskTop'); if (ntt) ntt.hidden = true;"), '独立窗口隐藏顶栏新建任务按钮');
+  assert.ok(bootDetached.includes("const ntb = $('#newTaskBtn'); if (ntb) ntb.hidden = true;"), '独立窗口隐藏任务页新建任务按钮');
+  assert.ok(css.includes('body.detached #newTaskTop, body.detached #newTaskBtn { display: none !important; }'), 'CSS 必须显式隐藏，否则 .iconbtn / .btn 覆盖 [hidden]');
+
+  // 看板 / 项目菜单：独立窗口不渲染「新建看板 / 新建项目」项
+  assert.ok(js.includes("if (!DET.detached) items.push({ html: '<b>＋ 新建看板…</b>"), '独立窗口看板菜单不暴露新建看板');
+  assert.ok(js.includes("if (!DET.detached) items.push({ html: '<b>＋ 新建项目…</b>"), '独立窗口项目菜单不暴露新建项目');
+
+  // 所有打开 / 提交入口自身也带守卫：即使通过快捷键 C / 命令面板 / 旧按钮触发也不会打开表单或写入
+  const openNewTask = slice('function openNewTask(prefill) {', 'function closeNewTask() {');
+  assert.ok(openNewTask.includes("if (DET.detached) { toast('独立窗口只读：新建任务请回主窗口操作'); return; }"), 'openNewTask 拒绝独立窗口');
+  assert.ok(js.includes("else if (e.key === 'c' || e.key === 'C') { openNewTask(); }"), 'C 快捷键仍走带守卫的 openNewTask');
+  const submitNewTask = slice('async function submitNewTask() {', 'async function submitAgentTask(show) {');
+  assert.ok(submitNewTask.includes("if (DET.detached) { toast('独立窗口只读：新建任务请回主窗口操作'); return; }"), 'submitNewTask（表单 / Agent / 需求提案统一入口）拒绝独立窗口');
+  assert.ok(submitNewTask.indexOf('DET.detached') < submitNewTask.indexOf("invoke('create_task'"), '守卫必须先于 create_task 调用');
+
+  // 抽屉：操作区整块不渲染；「复制为新任务」入口也不渲染
+  const allowed = slice('function drawerActionsAllowed() {', 'function opsFootHtml(n) {');
+  assert.ok(allowed.includes('if (!isTauri || DET.detached) return false;'), '独立窗口抽屉操作区整块隐藏');
+  assert.ok(js.includes("(connMode === 'local' && !DET.detached ? '<button class=\"dcopy\" id=\"dClone\""), '独立窗口不暴露「复制为新任务」按钮');
+
+  // 收件箱行内写动作：独立窗口同样走只读兜底（不显示 task_action 入口）
+  const inboxAllowed = slice('function inboxLocalAllowed() {', 'async function loadInbox(');
+  assert.ok(inboxAllowed.includes('if (!isTauri || DET.detached) return false;'), '独立窗口收件箱不允许写动作');
 });

@@ -14,10 +14,11 @@
 //! 参数以 argv 数组传入、不经过 shell，标题和说明里的引号 / 换行不会被当作命令。
 //! CLI 的 stdout 是 JSON（任务对象），解析出 id / title / status 返回给前端。
 
+use crate::cli::{self, CliError};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::Command;
+use std::time::Duration;
 
 pub const TITLE_MAX: usize = 200;
 pub const BODY_MAX: usize = 4000;
@@ -181,41 +182,70 @@ pub fn parse_created(out: &str) -> Result<CreatedTask, String> {
     })
 }
 
-/// 本机 Hermes CLI 子进程环境（写路径共用）：
-/// - 剥掉 worker 身份变量（否则 CLI 会按 worker 身份拒绝改动）；
-/// - FLOWLENS_HOME 有覆盖时，把 HERMES_KANBAN_HOME 指到同一个根，避免 CLI 写回真实 ~/.hermes。
-pub fn prepare_cli_env(cmd: &mut Command) {
-    for k in [
-        "HERMES_KANBAN_TASK",
-        "HERMES_KANBAN_DB",
-        "HERMES_DELEGATED_CHILD_CONTEXT",
-        "HERMES_KANBAN_BOARD",
-    ] {
+/// worker 身份变量：从 FlowLens 自己作为 Hermes worker 启动时继承下来，必须从所有
+/// Hermes CLI 子进程中剥掉，否则 CLI 会按 worker 身份拒绝改动 / 把写入限制在别的任务上。
+pub const WORKER_ENV_VARS: [&str; 4] = [
+    "HERMES_KANBAN_TASK",
+    "HERMES_KANBAN_DB",
+    "HERMES_DELEGATED_CHILD_CONTEXT",
+    "HERMES_KANBAN_BOARD",
+];
+
+/// 应用 CLI 环境清理 / 隔离（纯函数，`FLOWLENS_HOME` 显式传入便于单测）：
+/// - 剥掉 [`WORKER_ENV_VARS`] 里的 worker 身份变量；
+/// - `FLOWLENS_HOME` 去空白后非空时，把 `HERMES_KANBAN_HOME` 指到同一个根，
+///   避免 CLI 写回真实 `~/.hermes`；未设置 / 纯空白时不覆盖既有值。
+pub fn apply_cli_env(cmd: &mut Command, flowlens_home: Option<&str>) {
+    for k in WORKER_ENV_VARS {
         cmd.env_remove(k);
     }
-    if let Ok(v) = std::env::var("FLOWLENS_HOME") {
-        let v = v.trim();
-        if !v.is_empty() {
-            cmd.env("HERMES_KANBAN_HOME", v);
-        }
+    if let Some(v) = flowlens_home.map(str::trim).filter(|s| !s.is_empty()) {
+        cmd.env("HERMES_KANBAN_HOME", v);
     }
 }
 
-/// 找本机 hermes 可执行文件（Finder 启动的 App PATH 很干净，不能只靠 `hermes`）。
+/// 本机 Hermes CLI 子进程环境（所有 Hermes CLI 调用统一经过这里）。
+pub fn prepare_cli_env(cmd: &mut Command) {
+    apply_cli_env(cmd, std::env::var("FLOWLENS_HOME").ok().as_deref());
+}
+
+/// 按平台列出用户主目录下常见的 Hermes 可执行文件候选（纯函数，便于单测）。
+/// Windows 上可执行文件通常带 `.exe`（pip / pipx）或 `.cmd` / `.bat`（npm 包装），
+/// 不能只查无后缀的 `hermes`。
+fn hermes_home_candidates(home: &Path, windows: bool) -> Vec<PathBuf> {
+    let dirs = [
+        home.join(".local").join("bin"),
+        home.join(".hermes")
+            .join("hermes-agent")
+            .join(".hermes")
+            .join("bin"),
+    ];
+    let names: &[&str] = if windows {
+        &["hermes.exe", "hermes.cmd", "hermes.bat", "hermes"]
+    } else {
+        &["hermes"]
+    };
+    let mut out = Vec::new();
+    for dir in &dirs {
+        for name in names {
+            out.push(dir.join(name));
+        }
+    }
+    out
+}
+
+/// 找本机 hermes 可执行文件（Finder / 开始菜单启动的 App PATH 很干净，不能只靠 `hermes`）。
 pub fn hermes_bin() -> PathBuf {
     if let Ok(v) = std::env::var("FLOWLENS_HERMES_BIN") {
         if !v.trim().is_empty() {
             return PathBuf::from(v);
         }
     }
-    if let Some(h) = std::env::var_os("HOME") {
-        let p = Path::new(&h).join(".local/bin/hermes");
-        if p.is_file() {
-            return p;
-        }
-        let p = Path::new(&h).join(".hermes/hermes-agent/.hermes/bin/hermes");
-        if p.is_file() {
-            return p;
+    if let Some(home) = crate::settings::home_dir() {
+        for p in hermes_home_candidates(&home, cfg!(target_os = "windows")) {
+            if p.is_file() {
+                return p;
+            }
         }
     }
     for c in ["/opt/homebrew/bin/hermes", "/usr/local/bin/hermes"] {
@@ -240,43 +270,28 @@ fn create_inner(
     let bin = hermes_bin();
     let mut cmd = Command::new(&bin);
     prepare_cli_env(&mut cmd);
-    let mut child = cmd
-        .args(&args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("无法启动 Hermes（{}）：{e}", bin.display()))?;
-
-    let start = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) => {
-                if start.elapsed() > RUN_TIMEOUT {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err("Hermes 创建任务超时（30 秒）".to_string());
-                }
-                std::thread::sleep(Duration::from_millis(25));
-            }
-            Err(e) => return Err(format!("等待 Hermes 失败：{e}")),
-        }
+    cmd.args(&args);
+    let out = cli::run(&mut cmd, RUN_TIMEOUT).map_err(|e| match e {
+        CliError::Spawn(e) => format!("无法启动 Hermes（{}）：{e}", bin.display()),
+        CliError::Wait(e) => format!("等待 Hermes 失败：{e}"),
+        CliError::Read(e) => format!("读取 Hermes 输出失败：{e}"),
+    })?;
+    if out.timed_out {
+        return Err("Hermes 创建任务超时（30 秒）".to_string());
     }
-    let out = child
-        .wait_with_output()
-        .map_err(|e| format!("读取 Hermes 输出失败：{e}"))?;
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        let msg = stderr.trim();
-        let msg = if msg.is_empty() { stdout.trim() } else { msg };
+    if !out.success {
+        let msg = out.stderr.trim();
+        let msg = if msg.is_empty() {
+            out.stdout.trim()
+        } else {
+            msg
+        };
         return Err(format!(
             "Hermes 创建失败：{}",
             msg.chars().take(300).collect::<String>()
         ));
     }
-    parse_created(&stdout)
+    parse_created(&out.stdout)
 }
 
 /// 新建任务（含操作审计留痕，FlowLens-50）。
@@ -297,6 +312,97 @@ pub fn create(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 用真实子进程验证 `apply_cli_env` 写进 Command 的环境：worker 变量必须被 unset，
+    /// FLOWLENS_HOME（非空）必须映射成 HERMES_KANBAN_HOME，未设置 / 纯空白时不覆盖既有值。
+    #[cfg(unix)]
+    #[test]
+    fn apply_cli_env_strips_worker_vars_and_maps_flowlens_home() {
+        const SCRIPT: &str = r#"
+for name in HERMES_KANBAN_TASK HERMES_KANBAN_DB HERMES_DELEGATED_CHILD_CONTEXT HERMES_KANBAN_BOARD HERMES_KANBAN_HOME UNRELATED_VAR; do
+  eval "is_set=\${$name+x}"
+  if [ "$is_set" = x ]; then
+    eval "value=\$$name"
+    printf '%s=set:%s\n' "$name" "$value"
+  else
+    printf '%s=unset\n' "$name"
+  fi
+done
+"#;
+
+        fn probe(flowlens_home: Option<&str>) -> String {
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", SCRIPT])
+                .env("HERMES_KANBAN_TASK", "t_12345678")
+                .env("HERMES_KANBAN_DB", "/real/hermes/kanban.db")
+                .env("HERMES_DELEGATED_CHILD_CONTEXT", "1")
+                .env("HERMES_KANBAN_BOARD", "real-board")
+                .env("HERMES_KANBAN_HOME", "/existing/home")
+                .env("UNRELATED_VAR", "keep");
+            apply_cli_env(&mut cmd, flowlens_home);
+            let out = cmd.output().expect("应能启动 sh");
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        }
+
+        let mapped = probe(Some("  /tmp/flowlens-home  "));
+        for k in WORKER_ENV_VARS {
+            assert!(
+                mapped.contains(&format!("{k}=unset")),
+                "{k} 应被清理：{mapped}"
+            );
+        }
+        assert!(
+            mapped.contains("HERMES_KANBAN_HOME=set:/tmp/flowlens-home"),
+            "{mapped}"
+        );
+        assert!(mapped.contains("UNRELATED_VAR=set:keep"), "{mapped}");
+
+        for none in [None, Some("   ")] {
+            let kept = probe(none);
+            for k in WORKER_ENV_VARS {
+                assert!(kept.contains(&format!("{k}=unset")), "{k} 应被清理：{kept}");
+            }
+            assert!(
+                kept.contains("HERMES_KANBAN_HOME=set:/existing/home"),
+                "{kept}"
+            );
+        }
+    }
+
+    #[test]
+    fn hermes_home_candidates_cover_platform_executable_names() {
+        let home = Path::new("/Users/me");
+        let unix = hermes_home_candidates(home, false);
+        assert_eq!(unix.len(), 2);
+        assert_eq!(unix[0], home.join(".local").join("bin").join("hermes"));
+        assert_eq!(
+            unix[1],
+            home.join(".hermes")
+                .join("hermes-agent")
+                .join(".hermes")
+                .join("bin")
+                .join("hermes")
+        );
+
+        let win = hermes_home_candidates(home, true);
+        // Windows 优先 .exe → .cmd → .bat → 无后缀
+        assert_eq!(win[0], home.join(".local").join("bin").join("hermes.exe"));
+        assert_eq!(win[1], home.join(".local").join("bin").join("hermes.cmd"));
+        assert_eq!(win[2], home.join(".local").join("bin").join("hermes.bat"));
+        assert!(win.contains(
+            &home
+                .join(".hermes")
+                .join("hermes-agent")
+                .join(".hermes")
+                .join("bin")
+                .join("hermes.exe")
+        ));
+    }
 
     #[test]
     fn args_basic_and_order() {
