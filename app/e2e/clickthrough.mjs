@@ -384,10 +384,11 @@ await step('抽屉：日志页签（读日志尾部 + 搜索 + 仅看错误）',
     const b = document.querySelector('#dBody');
     return b && !b.textContent.includes('正在读取运行日志');
   }, null, { timeout: 10000 });
-  const meta = await text('.logmeta').catch(() => '');
-  const box = await text('#logBox').catch(() => '');
-  const hasFile = !(await page.locator('#dBody .empty').count());
+  // 先判有没有日志文件，再取元素文本：text() 默认等待 30s，空态下等不存在的 .logmeta 会白等 30s 直到步骤超时
+  const hasFile = (await page.locator('#dBody .empty').count()) === 0;
   if (hasFile) {
+    const meta = await text('.logmeta').catch(() => '');
+    const box = await text('#logBox').catch(() => '');
     const metaOf = async () => (await text('#logMeta')).replace(/\s+/g, ' ').trim();
     must(meta.length > 0, '日志统计行缺失');
     const m0 = await metaOf();
@@ -405,7 +406,7 @@ await step('抽屉：日志页签（读日志尾部 + 搜索 + 仅看错误）',
     await shot('05-drawer-logs');
     return { sizeMeta: m0, chars: box.length, queryZero: m1, errOnlyZero: m2 };
   }
-  return { sizeMeta: meta, empty: true };
+  return { sizeMeta: '', empty: true };
 });
 
 await step('抽屉：关闭', async () => {
